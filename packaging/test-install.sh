@@ -113,13 +113,17 @@ if [ "$(uname -s)" != Darwin ]; then
 else
   launchctl setenv TANTALAR_DOWNLOAD_URL http://127.0.0.1:8799/feed
 fi
-from="http://127.0.0.1:8799/$(basename "$test")/old" run
+# On a Mac, `open` gives the app the environment of the installer. So the installer must use the
+# address that later serves the updates too.
+serve old
+from=http://127.0.0.1:8799/feed run
 expect '"blocked":null' "The button does not work"
 version_is() { expect "\"version\":\"$1\",\"blocked\"" "The wrong version runs"; }
 
 echo "-- a damaged download, a wrong key and an older version change nothing"
 serve damaged
-button -X POST >/dev/null
+button -X POST # The log shows why an update did not start.
+echo
 expect '"installed":false,"error":"The download is damaged' "A damaged download"
 serve wrong-key
 button -X POST | grep -q "does not come from Tantalar"

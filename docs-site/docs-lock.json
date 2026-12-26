@@ -4,9 +4,9 @@
     "commit": "6f2e1f6980658a28db5da381161e0aa5a0b9b001"
   },
   "review": {
-    "version": "0.1.0-alpha.20261226.1370",
+    "version": "0.1.0-alpha.20261226.1372",
     "docsCommit": "6f2e1f6980658a28db5da381161e0aa5a0b9b001",
-    "appSurface": "sha256:7824c874e06cf8a297e06c6f403394abb0a9df42e46b154b11fac03fd69b95c4",
+    "appSurface": "sha256:3cf91fb0b1eeeae5ca4101c30fe1b85e24082e091f7836369d64a63e0d22f3d3",
     "reason": "The guides match this version. This review added the setup of an indexer from a site file."
   }
 }
