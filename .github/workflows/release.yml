@@ -260,6 +260,7 @@ jobs:
       # Installed copies read this file, and install only what it names.
       - name: Sign the release file
         env:
+          TANTALAR_IMAGE_DIGEST: ${{ needs.publish.outputs.digest }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: node scripts/update-feed.mjs release --key-env RELEASE_SIGNING_KEY
       - run: node scripts/update-feed.mjs release --verify

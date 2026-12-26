@@ -21,7 +21,7 @@ const JOB = "core::update-check";
 const NIGHTLY = "This is a nightly build. Pull the nightly image again to update it.";
 /** Why "Update now" does not work in a copy without an installer. */
 const NO_INSTALLER: Readonly<Record<InstallKind, string>> = {
-  docker: "Docker replaces the complete image, so Tantalar cannot update itself here.",
+  docker: "This Docker installation cannot update itself without the host update service.",
   source: "This copy runs from the source code, so Tantalar cannot update itself here.",
   mac: "This copy of Tantalar cannot update itself.",
   windows: "This copy of Tantalar cannot update itself.",
@@ -85,7 +85,8 @@ export class Updates {
         notes: release.notes.filter(notes => compareVersions(notes.version, this.#current.version) > 0)
           .sort((a, b) => compareVersions(b.version, a.version)),
         notesUrl: releasePage(release.version),
-        installBlocked: installer ? await installer.blocked() : NO_INSTALLER[install],
+        installBlocked: installer ? await installer.blocked(release) : NO_INSTALLER[install],
+        ...(install === "docker" && installer ? { dockerManaged: true } : {}),
       },
       active,
       progress: installer?.progress() ?? null,

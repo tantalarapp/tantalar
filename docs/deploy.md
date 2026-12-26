@@ -1,6 +1,6 @@
 # Deploying Tantalar
 
-Current release: **0.1.0 Alpha** (`0.1.0-alpha.20261226.1374`).
+Current release: **0.1.0 Alpha** (`0.1.0-alpha.20261226.1378`).
 
 There are four ways to install. All of them run the same server and keep their data between updates.
 
@@ -111,6 +111,27 @@ docker compose pull && docker compose up -d      # with compose.yml
 ```sh
 docker pull ghcr.io/tantalarapp/tantalar && docker rm -f tantalar      # then run the same "docker run" command again
 ```
+
+### One-click updates on a Linux Compose host
+
+The optional [host service](../docker/update.sh) lets an administrator select **System → Updates → Update now**. The host checks the signed image digest independently. Never mount the Docker socket in Tantalar.
+
+Use a private Compose project directory (mode 0700) owned by the account running the service. Protect the parent directories and Compose files from writes by other users. Use Bash, GNU coreutils, flock, jq and Docker Compose with support for `--wait`. The project needs one service named `tantalar`, one literal `image:` line in `compose.yaml`, persistent configuration and a dedicated local SQLite directory. Keep the current image available locally for recovery.
+
+For a new installation, add these entries to the existing service. Keep the other mounts. For an existing installation, first check that the database is already at `./sqlite/tantalar.db`. **Do not point an existing installation at an empty directory.** Other layouts and PostgreSQL use the manual instructions above.
+
+```yaml
+    environment:
+      TANTALAR_DATA_DIR: /sqlite
+      TANTALAR_DOCKER_UPDATE: /run/tantalar-update
+    volumes:
+      - ./sqlite:/sqlite
+      - ./update-service:/run/tantalar-update:ro
+```
+
+Save the script as `update.sh` in the project directory. Run `bash update.sh` there under a service supervisor with Docker access. Pass each additional Compose file in order as an argument. Use the same project name and environment as the running installation. Start the service before recreating the container with the new mounts.
+
+The service downloads the image, stops Tantalar, copies the SQLite database and its journal files and checks the copy. It pins the image in Compose and checks the replacement. If startup fails, it restores the prior database and image. Keep the private `backup.*` directories until you verify the installation. They include database contents and the original Compose file. Ensure sufficient space for each backup. A host power failure can require manual recovery.
 
 To build the image from the source code instead:
 

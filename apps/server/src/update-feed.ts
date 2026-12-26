@@ -33,6 +33,7 @@ const MAX_FILE_BYTES = 2 * 1024 ** 3;
 
 export interface Release {
   readonly format: 1;
+  readonly imageDigest?: string;
   readonly version: string;
   readonly label: string;
   readonly publishedAt: string;
@@ -97,6 +98,7 @@ export function readRelease(text: string, keys: Readonly<Record<string, string>>
   let release: unknown;
   try { release = JSON.parse(envelope.release); } catch { throw damaged; }
   if (!isObject(release) || release.format !== 1 || !isVersion(release.version) || !isText(release.label)
+    || (release.imageDigest !== undefined && (typeof release.imageDigest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(release.imageDigest)))
     || typeof release.publishedAt !== "string" || Number.isNaN(Date.parse(release.publishedAt))
     || !Array.isArray(release.notes) || !release.notes.every((notes) => isObject(notes) && isVersion(notes.version) && isText(notes.label) && isTextList(notes.changes))
     || !isObject(release.files) || !Object.entries(release.files).every(([name, file]) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && isObject(file)

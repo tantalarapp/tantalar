@@ -40,6 +40,14 @@ describe("order of versions", () => {
 });
 
 describe("signature", () => {
+  it("accepts only a valid image digest inside the signature", () => {
+    const imageDigest = "sha256:" + "a".repeat(64);
+    const feed = signed({ ...release, imageDigest });
+    expect(readRelease(feed, keys).imageDigest).toBe(imageDigest);
+    expect(() => readRelease(feed.replace(imageDigest, "sha256:" + "b".repeat(64)), keys)).toThrow("does not come from Tantalar");
+    expect(() => readRelease(signed({ ...release, imageDigest: "latest" }), keys)).toThrow("damaged");
+  });
+
   it("reads a release that a trusted key signed", () => expect(readRelease(signed(release), keys)).toEqual(release));
   it("holds two different real keys, and neither is a test key", () => {
     expect(new Set(Object.values(RELEASE_KEYS)).size).toBe(2);

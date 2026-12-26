@@ -1,9 +1,9 @@
 {
   "name": "tantalar",
   "private": true,
-  "version": "0.1.0-alpha.20261226.1374",
+  "version": "0.1.0-alpha.20261226.1378",
   "tantalarRelease": {
-    "label": "0.1.0 alpha.20261226.1374",
+    "label": "0.1.0 alpha.20261226.1378",
     "channel": "alpha"
   },
   "type": "module",

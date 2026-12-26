@@ -58,7 +58,7 @@ export const NO_ANSWER: Record<InstallKind, string> = {
   mac: "On the computer that runs Tantalar, look for its icon in the menu bar. If it is not there, open Tantalar from Applications. If the icon is there and Tantalar does not answer, choose Open log in its menu.",
   windows: "On the computer that runs Tantalar, look for its icon next to the clock. If it is not there, open Tantalar from the Start menu. If the icon is there and Tantalar does not answer, choose Open log in its menu.",
   linux: "On the computer that runs Tantalar, look at the service with systemctl --user status tantalar. If you installed it as root, use systemctl status tantalar.",
-  docker: "Look at the log of the container with docker logs tantalar.",
+  docker: "Check the Docker update service log on the host.",
   source: "Look at the terminal that runs Tantalar.",
 };
 

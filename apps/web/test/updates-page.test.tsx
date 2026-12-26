@@ -131,6 +131,16 @@ describe("the notes", () => {
 });
 
 describe("the installation", () => {
+  it("starts a Docker update in one click and shows a refusal inline", async () => {
+    mock.updates.mockResolvedValue(status({ install: "docker", available: available() }));
+    mock.installUpdate.mockRejectedValue(new Error("The service stopped."));
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Update now" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("The service stopped.");
+    expect(mock.installUpdate).toHaveBeenCalledExactlyOnceWith("0.0.2");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("asks first, and names what a restart interrupts", async () => {
     mock.updates.mockResolvedValue(status({ available: available(), active: { streams: 2, downloads: 1 } }));
     mock.installUpdate.mockResolvedValue(status({ available: available(), progress: { state: "downloading", version: "0.0.2", percent: 42 } }));

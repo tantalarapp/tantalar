@@ -110,6 +110,7 @@ async function main(args) {
   if (keyEnv) {
     const release = { format: 1, version, label, publishedAt: new Date().toISOString(), notes, files: check ? {} : await describeFiles(folder) };
     if (!check && !Object.keys(release.files).length) throw new Error(`${folder} has no downloads.`);
+    if (process.env.TANTALAR_IMAGE_DIGEST !== undefined) release.imageDigest = process.env.TANTALAR_IMAGE_DIGEST;
     const feed = makeFeed({ release, ...signingKey(process.env[keyEnv] ?? "") });
     if (!check) writeFileSync(join(folder, FEED_NAME), feed);
   }

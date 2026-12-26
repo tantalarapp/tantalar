@@ -117,12 +117,12 @@ function useUpdateWatch(status: UpdateStatus | undefined, onUpdated: () => void)
       else if (!version) client.setQueryData<UpdateStatus>(UPDATES_KEY, (last) => last?.progress ? { ...last, progress: { state: "installing", version: last.progress.version } } : last);
       if (next?.progress?.state === "downloading") waitingSince = null;
       else waitingSince ??= Date.now();
-      setLate(waitingSince !== null && Date.now() - waitingSince >= LATE_MS);
+      setLate(waitingSince !== null && Date.now() - waitingSince >= (status?.install === "docker" ? 4 * LATE_MS : LATE_MS));
       timer = window.setTimeout(() => void tick(), POLL_MS);
     };
     timer = window.setTimeout(() => void tick(), POLL_MS);
     return () => { stopped = true; window.clearTimeout(timer); setLate(false); };
-  }, [running, from, client]);
+  }, [running, from, client, status?.install]);
   return late;
 }
 
@@ -162,7 +162,7 @@ function VersionPanel({ status, nightly, checking, onCheck }: { status: UpdateSt
               ? <span className="updates-number">{lastLabel} installed, {formatDateTime(lastResult.at)}</span>
               : <>
                 <strong className="updates-failed">{lastLabel} did not install</strong>
-                <span>{lastResult.error ? `${lastResult.error} ` : ""}The installed version still runs.</span>
+                <span>{lastResult.error ? `${lastResult.error} ` : ""}{status.install === "docker" ? null : "The installed version still runs."}</span>
                 <span className="tantalar-settings-help updates-number">{formatDateTime(lastResult.at)}</span>
               </>}
           </Row>
@@ -236,7 +236,7 @@ function Install({ status, available }: { status: UpdateStatus; available: Avail
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const commands = UPDATE_COMMANDS[status.install];
+  const commands = available.dockerManaged ? [] : UPDATE_COMMANDS[status.install];
   const interrupted = interruptions(status.active);
   const start = async () => {
     setBusy(true);
@@ -247,6 +247,23 @@ function Install({ status, available }: { status: UpdateStatus; available: Avail
     } catch (cause) { setError((cause as Error).message); }
     finally { setBusy(false); }
   };
+  if (status.install === "docker" && available.installBlocked === null) {
+    return (
+      <section className="tantalar-settings-panel" aria-label="Install update">
+        <div className="tantalar-settings-panel__head updates-install">
+          <div>
+            <h2>Update Tantalar</h2>
+            <p className="tantalar-settings-help">
+              Tantalar checks the download, backs up the database and restarts.
+              {interrupted ? <strong> {interrupted} The restart will interrupt this work.</strong> : null}
+            </p>
+            {error ? <p role="alert" className="updates-failed">{error}</p> : null}
+          </div>
+          <Button loading={busy} onClick={() => void start()}>Update now</Button>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="tantalar-settings-panel" aria-labelledby="updates-install-heading">
       <div className="tantalar-settings-panel__head"><h2 id="updates-install-heading">Install {available.label}</h2></div>
@@ -286,7 +303,7 @@ function Install({ status, available }: { status: UpdateStatus; available: Avail
             </ol>
           ) : null}
           <p className="updates-more tantalar-settings-help">
-            {status.install === "docker" ? "For docker run or Unraid, see the " : "All steps are in the "}
+            {available.dockerManaged ? "See the " : status.install === "docker" ? "For docker run or Unraid, see the " : "All steps are in the "}
             <Link href={GUIDE_HREF}>install guide</Link>.
             {status.install === "linux" ? " If you installed Tantalar with sudo, use sudo sh at the end of the command." : null}
           </p>
@@ -316,7 +333,7 @@ function UpdateProgressPanel({ status, progress, late }: { status: UpdateStatus;
               {downloading ? <span className="updates-number">{progress.percent}%</span> : null}
             </p>
             <p className="tantalar-settings-help">
-              {downloading ? "You can use Tantalar until the download is complete." : "Tantalar restarts now. This page opens again when the new version runs."}
+              {status.install === "docker" ? "Tantalar checks the download and backs up the database before it restarts. This page will refresh automatically." : downloading ? "You can use Tantalar until the download is complete." : "Tantalar restarts now. This page opens again when the new version runs."}
             </p>
           </>
         )}

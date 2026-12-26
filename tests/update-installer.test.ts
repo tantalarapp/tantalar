@@ -1,7 +1,8 @@
 /** "Update now": what the server does before and after the exchange of the program. */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, constants, openSync, readSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
@@ -222,5 +223,35 @@ describe("Linux", () => {
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31_000);
     expect(installer.progress()).toBeNull();
     expect(installer.lastResult()?.error).toContain("did not answer");
+  });
+});
+
+describe("Docker host updates", () => {
+  it.runIf(process.platform === "linux")("requires a live Docker service and a signed image", async () => {
+    const installer = createUpdateInstaller({ sqlitePath: "/sqlite/tantalar.db", env: { TANTALAR_INSTALL: "docker", TANTALAR_DOCKER_UPDATE: base } })!;
+    expect(await installer.blocked()).toContain("offline");
+    const report = (state: string) => writeFileSync(status, JSON.stringify({ state, version: release.version, at: new Date().toISOString() }));
+    report("idle");
+    await expect(installer.start(release)).rejects.toThrow("signed Docker image");
+    const signed = { ...release, imageDigest: "sha256:" + "a".repeat(64) };
+    await expect(installer.start(signed)).rejects.toThrow("did not accept");
+    const pipe = join(base, "request");
+    execFileSync("mkfifo", [pipe]);
+    await expect(installer.start(signed)).rejects.toThrow("did not accept");
+    const reader = openSync(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      await installer.start(signed);
+      const buffer = Buffer.alloc(100);
+      expect(buffer.toString("utf8", 0, readSync(reader, buffer))).toBe("1.1.0\n");
+    } finally { closeSync(reader); }
+    report("installing");
+    expect(installer.progress()?.version).toBe("1.1.0");
+    await expect(installer.start(signed)).rejects.toThrow("already runs");
+    report("failed");
+    expect(installer.lastResult()?.installed).toBe(false);
+    report("installed");
+    expect(installer.lastResult()?.installed).toBe(true);
+    utimesSync(status, 1, 1);
+    expect(await installer.blocked()).toContain("offline");
   });
 });

@@ -198,8 +198,14 @@
   }
 }
 
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 480px) {
   .updates .mantine-Button-root {
     min-height: 44px;
+  }
+}
+
+@media (max-width: 480px) {
+  .updates-install > button {
+    width: 100%;
   }
 }

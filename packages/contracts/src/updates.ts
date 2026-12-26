@@ -24,6 +24,8 @@ export interface AvailableUpdate {
   readonly notesUrl: string;
   /** Null when "Update now" works here. Otherwise the reason, as a sentence for the person. */
   readonly installBlocked: string | null;
+  /** A host service pins the image. A Compose pull alone cannot update it. */
+  readonly dockerManaged?: boolean;
 }
 
 export type UpdateProgress =

@@ -13,7 +13,7 @@
  *   request        Linux: each write to it asks for an update
  */
 import { execFile } from "node:child_process";
-import { constants, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { access, readdir, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,7 +24,7 @@ import { TANTALAR_RELEASE } from "./version.js";
 
 export interface UpdateInstaller {
   /** Null when `start` can work here. Otherwise the reason, as a sentence for the person. */
-  blocked(): Promise<string | null>;
+  blocked(release?: Release): Promise<string | null>;
   /**
    * Start the update and return. `progress` and `lastResult` tell the rest. It
    * throws an UpdateError when an update already runs, or when `blocked` has a reason.
@@ -48,11 +48,15 @@ export interface InstallerOptions {
   readonly root?: string;
 }
 
-/** Null for Docker and for a copy that runs from the source code. */
+/** Docker needs a separate helper on the host. */
 export function createUpdateInstaller(options: InstallerOptions): UpdateInstaller | null {
   const env = options.env ?? process.env;
   const kind = installKind(env);
-  if (!env["TANTALAR_HOME"] || kind === "docker" || kind === "source") return null;
+  if (kind === "docker") {
+    const folder = env["TANTALAR_DOCKER_UPDATE"];
+    return folder ? new DockerInstaller(folder, options.sqlitePath) : null;
+  }
+  if (!env["TANTALAR_HOME"] || kind === "source") return null;
   return kind === "linux" ? new LinuxInstaller(options, env) : new AppInstaller(options, env, kind);
 }
 
@@ -250,4 +254,61 @@ function isRunning(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   // EPERM: it runs as another user.
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+// The host owns the status file. The only writable endpoint is a named pipe.
+class DockerInstaller implements UpdateInstaller {
+  #pending: { version: string; at: number } | null = null;
+  constructor(private readonly folder: string, private readonly database: string | undefined) {}
+
+  #status() {
+    const path = join(this.folder, "status.json");
+    const status = readJson<{ state: string; version: string; at: string }>(path);
+    if (!status || !Number.isFinite(Date.parse(status.at))) return null;
+    const age = Date.now() - (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+    return age < (status.state === "installing" ? 30 * 60_000 : 30_000) ? status : null;
+  }
+
+  async blocked(release?: Release) {
+    if (release && !release.imageDigest) return "This release has no signed Docker image.";
+    if (this.database !== "/sqlite/tantalar.db") return "The Docker update service needs a separate SQLite folder at /sqlite.";
+    const status = this.#status();
+    if (!status) return "The Docker update service is offline.";
+    if (status.state === "recovery") return "The update service could not stop Tantalar. Check the service log before recovery.";
+    return null;
+  }
+
+  async start(release: Release) {
+    const reason = await this.blocked(release);
+    if (reason) throw new UpdateError(reason);
+    if (this.progress()) throw new UpdateError("An update already runs.");
+    try {
+      const fd = openSync(join(this.folder, "request"), constants.O_WRONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+      try {
+        if (!fstatSync(fd).isFIFO()) throw new UpdateError("Expected the update service pipe.");
+        writeSync(fd, release.version + "\n");
+      } finally { closeSync(fd); }
+      this.#pending = { version: release.version, at: Date.now() };
+    } catch { throw new UpdateError("The Docker update service did not accept the request."); }
+  }
+
+  progress(): UpdateProgress | null {
+    const status = this.#status();
+    if (status?.state === "installing" && isVersion(status.version)) {
+      this.#pending = null;
+      return { state: "installing", version: status.version };
+    }
+    if (this.#pending && Date.now() - this.#pending.at < 10_000 && !(status?.version === this.#pending.version && Date.parse(status.at) >= this.#pending.at)) {
+      return { state: "installing", version: this.#pending.version };
+    }
+    this.#pending = null;
+    return null;
+  }
+
+  lastResult(): UpdateResult | null {
+    const status = this.#status();
+    if (!status || !isVersion(status.version) || this.progress()) return null;
+    const installed = status.state === "installed";
+    return { version: status.version, installed, at: status.at, error: installed ? null : "The Docker update failed. Check the update service log." };
+  }
 }
