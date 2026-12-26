@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync, statSync } from "node:fs";
 import { mkdtempSync, cleanupTempDirectories } from "./support/temp-directory.js";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Kysely } from "kysely";
@@ -221,7 +222,11 @@ beforeAll(async () => {
       resolvePath: async (fileId) => FILES[fileId.replace(/^f-/, "")] ?? null,
       mediaRoots: async () => [mediaRoot],
       hlsRoot,
-      resolveSegmentPath: (sessionId, fileName) => join(hlsRoot, sessionId, fileName),
+      resolveSegmentPath: (sessionId, fileName) => {
+        const path = join(hlsRoot, sessionId, fileName);
+        segmentPathResolved?.(path);
+        return path;
+      },
       resolveLibraryAccess: async (userId, isAdmin) => {
         if (isAdmin || userId === "u-admin") return adminLibraries;
         if (userId === "u-kids") return ["lib-main"];
@@ -689,6 +694,9 @@ describe("transcode session lifecycle", () => {
   });
 });
 
+/** Lets a test change a file right after the server found its path. */
+let segmentPathResolved: ((path: string) => void) | undefined;
+
 /** A growing FFmpeg playlist with `count` finished two-second segments. */
 function growingPlaylist(count: number, ended = false): string {
   const rows = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:2", "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-INDEPENDENT-SEGMENTS"];
@@ -808,6 +816,22 @@ describe("native HLS startup prebuffer", () => {
       expect(await response.text()).toBe(text);
       expect(Date.now() - started).toBeLessThan(150);
     }
+  });
+
+  it("announces the size of the playlist that it sends when FFmpeg adds a part at that moment", async () => {
+    const { sessionId, playlist } = await openWithPlaylist(growingPlaylist(1));
+    segmentPathResolved = () => process.nextTick(() => writeFileSync(playlist, growingPlaylist(2)));
+    try {
+      const answer = await new Promise<string>((done, failed) => {
+        const url = new URL(`/api/v1/hls/${sessionId}/0/playlist.m3u8`, address);
+        const socket = connect(Number(url.port), url.hostname, () => socket.write(`GET ${url.pathname} HTTP/1.1\r\nHost: ${url.host}\r\nCookie: ${ADMIN.cookie}\r\nConnection: close\r\n\r\n`));
+        let text = "";
+        socket.on("data", (chunk) => { text += chunk; }).on("end", () => done(text)).on("error", failed);
+      });
+      const [head, ...body] = answer.split("\r\n\r\n");
+      expect(head).toMatch(/^HTTP\/1\.1 200 /);
+      expect(Number(/^content-length: (\d+)$/im.exec(head!)?.[1])).toBe(Buffer.byteLength(body.join("\r\n\r\n")));
+    } finally { segmentPathResolved = undefined; }
   });
 
   it("keeps real-path containment for a native playlist", async () => {

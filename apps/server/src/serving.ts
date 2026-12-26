@@ -1375,15 +1375,9 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
     }
     const real = existsSync(playlistPath) ? realpathSync(pathResolve(playlistPath)) : null;
     if (real && inHlsRoot(real)) {
-      if (firstSegment > 0) {
-        reply.code(200).header("Content-Type", "application/vnd.apple.mpegurl").send(playlistFrom(readFileSync(real, "utf8"), firstSegment));
-        return true;
-      }
-      reply
-        .code(200)
-        .header("Content-Type", "application/vnd.apple.mpegurl")
-        .header("Content-Length", String(statSync(real).size));
-      reply.send(createReadStream(real));
+      // FFmpeg adds lines at any time. Read the text once, so that the announced size is the size of the answer.
+      const text = readFileSync(real, "utf8");
+      reply.code(200).header("Content-Type", "application/vnd.apple.mpegurl").send(firstSegment > 0 ? playlistFrom(text, firstSegment) : text);
       return true;
     }
     if (client === "airplay") return false;

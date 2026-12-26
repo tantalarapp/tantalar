@@ -1,6 +1,6 @@
 {
   "name": "@tantalar/server",
-  "version": "0.1.0-alpha.20261226.1372",
+  "version": "0.1.0-alpha.20261226.1374",
   "private": true,
   "type": "module",
   "main": "dist/main.js",
