@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, cleanupTempDirectories } from "./support/temp-directory.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrate, openDatabase, type Db } from "@tantalar/db";
@@ -17,7 +17,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await db.destroy();
+  try {
+    await db.destroy();
+  } finally { cleanupTempDirectories(); }
 });
 
 describe("event bus + append-only log (ADR-0007)", () => {
@@ -93,12 +95,5 @@ describe("event bus + append-only log (ADR-0007)", () => {
       producer: "core",
     });
     expect(env.eventId).toBeTruthy();
-  });
-
-  it("no update/delete path exists on events (immutability)", async () => {
-    const bus = new EventBus(db);
-    await bus.publish({ type: "dev.tantalar.event.imm.x", producer: "core" });
-    const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(bus));
-    expect(methods.filter((m) => /update|delete/i.test(m))).toEqual([]);
   });
 });

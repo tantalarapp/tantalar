@@ -1,7 +1,7 @@
 /**
- * Wave 7 (TAN-014) HTTP surface: /api/v1/indexers — add, list/get, edit,
- * test, enable, and delete. Guard chain matches the Wave 3 library routes: reads for any
- * signed-in user; mutations admin-only with CSRF on cookie sessions.
+ * HTTP surface: /api/v1/indexers — add, list/get, edit,
+ * test, enable, and delete. Administrator sessions only;
+ * mutations also check CSRF.
  * Indexer records are redacted — an apikey is never returned by any route.
  */
 import type { FastifyInstance } from "fastify";
@@ -10,10 +10,6 @@ import { IndexerSettingsService, type IndexerSettingsError } from "./indexer-set
 
 export interface IndexerDeps {
   service: IndexerSettingsService;
-  requireUser: (
-    request: unknown,
-    reply: unknown,
-  ) => Promise<{ userId: string; role: string } | null>;
   requireAdmin: (
     request: unknown,
     reply: unknown,
@@ -33,11 +29,17 @@ const SearchModesBody = Type.Object({
 const CategoriesBody = Type.Array(Type.Integer({ minimum: 1 }), { maxItems: 100 });
 const TagsBody = Type.Array(Type.String({ minLength: 1, maxLength: 40 }), { maxItems: 20 });
 
+const ProtocolBody = Type.Union([Type.Literal("torznab"), Type.Literal("newznab"), Type.Literal("site")]);
+const SiteFileBody = Type.String({ minLength: 1, maxLength: 256 * 1024 });
+const SiteValuesBody = Type.Record(Type.String({ maxLength: 100 }), Type.Union([Type.String({ maxLength: 500 }), Type.Boolean()]));
+
 const AddBody = Type.Object({
   name: Type.String({ minLength: 1, maxLength: 120 }),
-  protocol: Type.Union([Type.Literal("torznab"), Type.Literal("newznab")]),
+  protocol: ProtocolBody,
   baseUrl: Type.String({ minLength: 1 }),
   apiKey: Type.Optional(Type.String()),
+  siteFile: Type.Optional(SiteFileBody),
+  siteValues: Type.Optional(SiteValuesBody),
   priority: Type.Optional(Type.Number()),
   enabled: Type.Optional(Type.Boolean()),
   searchModes: Type.Optional(SearchModesBody),
@@ -47,9 +49,11 @@ const AddBody = Type.Object({
 });
 const UpdateBody = Type.Object({
   name: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
-  protocol: Type.Optional(Type.Union([Type.Literal("torznab"), Type.Literal("newznab")])),
+  protocol: Type.Optional(ProtocolBody),
   baseUrl: Type.Optional(Type.String({ minLength: 1 })),
   apiKey: Type.Optional(Type.String()),
+  siteFile: Type.Optional(SiteFileBody),
+  siteValues: Type.Optional(SiteValuesBody),
   priority: Type.Optional(Type.Number()),
   enabled: Type.Optional(Type.Boolean()),
   searchModes: Type.Optional(SearchModesBody),
@@ -57,6 +61,7 @@ const UpdateBody = Type.Object({
   tags: Type.Optional(TagsBody),
   limits: Type.Optional(LimitsBody),
 });
+const InspectBody = Type.Object({ siteFile: SiteFileBody });
 const EnabledBody = Type.Object({ enabled: Type.Boolean() });
 
 interface Req {
@@ -77,7 +82,7 @@ const idOf = (request: Req): string =>
 
 export function registerIndexerRoutes(app: FastifyInstance, deps: IndexerDeps): void {
   app.get("/api/v1/indexers", async (request: any, reply: any) => {
-    const auth = await deps.requireUser(request, reply);
+    const auth = await deps.requireAdmin(request, reply);
     if (!auth) return;
     return { indexers: await deps.service.list() };
   });
@@ -94,8 +99,20 @@ export function registerIndexerRoutes(app: FastifyInstance, deps: IndexerDeps): 
     }
   });
 
+  // Read a site file for the form. Nothing is saved, and no request goes to the site.
+  app.post("/api/v1/indexers/site-file", { schema: { body: InspectBody } }, async (request: any, reply: any) => {
+    const auth = await deps.requireAdmin(request, reply);
+    if (!auth) return;
+    if (!deps.csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
+    try {
+      return { site: await deps.service.inspectSiteFile((request.body as { siteFile: string }).siteFile) };
+    } catch (err) {
+      return reply.code(statusOf(err)).send({ error: (err as Error).message });
+    }
+  });
+
   app.get("/api/v1/indexers/:id", async (request: any, reply: any) => {
-    const auth = await deps.requireUser(request, reply);
+    const auth = await deps.requireAdmin(request, reply);
     if (!auth) return;
     try {
       return { indexer: await deps.service.get(idOf(request)) };

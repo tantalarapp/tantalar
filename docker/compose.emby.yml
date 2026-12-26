@@ -1,0 +1,13 @@
+# Optional port for Emby apps. Add as the last file, for example:
+# docker compose -f docker/compose.sqlite.yml -f docker/compose.emby.yml up -d
+# TANTALAR_EMBY=1 turns the listener on in a NEW starter config only. For an
+# existing /config/tantalar.yaml, set `emby: { enabled: true }` there and restart.
+# With compose.tailscale.yml, set TANTALAR_EMBY_BIND to your LAN address.
+# See docs/guides/emby-clients.md.
+services:
+  tantalar:
+    ports:
+      - "${TANTALAR_EMBY_BIND:-0.0.0.0}:${TANTALAR_EMBY_HOST_PORT:-8097}:${TANTALAR_EMBY_PORT:-8097}"
+    environment:
+      TANTALAR_EMBY: "1"
+      TANTALAR_EMBY_PORT: "${TANTALAR_EMBY_PORT:-8097}"

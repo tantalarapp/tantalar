@@ -1,0 +1,60 @@
+/**
+ * App updates. The server reads one signed release file (see
+ * apps/server/src/update-feed.ts), and Control → System → Updates shows this status.
+ */
+
+/** How this copy of Tantalar was installed. The launcher or the image sets TANTALAR_INSTALL. */
+export const INSTALL_KINDS = ["docker", "mac", "windows", "linux", "source"] as const;
+export type InstallKind = (typeof INSTALL_KINDS)[number];
+
+/** The notes of one version. Plain text, one entry for each point. */
+export interface ReleaseNotes {
+  readonly version: string;
+  readonly label: string;
+  readonly changes: readonly string[];
+}
+
+export interface AvailableUpdate {
+  readonly version: string;
+  readonly label: string;
+  /** ISO-8601. */
+  readonly publishedAt: string;
+  /** Each version after the installed one, newest first. A person can skip versions. */
+  readonly notes: readonly ReleaseNotes[];
+  readonly notesUrl: string;
+  /** Null when "Update now" works here. Otherwise the reason, as a sentence for the person. */
+  readonly installBlocked: string | null;
+}
+
+export type UpdateProgress =
+  | { readonly state: "downloading"; readonly version: string; readonly percent: number }
+  /** The download is checked. The server stops in a moment, and the new version starts. */
+  | { readonly state: "installing"; readonly version: string };
+
+/** How the last "Update now" ended. It stays until the next one starts. */
+export interface UpdateResult {
+  readonly version: string;
+  readonly installed: boolean;
+  /** Why the update did not install. The old version still runs. */
+  readonly error: string | null;
+  readonly at: string;
+}
+
+export interface UpdateStatus {
+  readonly current: { readonly version: string; readonly label: string; readonly channel: string };
+  readonly install: InstallKind;
+  readonly check: {
+    /** The daily check. "Check now" works also when it is off. */
+    readonly enabled: boolean;
+    /** ISO-8601. The last check that worked. */
+    readonly lastCheckedAt: string | null;
+    /** Why the newest check failed. `available` then keeps the result of the last one that worked. */
+    readonly error: string | null;
+  };
+  /** Null when the last check found nothing newer, or no check ran yet. */
+  readonly available: AvailableUpdate | null;
+  /** What a restart interrupts now. */
+  readonly active: { readonly streams: number; readonly downloads: number };
+  readonly progress: UpdateProgress | null;
+  readonly lastResult: UpdateResult | null;
+}

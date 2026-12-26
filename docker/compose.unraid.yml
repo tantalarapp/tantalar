@@ -1,0 +1,45 @@
+# Unraid override. Use with the SQLite Compose file; from the repository root:
+# TANTALAR_DB_HOST_PATH=/mnt/cache/appdata/tantalar/db \
+#   docker compose -f docker/compose.sqlite.yml -f docker/compose.unraid.yml up -d --build
+# Add docker/compose.vpn.yml as a third file for download VPN protection.
+# See docs/guides/unraid.md before the first start and before an upgrade.
+#
+# Database: TANTALAR_DB_HOST_PATH is required. Give a direct pool folder
+# (/mnt/<pool>/...), never /mnt/user. Create it first: Docker does not create
+# it, so a mistyped or unmounted pool stops the start instead of making a new
+# folder somewhere else. A NEW install keeps its database, backups and
+# credentials there (/sqlite in the container).
+# /data is the folder of earlier installs. It stays mapped: an existing config
+# that points at /data keeps working, and the entrypoint refuses to start a new,
+# empty database while a database exists in /data.
+# One /media share holds downloads and libraries, so imports are hardlinks.
+# New installs download to /media/downloads, never to the database pool.
+# The entrypoint never changes ownership of /media.
+# Port 8096 is the Jellyfin-compatible listener for Zuno, Infuse, Swiftfin,
+# Findroid and the Jellyfin app on Android TV, not for the other official
+# Jellyfin apps (docs/guides/jellyfin-clients.md). TANTALAR_JELLYFIN=1 enables
+# it in a NEW starter config only; for an existing /config/tantalar.yaml, set
+# `jellyfin: { enabled: true }` there and restart.
+# For Emby apps, add docker/compose.emby.yml as a further file.
+services:
+  tantalar:
+    ports:
+      - "8096:8096"
+    volumes:
+      - /mnt/user/appdata/tantalar/config:/config
+      - /mnt/user/appdata/tantalar/data:/data
+      - type: bind
+        source: "${TANTALAR_DB_HOST_PATH:?set TANTALAR_DB_HOST_PATH to an existing direct pool folder, for example /mnt/cache/appdata/tantalar/db}"
+        target: /sqlite
+        bind:
+          create_host_path: false
+      - /mnt/user/data:/media
+    environment:
+      PUID: "99"
+      PGID: "100"
+      UMASK: "002"
+      TANTALAR_DATA_DIR: /sqlite
+      TANTALAR_DB_HOST_PATH: "${TANTALAR_DB_HOST_PATH}"
+      TANTALAR_REQUIRE_MOUNTS: "1"
+      TANTALAR_DOWNLOADS_DIR: /media/downloads
+      TANTALAR_JELLYFIN: "1"

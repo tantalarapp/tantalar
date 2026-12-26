@@ -1,0 +1,193 @@
+/* Compact settings panels for Metadata, Media, Jellyfin and Extensions. Tokens only; quiet chrome. */
+.tantalar-settings-panel {
+  display: grid;
+  width: min(100%, 52rem);
+  min-width: 0;
+  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface, #191c27);
+}
+
+/* Matches the policy form below it in Playback. */
+.tantalar-settings-panel--playback {
+  width: min(100%, 56rem);
+}
+
+.tantalar-settings-panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 16px 20px;
+}
+
+.tantalar-settings-panel__head :is(h2, h3) {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.tantalar-settings-panel__lead {
+  max-width: 65ch;
+  margin: -8px 0 0;
+  padding: 0 20px 16px;
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.tantalar-settings-rows {
+  margin: 0;
+}
+
+/* One fact or setting per row: title on the left, value and help on the right. */
+.tantalar-settings-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 24px;
+  margin: 0;
+  padding: 12px 20px;
+  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+}
+
+.tantalar-settings-row > dt {
+  margin: 0;
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.tantalar-settings-row > dd {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  color: var(--tantalar-color-text, #eef0f6);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.tantalar-settings-help {
+  max-width: 65ch;
+  margin: 0;
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.tantalar-settings-panel__body {
+  display: grid;
+  gap: 12px;
+  padding: 16px 20px;
+  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+}
+
+.tantalar-settings-panel__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+}
+
+.tantalar-settings-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-settings-address {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.tantalar-settings-address code {
+  padding: 4px 8px;
+  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border-radius: 6px;
+  background: var(--tantalar-color-surface-raised, #222634);
+  color: var(--tantalar-color-text, #eef0f6);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.tantalar-settings-steps {
+  display: grid;
+  gap: 4px;
+  max-width: 65ch;
+  margin: 0;
+  padding: 0 20px 16px 40px;
+  color: var(--tantalar-color-text, #eef0f6);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.tantalar-settings-steps li::marker {
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-settings-attribution {
+  margin: 0;
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  font-size: 0.8125rem;
+}
+
+.tantalar-settings-attribution a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Switch rows: title and help on the left, the switch on the right. */
+.tantalar-settings-toggle {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px 24px;
+  padding: 16px 20px;
+}
+
+.tantalar-settings-toggle__copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tantalar-settings-toggle__copy :is(h2, h3) {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+@media (max-width: 40em) {
+  .tantalar-settings-row {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px 16px;
+  }
+
+  .tantalar-settings-panel__head,
+  .tantalar-settings-panel__body,
+  .tantalar-settings-panel__foot,
+  .tantalar-settings-toggle,
+  .tantalar-settings-panel__lead {
+    padding-inline: 16px;
+  }
+
+  .tantalar-settings-steps {
+    padding-inline: 36px 16px;
+  }
+}

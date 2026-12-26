@@ -1,9 +1,14 @@
 # Download-only WireGuard support. Use with your existing Tantalar Compose file.
-# From the repository root:
+# In the folder that holds your Compose file (use its name instead of compose.yml):
+# docker compose -f compose.yml -f compose.vpn.yml up -d
+# From the root of a source checkout:
 # docker compose -f docker/compose.sqlite.yml -f docker/compose.vpn.yml up -d --build
 # Existing named data volumes are preserved. No VPN credentials belong in this file.
 services:
   tantalar:
+    # Namespace handles expire when the container stops. Discard their files too.
+    tmpfs:
+      - /run/netns:rw,nosuid,nodev,noexec,size=1m
     cap_add:
       - NET_ADMIN
       - SYS_ADMIN

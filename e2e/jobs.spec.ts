@@ -88,14 +88,14 @@ test("Jobs controls operate through the API and remain usable at desktop and pho
     await editor.getByRole("button", { name: "Save changes", exact: true }).click();
     await expect(editor).not.toBeVisible();
     await page.getByRole("tab", { name: "Quality definitions" }).click();
-    await expect(page.getByRole("slider", { name: "series 1080p min", exact: true })).toHaveAttribute("aria-valuetext", "0.19 GB");
+    await expect(page.getByRole("slider", { name: "Episode 1080p minimum", exact: true })).toHaveAttribute("aria-valuetext", "0.19 GB");
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 1000 });
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
       await page.screenshot({ path: `../artifacts/quality-${theme}-${width}.png`, fullPage: true, animations: "disabled" });
     }
   }
-  const preferred = page.getByRole("slider", { name: "movie 1080p preferred", exact: true });
+  const preferred = page.getByRole("slider", { name: "Movie 1080p preferred", exact: true });
   await preferred.press("ArrowLeft");
   await expect(preferred).toHaveAttribute("aria-valuetext", "10 GB");
   const saved = page.waitForRequest(r => r.method() === "PUT" && r.url().endsWith("/api/v1/quality"));
@@ -107,7 +107,7 @@ test("Jobs controls operate through the API and remain usable at desktop and pho
   await page.reload();
   await page.getByRole("tab", { name: "Quality definitions", exact: true }).click();
   await expect(preferred).toHaveAttribute("aria-valuetext", "10 GB");
-  const maximum = page.getByRole("slider", { name: "movie 1080p max", exact: true });
+  const maximum = page.getByRole("slider", { name: "Movie 1080p maximum", exact: true });
   await maximum.press("End");
   await expect(maximum).toHaveAttribute("aria-valuetext", "Unlimited");
   await page.getByRole("button", { name: "Discard changes", exact: true }).click();

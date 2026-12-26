@@ -1,5 +1,5 @@
 /**
- * Fixture indexer plugin (phase 3a, stories 3+4 plumbing).
+ * Fixture indexer plugin.
  *
  * Implements `dev.tantalar.capability.indexer` with the provider-neutral
  * search/query/result schemas from @tantalar/contracts. All releases come
@@ -13,8 +13,7 @@
  *     carrying the caller's correlationId for event-log tracing.
  *
  * Prowlarr-compatible definition formats are NOT parsed here: they are the
- * job of a dedicated adapter plugin (evaluation outcome recorded in the
- * phase-3a exit evidence). This fixture speaks only the neutral schema.
+ * job of a dedicated adapter plugin. This fixture speaks only the neutral schema.
  */
 import { runPlugin, definePlugin, type PluginDefinition } from "@tantalar/plugin-sdk";
 import {

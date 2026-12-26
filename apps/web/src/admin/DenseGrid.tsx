@@ -1,19 +1,24 @@
 /**
- * Shared dense-grid primitives (story 27, extended Wave 9 TAN-036/037/038):
+ * Shared dense-grid primitives:
  * a TanStack Table wrapper with sorting, text filtering, column show/hide
  * customization, sizing, ordering, and density control. Callers can persist
  * the resulting layout through their existing preference store.
  *
- * Wave 9 additions:
+ * Loading and accessibility:
  *  - `loading` renders fixed-height placeholder rows so table geometry never
  *    jumps when data arrives;
  *  - an accessible caption names the grid for screen readers;
  *  - the filter input exposes an explicit label relationship.
+ *
+ * Phone toolbar: search fills its own row; Filters, Sort (field and
+ * direction) and Customize share the next row; layouts are one icon row.
+ * A search or filter with no matches shows its own message and a clear
+ * action instead of the caller's empty-collection text.
  */
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Disclosure } from "../components/Disclosure";
+import { Fragment, createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import {
   functionalUpdate,
-  flexRender,
   getCoreRowModel,
   getFilteredRowModel,
   getPaginationRowModel,
@@ -24,14 +29,16 @@ import {
   type PaginationState,
   type RowData,
 } from "@tanstack/react-table";
-import { Group, Menu, TextInput, Button, Table, Box, NativeSelect, Select, Skeleton, Text } from "@mantine/core";
-import { IconTablecells, IconListBullet, IconRectangleSplit2x1, IconSquareGrid3x3, IconSquareGrid2x2, IconSquare, IconLine3HorizontalDecrease } from "symbols-react";
+import { Group, Menu, TextInput, Button, Table, Box, NativeSelect, Select, Skeleton, Text, Tooltip, CloseButton, Checkbox, VisuallyHidden } from "@mantine/core";
+import { IconTablecells, IconListBullet, IconRectangleSplit2x1, IconSquareGrid3x3, IconSquareGrid2x2, IconSquare, IconLine3HorizontalDecrease, IconMagnifyingglass, IconArrowUpArrowDown, IconArrowUp, IconArrowDown, IconSliderHorizontal3, IconCheckmark } from "symbols-react";
 import { api } from "../api";
 import { labelKind, metadataLabel } from "../state-label";
 import { ActionNotice } from "../components/ActionNotice";
+import { qualityTier } from "../components/QualityTag";
 import "./DenseGrid.css";
 
-export const CollectionUserContext = createContext<string | null>(null);
+import { CollectionUserContext } from "./collection-user-context";
+export { CollectionUserContext };
 export type CollectionView = "details" | "list" | "columns" | "small" | "medium" | "large";
 export interface ExplorerQuery {
   search: string;
@@ -67,6 +74,15 @@ declare module "@tanstack/react-table" {
     secondary?: boolean;
     /** Basic metadata shown beside the title in columns and tiles. */
     compact?: boolean;
+    /** Label before the value in columns and tiles, where there is no header. */
+    compactLabel?: string;
+    /**
+     * Details table: when the columns do not fit, fold this one into a
+     * line under the row. Lower numbers fold first. The table then never scrolls sideways.
+     */
+    fold?: number;
+    /** Render the column's own cell even when its name marks it as a type, quality or state label. */
+    rawCell?: boolean;
   }
 }
 
@@ -88,6 +104,14 @@ export interface DenseGridProps<T> {
   paginationResetKey?: string | number;
   /** Make the full row the activation target instead of adding an action column. */
   onRowActivate?: (row: T) => void;
+  /** A message about one row, such as an error or a check result. It takes the full width under the row. */
+  rowDetail?: (row: T) => ReactNode;
+  /**
+   * Card views only. `button` (default) adds an Open button to each card.
+   * `card` makes the whole card the target, with Enter and Space from the
+   * keyboard. Buttons, links and fields inside the card keep their own action.
+   */
+  cardActivation?: "button" | "card";
   isRowSelected?: (row: T) => boolean;
   rowAriaLabel?: (row: T) => string;
   rowTestId?: (row: T) => string;
@@ -99,7 +123,35 @@ export interface DenseGridProps<T> {
   filters?: readonly { id: string; label: string; options: readonly { value: string; label: string }[] }[];
   /** Remote collections return only the requested page and the full filtered count. */
   onQueryChange?: (query: ExplorerQuery) => void;
+  /** Remote collections can restore search, filters and page on mount. */
+  initialQuery?: ExplorerQuery;
   total?: number;
+  /**
+   * Continuous scrolling: `data` is a window of the result that starts at
+   * `firstIndex`. There is no pager. Each row carries data-index with its
+   * result offset, and `before` and `after` sit at the ends of the rows.
+   */
+  continuous?: { firstIndex: number; rootRef: RefObject<HTMLDivElement | null>; before?: ReactNode; after?: ReactNode };
+  /**
+   * Multi-select with bulk actions. Only rows on the current page can be
+   * selected: a row that leaves the page, or stops being selectable, leaves
+   * the selection, so an action never reaches a row the user cannot see.
+   */
+  selection?: GridSelection<T>;
+}
+
+export interface GridSelection<T> {
+  rowId: (row: T) => string;
+  selected: ReadonlySet<string>;
+  onChange: (next: ReadonlySet<string>) => void;
+  /** Rows with no available action stay unselectable. */
+  canSelect?: (row: T) => boolean;
+  /** Names the row in its checkbox label. */
+  rowLabel: (row: T) => string;
+  /** Buttons for the selected rows, shown in the selection bar. */
+  actions: ReactNode;
+  /** While true, the selection cannot change. */
+  busy?: boolean;
 }
 
 export interface GridLayout {
@@ -112,6 +164,30 @@ export interface GridLayout {
 }
 
 const LOADING_ROWS = 5;
+const PAGE_SIZES = [25, 50, 100] as const;
+const check = <IconCheckmark width={12} height={12} fill="currentColor" role="img" aria-label="Selected" />;
+const headerLabel = (header: unknown, id: string) => typeof header === "string" ? header : id;
+
+const IDENTITY = ["id", "sessionId", "itemKey", "fileId", "releaseId", "episodeKey", "versionId"] as const;
+/** The record of a cell, over refreshes. A row has the key of its place, so its next record must not get an open menu of this one. */
+const recordKey = (record: unknown) => IDENTITY.map(field => (record as Record<string, unknown> | null)?.[field] ?? "").join("\u0000");
+
+/**
+ * The content of a cell or a header. A page can give new column functions at each render, and `flexRender` then replaces
+ * the elements. A click in progress is lost, an open menu closes and the focus goes away. This component keeps them.
+ */
+function Rendered<C extends object>({ content, context }: { content: ReactNode | ((context: C) => ReactNode); context: C }) {
+  return typeof content === "function" ? content(context) : content;
+}
+
+/**
+ * One card. It is drawn again only when a value in `from` changed: a letter in
+ * the search field or a scroll does not draw hundreds of posters again. `draw`
+ * is new each time, so it does not count, and `from` must name all that it uses.
+ */
+const GridCard = memo(function GridCard({ draw }: { readonly draw: () => ReactNode; readonly from: readonly unknown[] }) {
+  return draw();
+}, (before, after) => before.from.length === after.from.length && before.from.every((value, index) => Object.is(value, after.from[index])));
 
 export function DenseGrid<T>({
   columns,
@@ -122,9 +198,11 @@ export function DenseGrid<T>({
   emptyMessage,
   loading,
   ariaLabel,
-  pagination: paginationEnabled = true,
+  pagination: paginationOption = true,
   paginationResetKey,
   onRowActivate,
+  rowDetail,
+  cardActivation = "button",
   isRowSelected,
   rowAriaLabel,
   rowTestId,
@@ -134,8 +212,12 @@ export function DenseGrid<T>({
   artwork,
   filters = [],
   onQueryChange,
+  initialQuery,
   total,
+  continuous,
+  selection,
 }: DenseGridProps<T>) {
+  const paginationEnabled = paginationOption && !continuous;
   const userId = useContext(CollectionUserContext);
   const filterPanelId = useId();
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -174,9 +256,9 @@ export function DenseGrid<T>({
   }, [userId, preferenceKey, controlledLayout]);
   const sorting = [...(layout.sorting ?? [])].filter(sort => columns.some(column => column.id === sort.id));
   const columnSizing = { ...(layout.columnWidths ?? {}) };
-  const [globalFilter, setGlobalFilter] = useState("");
-  const [columnFilters, setColumnFilters] = useState<{ id: string; value: string }[]>([]);
-  const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 25 });
+  const [globalFilter, setGlobalFilter] = useState(initialQuery?.search ?? "");
+  const [columnFilters, setColumnFilters] = useState<{ id: string; value: string }[]>(() => Object.entries(initialQuery?.filters ?? {}).map(([id, value]) => ({ id, value })));
+  const [pagination, setPagination] = useState<PaginationState>({ pageIndex: Math.max(0, (initialQuery?.page ?? 1) - 1), pageSize: initialQuery?.pageSize ?? 25 });
   const hidden = new Set(layout.hiddenColumns.filter(id => columns.find(c => c.id === id)?.enableHiding !== false));
   if (columns.length && columns.every(c => hidden.has(String(c.id)))) hidden.delete(String(columns[0]!.id));
   const visibleColumns = columns.filter(c => !hidden.has(String(c.id ?? ""))).sort((a, b) => {
@@ -185,12 +267,46 @@ export function DenseGrid<T>({
     return rank(String(a.id)) - rank(String(b.id));
   });
   const view = layout.view ?? defaultView;
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [boxWidth, setBoxWidth] = useState(0);
+  const foldable = columns.some(column => column.meta?.fold !== undefined);
+  useLayoutEffect(() => {
+    const node = boxRef.current;
+    if (!foldable || !node) return;
+    const measure = () => setBoxWidth(node.clientWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [foldable]);
+  const widthOf = (column: ColumnDef<T, unknown>) => columnSizing[String(column.id)] ?? column.size ?? 150;
+  let columnsWidth = visibleColumns.reduce((sum, column) => sum + widthOf(column), selection ? 36 : 0);
+  const folded = new Set<string>();
+  if (foldable && view === "details" && boxWidth > 0) {
+    const order = visibleColumns.filter(column => column.meta?.fold !== undefined).sort((a, b) => a.meta!.fold! - b.meta!.fold!);
+    for (const column of order) {
+      if (columnsWidth <= boxWidth) break;
+      folded.add(String(column.id));
+      columnsWidth -= widthOf(column);
+    }
+  }
+  // When nothing more can fold, the first data column takes the space that is left.
+  const leadColumn = foldable ? visibleColumns.find(column => !folded.has(String(column.id)) && ("accessorKey" in column || "accessorFn" in column))?.id : undefined;
+  const leadShrinks = foldable && boxWidth > 0 && columnsWidth > boxWidth;
+  const cellWidth = (id: string, size: number) => leadShrinks && id === leadColumn ? undefined : size;
   const queryChangeRef = useRef(onQueryChange);
   queryChangeRef.current = onQueryChange;
-  const queryKey = JSON.stringify({ search: globalFilter, sort: sorting[0]?.id ?? "", desc: sorting[0]?.desc ?? false, page: pagination.pageIndex + 1, pageSize: pagination.pageSize, filters: Object.fromEntries(columnFilters.map(f => [f.id, f.value])) });
+  const searchText = globalFilter.trim();
+  const queryKey = JSON.stringify({ search: searchText, sort: sorting[0]?.id ?? "", desc: sorting[0]?.desc ?? false, page: pagination.pageIndex + 1, pageSize: pagination.pageSize, filters: Object.fromEntries(columnFilters.map(f => [f.id, f.value])) });
+  const [submittedQuery, setSubmittedQuery] = useState(queryKey);
+  const pendingQuery = Boolean(onQueryChange) && submittedQuery !== queryKey;
   useEffect(() => {
     if (!queryChangeRef.current) return;
-    const timer = window.setTimeout(() => queryChangeRef.current?.(JSON.parse(queryKey) as ExplorerQuery), 250);
+    const timer = window.setTimeout(() => {
+      queryChangeRef.current?.(JSON.parse(queryKey) as ExplorerQuery);
+      setSubmittedQuery(queryKey);
+    }, 250);
     return () => window.clearTimeout(timer);
   }, [queryKey]);
   const tableData = useMemo(() => [...data], [data]);
@@ -206,7 +322,7 @@ export function DenseGrid<T>({
     manualSorting: Boolean(onQueryChange),
     manualPagination: Boolean(onQueryChange),
     rowCount: onQueryChange ? total ?? 0 : undefined,
-    state: { sorting, globalFilter, columnSizing, columnFilters, columnVisibility: Object.fromEntries([...hidden].map(id => [id, false])), columnOrder: [...(layout.columnOrder ?? [])], ...(paginationEnabled ? { pagination } : {}) },
+    state: { sorting, globalFilter: searchText, columnSizing, columnFilters, columnVisibility: Object.fromEntries([...hidden, ...folded].map(id => [id, false])), columnOrder: [...(layout.columnOrder ?? [])], ...(paginationEnabled ? { pagination } : {}) },
     onSortingChange: (updater) => {
       onLayoutChange({ ...layout, sorting: functionalUpdate(updater, sorting) });
       setPagination(current => ({ ...current, pageIndex: 0 }));
@@ -222,17 +338,35 @@ export function DenseGrid<T>({
     globalFilterFn: "includesString",
   });
 
+  const itemsRef = useRef<HTMLDivElement>(null);
+  const [gridColumns, setColumns] = useState(1);
+  useLayoutEffect(() => {
+    const node = itemsRef.current;
+    if (!continuous || !node) return;
+    const measure = () => setColumns(Math.max(1, getComputedStyle(node).gridTemplateColumns.split(" ").filter(Boolean).length));
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [Boolean(continuous), view]);
+
   const filteredRowCount = onQueryChange ? total ?? 0 : table.getFilteredRowModel().rows.length;
+  // A restored remote page waits for its first count before it is clamped.
+  const counted = useRef(!initialQuery);
+  if (!loading) counted.current = true;
   useEffect(() => {
-    if (!paginationEnabled) return;
+    if (!paginationEnabled || !counted.current) return;
     setPagination((current) => {
       const finalPage = Math.max(0, Math.ceil(filteredRowCount / current.pageSize) - 1);
       return current.pageIndex > finalPage ? { ...current, pageIndex: finalPage } : current;
     });
-  }, [filteredRowCount, paginationEnabled]);
+  }, [filteredRowCount, paginationEnabled, loading]);
 
+  const resetKey = useRef(paginationResetKey);
   useEffect(() => {
-    if (!paginationEnabled) return;
+    if (!paginationEnabled || (initialQuery && resetKey.current === paginationResetKey)) return;
+    resetKey.current = paginationResetKey;
     setPagination((current) => current.pageIndex === 0 ? current : { ...current, pageIndex: 0 });
   }, [paginationEnabled, paginationResetKey]);
 
@@ -272,25 +406,39 @@ export function DenseGrid<T>({
     setColumnFilters(current => [...current.filter(f => f.id !== id), ...(value ? [{ id, value }] : [])]);
     setPagination(current => ({ ...current, pageIndex: 0 }));
   };
+  // Quality labels share one tier scale across the app. Other values in a quality column, such as "Inherited", stay neutral.
+  const tierOf = (field: string, value: unknown) => {
+    if (labelKind(field) !== "quality") return undefined;
+    const tier = qualityTier(value);
+    return tier === "unknown" && String(value ?? "").trim().toLowerCase() !== "unknown" ? undefined : tier;
+  };
   const renderValue = (cell: Cell<T, unknown>) => {
+    const content = <Rendered key={`${rowTestId?.(cell.row.original) ?? ""}${recordKey(cell.row.original)}`} content={cell.column.columnDef.cell} context={cell.getContext()} />;
+    if (cell.column.columnDef.meta?.rawCell) return content;
     if (!cell.column.columnDef.meta?.labelFilter) {
       const value = cell.getValue();
       const field = labelKind(cell.column.id) ? cell.column.id : typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : cell.column.id;
       const kind = labelKind(field);
       return kind && (typeof value === "string" || typeof value === "number") && value !== ""
-        ? <span className="tantalar-metadata-tag" data-kind={kind}>{metadataLabel(field, value)}</span>
-        : flexRender(cell.column.columnDef.cell, cell.getContext());
+        ? <span className="tantalar-metadata-tag" data-kind={kind} data-tier={tierOf(field, value)}>{metadataLabel(field, value)}</span>
+        : content;
     }
     const raw = cell.getValue();
     const values = (Array.isArray(raw) ? raw : [raw]).filter(value => value !== null && value !== undefined && value !== "").map(String);
     const label = typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : cell.column.id;
-    const buttons = (subset: string[]) => subset.map(value => <button type="button" className="tantalar-explorer__label-button" key={value} aria-label={`Filter ${label}: ${metadataLabel(cell.column.id, value)}`} onClick={() => applyFilter(cell.column.id, value)}>{metadataLabel(cell.column.id, value)}</button>);
-    return values.length ? <span className="tantalar-explorer__labels">{buttons(values.slice(0, 3))}{values.length > 3 ? <details><summary>{values.length - 3} more</summary>{buttons(values.slice(3))}</details> : null}</span> : "—";
+    const buttons = (subset: string[]) => subset.map(value => <button type="button" className="tantalar-explorer__label-button" key={value} data-tier={tierOf(cell.column.id, value)} aria-label={`Filter ${label}: ${metadataLabel(cell.column.id, value)}`} onClick={() => applyFilter(cell.column.id, value)}>{metadataLabel(cell.column.id, value)}</button>);
+    return values.length ? <span className="tantalar-explorer__labels">{buttons(values.slice(0, 3))}{values.length > 3 ? <Disclosure label={`${values.length - 3} more ${label.toLowerCase()}`} className="tantalar-explorer__more-labels">{buttons(values.slice(3))}</Disclosure> : null}</span> : "—";
   };
   const renderCell = (cell: Cell<T, unknown>) => view === "details" && artwork && cell.column.id === table.getVisibleLeafColumns()[0]?.id
     ? <div className="tantalar-explorer__table-title"><div>{artwork(cell.row.original)}</div><span>{renderValue(cell)}</span></div>
     : renderValue(cell);
   const hasValue = (cell: Cell<T, unknown>) => Array.isArray(cell.getValue()) ? (cell.getValue() as unknown[]).length > 0 : cell.getValue() != null && cell.getValue() !== "";
+  const renderFolded = (cells: Cell<T, unknown>[]) => {
+    const values = cells.filter(cell => folded.has(cell.column.id) && hasValue(cell));
+    return values.length ? <dl className="tantalar-grid-folded">{values.map(cell => <div key={cell.id}>
+      <dt>{headerLabel(cell.column.columnDef.header, cell.column.id)}</dt><dd>{renderValue(cell)}</dd>
+    </div>)}</dl> : null;
+  };
   const compact = view !== "details" && view !== "list";
   const renderCompactFields = (cells: Cell<T, unknown>[]) => {
     const fields = cells.filter(cell => cell.column.accessorFn && !cell.column.columnDef.meta?.secondary);
@@ -300,7 +448,10 @@ export function DenseGrid<T>({
       : fields.slice(1, 3);
     return <>
       {title ? <div className="tantalar-explorer__field" data-primary>{renderValue(title)}</div> : null}
-      <div className="tantalar-explorer__basics">{basics.filter(hasValue).map(cell => <div key={cell.id}>{renderValue(cell)}</div>)}</div>
+      <div className="tantalar-explorer__basics">{basics.filter(hasValue).map(cell => {
+        const label = cell.column.columnDef.meta?.compactLabel;
+        return <div key={cell.id} data-labelled={label ? true : undefined}>{label ? <span className="tantalar-explorer__label">{label}</span> : null}{renderValue(cell)}</div>;
+      })}</div>
       {cells.filter(cell => !cell.column.accessorFn).map(cell => <div key={cell.id} className="tantalar-explorer__field" data-action>{renderValue(cell)}</div>)}
     </>;
   };
@@ -308,35 +459,135 @@ export function DenseGrid<T>({
                   {index > 0 && cell.column.accessorFn ? <span className="tantalar-explorer__label">{typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : cell.column.id}</span> : null}
                   <div>{renderCell(cell)}</div>
                 </div>);
+  const pageRows = table.getRowModel().rows;
+  const selectableRows = selection ? pageRows.filter(row => selection.canSelect?.(row.original) ?? true) : [];
+  const selectableIds = selectableRows.map(row => selection!.rowId(row.original));
+  const checkedIds = selection ? selectableIds.filter(id => selection.selected.has(id)) : [];
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const selectableKey = selectableIds.join("\u0000");
+  // Drop rows that left the page or can no longer be acted on.
+  useEffect(() => {
+    const current = selectionRef.current;
+    if (!current || current.busy || pendingQuery) return;
+    const visible = new Set(selectableKey ? selectableKey.split("\u0000") : []);
+    if ([...current.selected].some(id => !visible.has(id))) current.onChange(new Set([...current.selected].filter(id => visible.has(id))));
+  }, [selectableKey, selection?.selected, selection?.busy, pendingQuery]);
+  const lastToggled = useRef<string | null>(null);
+  const toggleRow = (row: T, checked: boolean, range: boolean) => {
+    if (!selection) return;
+    const id = selection.rowId(row);
+    const next = new Set(selection.selected);
+    const from = range && lastToggled.current ? selectableIds.indexOf(lastToggled.current) : -1;
+    const to = selectableIds.indexOf(id);
+    // Shift-click selects or clears every selectable row between the last click and this one.
+    const ids = from >= 0 && to >= 0 ? selectableIds.slice(Math.min(from, to), Math.max(from, to) + 1) : [id];
+    for (const each of ids) {
+      if (checked) next.add(each);
+      else next.delete(each);
+    }
+    lastToggled.current = id;
+    selection.onChange(next);
+  };
+  const allChecked = selectableIds.length > 0 && checkedIds.length === selectableIds.length;
+  const toggleAll = () => {
+    if (!selection) return;
+    const next = new Set(selection.selected);
+    for (const id of selectableIds) {
+      if (allChecked) next.delete(id);
+      else next.add(id);
+    }
+    selection.onChange(next);
+  };
+  const rowChecked = (row: T) => Boolean(selection && selection.selected.has(selection.rowId(row)));
+  const rowCheckbox = (row: T) => {
+    if (!selection) return null;
+    const enabled = selection.canSelect?.(row) ?? true;
+    return <Checkbox
+      size="sm"
+      className="tantalar-explorer__check"
+      aria-label={`Select ${selection.rowLabel(row)}`}
+      checked={enabled && rowChecked(row)}
+      disabled={!enabled || selection.busy}
+      onChange={event => toggleRow(row, event.currentTarget.checked, (event.nativeEvent as globalThis.MouseEvent).shiftKey)}
+    />;
+  };
   const padding = layout?.density === "dense" ? "4px 8px" : "8px 12px";
-  const leafCount = visibleColumns.length;
+  const leafCount = visibleColumns.length - folded.size;
+
+  const filtering = Boolean(searchText) || columnFilters.length > 0;
+  const clearSearchAndFilters = () => {
+    setGlobalFilter("");
+    setColumnFilters([]);
+    setPagination(current => ({ ...current, pageIndex: 0 }));
+  };
+  const sortColumn = sorting[0] ? table.getAllLeafColumns().find(column => column.id === sorting[0]!.id) : undefined;
+  const sortLabel = sortColumn ? headerLabel(sortColumn.columnDef.header, sortColumn.id) : "";
+  const noun = (ariaLabel ?? "").trim().toLowerCase() || "results";
+  // A search or filter with no matches must not reuse the caller's "nothing configured" text.
+  const emptyState = filtering ? (
+    <div className="tantalar-explorer__empty" role="status">
+      <Text size="sm">No matching {noun}{searchText ? <> for <q>{searchText}</q></> : null}{columnFilters.length ? " with the active filters" : ""}</Text>
+      <Button variant="default" size="compact-sm" onClick={clearSearchAndFilters}>
+        {searchText && columnFilters.length ? "Clear search and filters" : searchText ? "Clear search" : "Clear all filters"}
+      </Button>
+    </div>
+  ) : <Text size="sm" c="dimmed">{emptyMessage ?? "Nothing to show."}</Text>;
+  const showPageControls = filteredRowCount > PAGE_SIZES[0] || pagination.pageSize !== PAGE_SIZES[0] || pagination.pageIndex > 0;
 
   return (
-    <Box data-testid={testId} className="tantalar-explorer" data-view={view} data-density={layout.density} aria-busy={loading || undefined}>
-      <Group className="tantalar-dense-grid__toolbar" justify="space-between" mb="xs" wrap="wrap">
-        <Group gap="xs" wrap="wrap">
+    <Box ref={boxRef} data-testid={testId} className="tantalar-explorer" data-view={view} data-density={layout.density} aria-busy={loading || pendingQuery || undefined}>
+      <div className="tantalar-dense-grid__toolbar">
+        <div className="tantalar-explorer__primary">
           {toolbarStart}
-          {searchControl ?? <TextInput
+          {searchControl ? <div className="tantalar-explorer__search">{searchControl}</div> : <TextInput
             aria-label={`Filter ${ariaLabel ?? testId}`}
-            placeholder="Search…"
+            placeholder="Search"
+            autoComplete="off"
+            enterKeyHint="search"
             value={globalFilter}
+            leftSection={<IconMagnifyingglass width={14} height={14} fill="currentColor" aria-hidden="true" />}
+            rightSection={globalFilter ? <CloseButton size="sm" aria-label="Clear search" onClick={() => { setGlobalFilter(""); setPagination(current => ({ ...current, pageIndex: 0 })); }} /> : null}
             onChange={(e) => {
               setGlobalFilter(e.currentTarget.value);
               if (paginationEnabled) setPagination((current) => ({ ...current, pageIndex: 0 }));
             }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && globalFilter) { e.preventDefault(); setGlobalFilter(""); setPagination(current => ({ ...current, pageIndex: 0 })); }
+            }}
             className="tantalar-explorer__search"
           />}
-        </Group>
-        <Group gap="xs" className="tantalar-explorer__controls">
-          {filters.length ? <Button variant="default" aria-expanded={filtersOpen} aria-controls={filterPanelId} leftSection={<IconLine3HorizontalDecrease width={16} height={16} fill="currentColor" aria-hidden="true" />} onClick={() => setFiltersOpen(open => !open)}>Filters{columnFilters.length ? ` (${columnFilters.length})` : ""}</Button> : null}
-          <Select aria-label="Sort by" value={sorting[0]?.id ?? ""} data={[{ value: "", label: "Default order" }, ...table.getAllLeafColumns().filter(c => c.getCanSort()).map(c => ({ value: c.id, label: typeof c.columnDef.header === "string" ? c.columnDef.header : c.id }))]} onChange={value => table.setSorting(value ? [{ id: value, desc: sorting[0]?.desc ?? false }] : [])} />
-          <Button variant="default" aria-label={sorting[0]?.desc ? "Sort ascending" : "Sort descending"} disabled={!sorting.length} onClick={() => table.setSorting([{ id: sorting[0]!.id, desc: !sorting[0]!.desc }])}>{sorting[0]?.desc ? "↓" : "↑"}</Button>
-        {(
-          <Menu shadow="sm">
+        </div>
+        <div className="tantalar-explorer__controls">
+          {filters.length ? <Button variant="default" className="tantalar-explorer__control" aria-expanded={filtersOpen} aria-controls={filterPanelId} leftSection={<IconLine3HorizontalDecrease width={16} height={16} fill="currentColor" aria-hidden="true" />} onClick={() => setFiltersOpen(open => !open)}>Filters{columnFilters.length ? ` (${columnFilters.length})` : ""}</Button> : null}
+          <Menu shadow="sm" position="bottom-end">
             <Menu.Target>
-              <Button variant="default" aria-haspopup="menu">Customize</Button>
+              <Button variant="default" className="tantalar-explorer__control" aria-haspopup="menu"
+                aria-label={sortColumn ? `Sort by ${sortLabel}, ${sorting[0]!.desc ? "descending" : "ascending"}` : "Sort"}
+                leftSection={<IconArrowUpArrowDown width={16} height={16} fill="currentColor" aria-hidden="true" />}
+                rightSection={sortColumn ? (sorting[0]!.desc ? <IconArrowDown width={12} height={12} fill="currentColor" aria-hidden="true" /> : <IconArrowUp width={12} height={12} fill="currentColor" aria-hidden="true" />) : null}>
+                <span className="tantalar-explorer__control-text">{sortColumn ? sortLabel : "Sort"}</span>
+              </Button>
             </Menu.Target>
-            <Menu.Dropdown>
+            <Menu.Dropdown className="tantalar-explorer__menu">
+              <Menu.Label>Sort by</Menu.Label>
+              <Menu.Item onClick={() => table.setSorting([])} rightSection={sortColumn ? null : check}>Default order</Menu.Item>
+              {table.getAllLeafColumns().filter(c => c.getCanSort()).map(c => (
+                <Menu.Item key={c.id} onClick={() => table.setSorting([{ id: c.id, desc: sorting[0]?.desc ?? false }])} rightSection={sortColumn?.id === c.id ? check : null}>
+                  {headerLabel(c.columnDef.header, c.id)}
+                </Menu.Item>
+              ))}
+              <Menu.Divider />
+              <Menu.Label>Direction</Menu.Label>
+              <Menu.Item disabled={!sortColumn} onClick={() => table.setSorting([{ id: sorting[0]!.id, desc: false }])} rightSection={sortColumn && !sorting[0]!.desc ? check : null}>Ascending</Menu.Item>
+              <Menu.Item disabled={!sortColumn} onClick={() => table.setSorting([{ id: sorting[0]!.id, desc: true }])} rightSection={sortColumn && sorting[0]!.desc ? check : null}>Descending</Menu.Item>
+            </Menu.Dropdown>
+          </Menu>
+          <Menu shadow="sm" position="bottom-end">
+            <Menu.Target>
+              <Button variant="default" className="tantalar-explorer__control" aria-haspopup="menu" leftSection={<IconSliderHorizontal3 width={16} height={16} fill="currentColor" aria-hidden="true" />}>Customize</Button>
+            </Menu.Target>
+            <Menu.Dropdown className="tantalar-explorer__menu">
               <Menu.Label>Columns</Menu.Label>
               {columns.map((c) => {
                 const id = String(c.id ?? "");
@@ -344,11 +595,12 @@ export function DenseGrid<T>({
                 return (
                   <Menu.Item
                     key={id}
+                    closeMenuOnClick={false}
                     disabled={c.enableHiding === false || (!hidden.has(id) && visibleColumns.length === 1)}
                     onClick={() => toggleColumn(id)}
-                    rightSection={hidden.has(id) ? undefined : "✓"}
+                    rightSection={hidden.has(id) ? undefined : check}
                   >
-                    {typeof c.header === "string" ? c.header : id}
+                    {headerLabel(c.header, id)}
                   </Menu.Item>
                 );
               })}
@@ -356,64 +608,121 @@ export function DenseGrid<T>({
               <Menu.Label>Order</Menu.Label>
               {visibleColumns.map((column, index) => {
                 const id = String(column.id ?? "");
+                const name = headerLabel(column.header, id);
                 return (
                   <Box key={`order-${id}`}>
-                    <Menu.Item disabled={index === 0} onClick={() => moveColumn(id, -1)}>Move {id} left</Menu.Item>
-                    <Menu.Item disabled={index === visibleColumns.length - 1} onClick={() => moveColumn(id, 1)}>Move {id} right</Menu.Item>
+                    <Menu.Item closeMenuOnClick={false} disabled={index === 0} onClick={() => moveColumn(id, -1)}>Move {name} left</Menu.Item>
+                    <Menu.Item closeMenuOnClick={false} disabled={index === visibleColumns.length - 1} onClick={() => moveColumn(id, 1)}>Move {name} right</Menu.Item>
                   </Box>
                 );
               })}
               <Menu.Divider />
-              <Menu.Item onClick={() => onLayoutChange({ ...layout, density: layout.density === "dense" ? "comfortable" : "dense" })}>
-                Density: {layout.density}
+              <Menu.Item closeMenuOnClick={false} onClick={() => onLayoutChange({ ...layout, density: layout.density === "dense" ? "comfortable" : "dense" })} rightSection={layout.density === "comfortable" ? check : null}>
+                Comfortable spacing
               </Menu.Item>
               <Menu.Item color="red" onClick={resetLayout}>Reset layout</Menu.Item>
             </Menu.Dropdown>
           </Menu>
-        )}
-        </Group>
-      </Group>
+          <div role="group" aria-label="Layout" className="tantalar-explorer__layouts">
+            {views.map(({ value, label, icon: Icon }) => <Tooltip key={value} label={label} openDelay={400} withinPortal>
+              <Button variant="default" className="tantalar-explorer__layout"
+                aria-label={`${label} layout`} aria-pressed={view === value}
+                onClick={() => onLayoutChange({ ...layout, view: value })}>
+                <Icon width={16} height={16} fill="currentColor" aria-hidden="true" />
+              </Button>
+            </Tooltip>)}
+          </div>
+        </div>
+      </div>
       {filtersOpen && filters.length ? <section id={filterPanelId} aria-label="Collection filters" className="tantalar-explorer__filter-panel">
         <Group justify="space-between"><Text fw={600} size="sm">Filter by</Text><Button variant="subtle" size="compact-xs" onClick={() => setFiltersOpen(false)}>Close filters</Button></Group>
         <div className="tantalar-explorer__filter-fields">
           {filters.map(filter => <Select searchable clearable key={filter.id} label={filter.label} placeholder="All" value={columnFilters.find(f => f.id === filter.id)?.value ?? null} data={filter.options.map(option => ({ ...option, label: labelKind(filter.id) ? metadataLabel(filter.id, option.value) : option.label }))} onChange={value => applyFilter(filter.id, value ?? "")} />)}
         </div>
       </section> : null}
-      <Group role="group" aria-label="Layout" className="tantalar-explorer__layouts" gap={4} mb="sm">
-        {views.map(({ value, label, icon: Icon }) => <Button key={value} variant="default" size="compact-sm"
-          aria-label={`${label} layout`} aria-pressed={view === value}
-          leftSection={<Icon width={16} height={16} fill="currentColor" aria-hidden="true" />}
-          onClick={() => onLayoutChange({ ...layout, view: value })}>{label}</Button>)}
-      </Group>
       {columnFilters.length ? <Group gap="xs" mb="sm" aria-label="Active filters">{columnFilters.map(filter => <button type="button" className="tantalar-explorer__label-button" key={filter.id} aria-label={`Remove ${filters.find(f => f.id === filter.id)?.label ?? filter.id}: ${metadataLabel(filter.id, filter.value)} filter`} onClick={() => applyFilter(filter.id, "")}>{filters.find(f => f.id === filter.id)?.label ?? filter.id}: {metadataLabel(filter.id, filter.value)} ×</button>)}<Button size="compact-xs" variant="subtle" onClick={() => { setColumnFilters([]); setPagination(current => ({ ...current, pageIndex: 0 })); }}>Clear filters</Button></Group> : null}
       <ActionNotice message={saveError ? "Account preference sync failed. Layout is saved on this device." : null} title="Layout saved locally" severity="warning" />
+      {selection ? <VisuallyHidden role="status">{checkedIds.length ? `${checkedIds.length} selected` : ""}</VisuallyHidden> : null}
+      {selection && selectableIds.length > 0 ? (
+        <div className="tantalar-explorer__selection" role="group" aria-label="Selection" data-active={checkedIds.length > 0 || undefined}>
+          {/* Keep one select-all control across layouts so the first tick never inserts a toolbar above the rows. */}
+          <Checkbox
+            size="sm"
+            className="tantalar-explorer__check"
+            aria-label={allChecked ? "Clear the selection on this page" : "Select all rows on this page"}
+            checked={allChecked}
+            indeterminate={checkedIds.length > 0 && !allChecked}
+            disabled={selection.busy}
+            onChange={toggleAll}
+          />
+          <Text size="sm" fw={600} className="tantalar-tabular">{checkedIds.length ? `${checkedIds.length} selected` : `Select all ${selectableIds.length}`}</Text>
+          {checkedIds.length ? <>
+            <div className="tantalar-explorer__selection-actions">{selection.actions}</div>
+            <Button variant="subtle" color="gray" size="compact-sm" className="tantalar-explorer__selection-clear" aria-label="Clear selection" disabled={selection.busy} onClick={() => selection.onChange(new Set())}>Clear</Button>
+          </> : null}
+        </div>
+      ) : null}
+      <div ref={continuous?.rootRef} className={continuous ? "tantalar-explorer__window" : undefined} style={{ display: continuous ? undefined : "contents" }}>
+      {continuous?.before}
       {view !== "details" ? (
-        <div className="tantalar-explorer__items" role="list" aria-label={ariaLabel ?? testId}>
-          {loading && !data.length ? Array.from({ length: LOADING_ROWS }, (_, i) => <Skeleton key={i} height={80} />) : table.getRowModel().rows.length === 0 ? <Text c="dimmed">{emptyMessage ?? "Nothing to show."}</Text> : table.getRowModel().rows.map(row => (
-            <article data-testid={rowTestId?.(row.original)} key={row.id} role="listitem" className="tantalar-explorer__item" data-selected={isRowSelected?.(row.original) || undefined}>
+        <div ref={itemsRef} className="tantalar-explorer__items" role="list" aria-label={ariaLabel ?? testId}>
+          {loading && !data.length ? Array.from({ length: LOADING_ROWS }, (_, i) => <Skeleton key={i} height={80} />) : table.getRowModel().rows.map((row, index) => {
+            const place = continuous ? continuous.firstIndex + index : undefined;
+            // Keep each row in the column it has in the full result, so rows added or removed above never reflow it.
+            const startColumn = index === 0 && continuous && gridColumns > 1 ? (continuous.firstIndex % gridColumns) + 1 : undefined;
+            // A cell of another grid can show something that is not in its record, such as the time, so those cards are always drawn.
+            const from = continuous ? [row.original, place, startColumn, view, layout, columns, artwork, rowDetail, onRowActivate, cardActivation, isRowSelected, rowAriaLabel, rowTestId, selection] : [{}];
+            // In a window, the place in the full result keeps a card when rows above it come or go.
+            return <GridCard key={place ?? row.id} from={from} draw={() => {
+            const detail = rowDetail?.(row.original);
+            return <article data-testid={rowTestId?.(row.original)} role="listitem" className="tantalar-explorer__item" data-selected={isRowSelected?.(row.original) || undefined} data-checked={rowChecked(row.original) || undefined} data-selectable={selection ? true : undefined}
+              data-index={place}
+              style={startColumn ? { gridColumnStart: startColumn } : undefined}
+              {...(onRowActivate && cardActivation === "card" ? {
+                "data-activatable": true,
+                tabIndex: 0,
+                "aria-label": rowAriaLabel?.(row.original),
+                onClick: (event: MouseEvent<HTMLElement>) => {
+                  // Actions inside the card, and text selection, never open the card.
+                  if ((event.target as HTMLElement).closest("button,a,input,select,textarea,summary,label,[role=menuitem],.tantalar-explorer__select")) return;
+                  if (window.getSelection()?.toString()) return;
+                  onRowActivate(row.original);
+                },
+                onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+                  if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                    event.preventDefault();
+                    onRowActivate(row.original);
+                  }
+                },
+              } : {})}>
+              {selection ? <div className="tantalar-explorer__select">{rowCheckbox(row.original)}</div> : null}
               {artwork ? <div className="tantalar-explorer__artwork">{artwork(row.original)}</div> : null}
               <div className="tantalar-explorer__fields">
                 {compact ? renderCompactFields(row.getAllCells().filter(cell => cell.column.getIsVisible())) : renderFields(row.getVisibleCells().filter(cell => !cell.column.columnDef.meta?.secondary))}
-                {!compact && row.getVisibleCells().some(cell => cell.column.columnDef.meta?.secondary && hasValue(cell)) ? <details className="tantalar-explorer__more"><summary>More details</summary>{renderFields(row.getVisibleCells().filter(cell => cell.column.columnDef.meta?.secondary))}</details> : null}
-                {onRowActivate ? <Button variant="subtle" aria-pressed={isRowSelected?.(row.original)} onClick={() => onRowActivate(row.original)}>{rowAriaLabel?.(row.original) ?? "Open"}</Button> : null}
+                {!compact && row.getVisibleCells().some(cell => cell.column.columnDef.meta?.secondary && hasValue(cell)) ? <Disclosure label="More details" className="tantalar-explorer__more">{renderFields(row.getVisibleCells().filter(cell => cell.column.columnDef.meta?.secondary))}</Disclosure> : null}
+                {detail ? <div className="tantalar-explorer__detail">{detail}</div> : null}
+                {onRowActivate && cardActivation === "button" ? <Button variant="subtle" aria-pressed={isRowSelected?.(row.original)} onClick={() => onRowActivate(row.original)}>{rowAriaLabel?.(row.original) ?? "Open"}</Button> : null}
               </div>
-            </article>
-          ))}
+            </article>;
+            }} />;
+          })}
         </div>
-      ) : <Table.ScrollContainer minWidth={400}>
+      ) : <Table.ScrollContainer minWidth={foldable ? 0 : 400}>
         <Table
           highlightOnHover
           captionSide="top"
           className={layout?.density === "dense" ? "tantalar-grid-table tantalar-grid-dense" : "tantalar-grid-table"}
           aria-label={ariaLabel ?? testId}
-          style={{ minWidth: table.getTotalSize(), tableLayout: "fixed" }}
+          style={{ minWidth: foldable && boxWidth > 0 ? undefined : table.getTotalSize() + (selection ? 36 : 0), tableLayout: "fixed" }}
         >
           <Table.Thead>
             {table.getHeaderGroups().map((hg) => (
               <Table.Tr key={hg.id}>
+                {selection ? <Table.Th className="tantalar-grid-select" style={{ padding }} aria-label="Select" /> : null}
                 {hg.headers.map((h) => (
                   <Table.Th
                     key={h.id}
+                    data-action={!h.column.accessorFn || undefined}
                     className={h.column.columnDef.meta?.dataType ? "tantalar-tabular" : undefined}
                     aria-sort={
                       h.column.getIsSorted() === "asc"
@@ -422,7 +731,7 @@ export function DenseGrid<T>({
                           ? "descending"
                           : "none"
                     }
-                    style={{ cursor: h.column.getCanSort() && !loading ? "pointer" : undefined, padding, width: h.getSize(), position: "relative" }}
+                    style={{ cursor: h.column.getCanSort() && !loading ? "pointer" : undefined, padding, width: cellWidth(h.column.id, h.getSize()), position: "relative" }}
                     onClick={h.column.getToggleSortingHandler()}
                     onKeyDown={(e) => {
                       if ((e.key === "Enter" || e.key === " ") && h.column.getCanSort()) {
@@ -432,7 +741,7 @@ export function DenseGrid<T>({
                     }}
                     tabIndex={h.column.getCanSort() && !loading ? 0 : -1}
                   >
-                    {h.isPlaceholder ? null : flexRender(h.column.columnDef.header, h.getContext())}
+                    {h.isPlaceholder ? null : <Rendered content={h.column.columnDef.header} context={h.getContext()} />}
                     {h.column.getIsSorted() ? (h.column.getIsSorted() === "asc" ? " ▲" : " ▼") : ""}
                     {h.column.getCanResize() ? (
                       <button
@@ -463,30 +772,29 @@ export function DenseGrid<T>({
             {loading && !data.length ? (
               Array.from({ length: LOADING_ROWS }, (_, i) => (
                 <Table.Tr key={`loading-${i}`}>
-                  {Array.from({ length: leafCount }, (_, j) => (
+                  {Array.from({ length: leafCount + (selection ? 1 : 0) }, (_, j) => (
                     <Table.Td key={j} style={{ padding }}>
                       <Skeleton height={12} radius="sm" />
                     </Table.Td>
                   ))}
                 </Table.Tr>
               ))
-            ) : table.getRowModel().rows.length === 0 ? (
-              <Table.Tr>
-                <Table.Td colSpan={leafCount} style={{ padding }}>
-                  {emptyMessage ?? "Nothing to show."}
-                </Table.Td>
-              </Table.Tr>
             ) : (
-              table.getRowModel().rows.map((row) => (
-                <Table.Tr
-                  key={row.id}
+              table.getRowModel().rows.map((row, index) => {
+                const message = rowDetail?.(row.original);
+                const values = folded.size ? renderFolded(row.getAllCells()) : null;
+                const detail = values || message ? <>{values}{message}</> : null;
+                return <Fragment key={row.id}><Table.Tr
+                  data-has-detail={detail ? true : undefined}
+                  data-index={continuous ? continuous.firstIndex + index : undefined}
                   data-testid={rowTestId?.(row.original)}
                   className={onRowActivate ? "tantalar-grid-row-action" : undefined}
                   data-selected={isRowSelected?.(row.original) || undefined}
+                  data-checked={rowChecked(row.original) || undefined}
                   aria-selected={isRowSelected ? Boolean(isRowSelected(row.original)) : undefined}
                   aria-label={rowAriaLabel?.(row.original)}
                   tabIndex={onRowActivate ? 0 : undefined}
-                  onClick={onRowActivate ? event => { if (!(event.target as HTMLElement).closest("button,a,input,select,textarea,summary")) onRowActivate(row.original); } : undefined}
+                  onClick={onRowActivate ? event => { if (!(event.target as HTMLElement).closest("button,a,input,select,textarea,summary,.tantalar-grid-select")) onRowActivate(row.original); } : undefined}
                   onKeyDown={onRowActivate ? (event) => {
                     if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
                       event.preventDefault();
@@ -494,61 +802,55 @@ export function DenseGrid<T>({
                     }
                   } : undefined}
                 >
+                  {selection ? <Table.Td className="tantalar-grid-select" style={{ padding }}>{rowCheckbox(row.original)}</Table.Td> : null}
                   {row.getVisibleCells().map((cell) => (
                     <Table.Td
                       key={cell.id}
                       className={cell.column.columnDef.meta?.dataType ? "tantalar-tabular" : undefined}
-                      style={{ padding, width: cell.column.getSize() }}
+                      data-lead={cell.column.id === leadColumn || undefined}
+                      data-action={!cell.column.accessorFn || undefined}
+                      style={{ padding, width: cellWidth(cell.column.id, cell.column.getSize()) }}
                     >
                       {renderCell(cell)}
                     </Table.Td>
                   ))}
                 </Table.Tr>
-              ))
+                {detail ? <Table.Tr className="tantalar-grid-detail"><Table.Td colSpan={leafCount + (selection ? 1 : 0)} style={{ padding }}>{detail}</Table.Td></Table.Tr> : null}
+                </Fragment>;
+              })
             )}
           </Table.Tbody>
         </Table>
       </Table.ScrollContainer>}
-      {paginationEnabled ? (
-        <Group justify="space-between" mt="xs" wrap="wrap" aria-label={`${ariaLabel ?? testId} pagination`}>
-          <Group gap="xs">
-            <NativeSelect
-              aria-label="Rows per page"
-              value={String(pagination.pageSize)}
-              data={["25", "50", "100"]}
-              onChange={(event) => {
-                table.setPageSize(Number(event.currentTarget.value));
-                table.setPageIndex(0);
-              }}
-              w={84}
-            />
-            <Text size="xs" c="dimmed">rows per page</Text>
-          </Group>
-          <Group gap="xs">
-            <Text size="xs" c="dimmed" aria-live="polite">
-              {filteredRowCount === 0 ? 0 : pagination.pageIndex * pagination.pageSize + 1}–{Math.min(
-                (pagination.pageIndex + 1) * pagination.pageSize,
-                filteredRowCount,
-              )} of {filteredRowCount}
-            </Text>
-            <Button
-              size="compact-xs"
-              variant="default"
-              disabled={!table.getCanPreviousPage()}
-              onClick={() => table.previousPage()}
-            >
-              Previous
-            </Button>
-            <Button
-              size="compact-xs"
-              variant="default"
-              disabled={!table.getCanNextPage()}
-              onClick={() => table.nextPage()}
-            >
-              Next
-            </Button>
-          </Group>
-        </Group>
+      {continuous?.after}
+      </div>
+      {!loading && !pendingQuery && table.getRowModel().rows.length === 0 ? emptyState : null}
+      {paginationEnabled && filteredRowCount > 0 ? (
+        <div className="tantalar-explorer__pagination" role="group" aria-label={`${ariaLabel ?? testId} pagination`}>
+          <Text size="xs" c="dimmed" className="tantalar-tabular" aria-live="polite">
+            {pagination.pageIndex * pagination.pageSize + 1}–{Math.min(
+              (pagination.pageIndex + 1) * pagination.pageSize,
+              filteredRowCount,
+            )} of {filteredRowCount}
+          </Text>
+          {showPageControls ? <div className="tantalar-explorer__page-controls">
+            <label className="tantalar-explorer__page-size">
+              <NativeSelect
+                aria-label="Rows per page"
+                size="xs"
+                value={String(pagination.pageSize)}
+                data={PAGE_SIZES.map(String)}
+                onChange={(event) => {
+                  table.setPageSize(Number(event.currentTarget.value));
+                  table.setPageIndex(0);
+                }}
+              />
+              <Text component="span" size="xs" c="dimmed">per page</Text>
+            </label>
+            <Button size="compact-sm" variant="default" disabled={!table.getCanPreviousPage()} onClick={() => table.previousPage()}>Previous</Button>
+            <Button size="compact-sm" variant="default" disabled={!table.getCanNextPage()} onClick={() => table.nextPage()}>Next</Button>
+          </div> : null}
+        </div>
       ) : null}
     </Box>
   );

@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PluginDocumentStore } from "@tantalar/db";
 import { boot, type Kernel } from "../apps/server/src/kernel.js";
 import { Backups } from "../apps/server/src/backups.js";
+import { DeviceTokenService } from "../apps/server/src/jellyfin/device-tokens.js";
 import { SecretStore } from "../apps/server/src/secret-store.js";
 
 const kernels: Kernel[] = [], dirs: string[] = [];
@@ -51,6 +53,23 @@ describe("complete configuration files", () => {
     expect((await new Backups(restored.db, f.dir, join(f.dir, "test.db"), restored.config.config, restored.scheduler).settings()).pendingImport).toBe(false);
   });
 
+  it("signs out every Jellyfin device, also one that was signed out after the backup", async () => {
+    const f = await fixture();
+    const devices = new DeviceTokenService(f.kernel.db, f.kernel.auth);
+    const signIn = async (deviceId: string) => (await devices.authenticateByName({ username: "saved-admin", password: "saved-password-1",
+      client: "Findroid", deviceName: deviceId, deviceId, clientVersion: "1" }))!;
+    const lost = await signIn("lost-phone");
+    const kept = await signIn("tablet");
+    const file = await f.backups.snapshot();
+    await devices.revokeById(lost.record.id);
+    await f.backups.stage(file);
+    await f.kernel.shutdown(); kernels.splice(kernels.indexOf(f.kernel), 1);
+    const restored = await boot(f.options); kernels.push(restored);
+    const after = new DeviceTokenService(restored.db, restored.auth);
+    expect(await after.authenticateToken(lost.token)).toBeNull();
+    expect(await after.authenticateToken(kept.token)).toBeNull();
+  });
+
   it("runs the daily job, preserves overrides and prunes only completed automatic backups", async () => {
     const { kernel, backups, dir } = await fixture();
     expect(await backups.settings()).toMatchObject({ enabled: true, schedule: "daily 02:00", retention: 7 });
@@ -72,6 +91,57 @@ describe("complete configuration files", () => {
     await expect(backups.update({ directory: dir, retention: -1, enabled: true, schedule: "invalid" })).rejects.toThrow("Invalid backup settings");
   });
 
+  it("goes on with other work while it writes a backup of a large library", async () => {
+    const { kernel, backups } = await fixture();
+    const store = new PluginDocumentStore(kernel.db);
+    for (let i = 0; i < 24; i++) await store.put("test-plugin", `title-${i}`, { text: randomBytes(384 * 1024).toString("hex") });
+    const before = performance.eventLoopUtilization();
+    const saved = await backups.save();
+    const during = performance.eventLoopUtilization(before);
+    // On the main thread, the copy, the check and the base64 text keep the event loop busy for almost the complete time.
+    expect(during.active).toBeLessThan(during.idle);
+    const text = await readFile(saved.path, "utf8");
+    expect(saved.bytes).toBe(Buffer.byteLength(text));
+    const file = JSON.parse(text);
+    expect(Object.keys(file)).toEqual(["format", "version", "createdAt", "config", "environment", "database", "secrets", "flows"]);
+    expect(JSON.stringify(file)).toBe(text);
+    const database = Buffer.from(file.database.data, "base64");
+    expect(database.length).toBeGreaterThan(16 * 1024 * 1024);
+    expect(createHash("sha256").update(database).digest("hex")).toBe(file.database.sha256);
+    expect(database.toString("base64")).toBe(file.database.data);
+  });
+
+  it("leaves no unfinished file: not after an export, an error or a stop in the middle", async () => {
+    const { dir, backups, kernel } = await fixture();
+    const unfinished = async () => (await Promise.all([dir, join(dir, "backups")].map(path => readdir(path).catch(() => [] as string[])))).flat().filter(name => name.includes(".tmp"));
+    const { bytes, stream } = await backups.export();
+    expect(await unfinished()).toEqual([]);
+    let received = 0;
+    for await (const part of stream) received += part.length;
+    expect(received).toBe(bytes);
+
+    // A stop of the server in the middle leaves these files. The next backup removes them, and no other file.
+    const id = randomUUID(), backup = `tantalar-auto-2026-12-25T02-00-00-000Z-${id}.json`;
+    await backups.save();
+    for (const name of [`configuration-${id}.tmp`, `configuration-${id}.tmp-journal`, `configuration-${id}.export.tmp.${id}.tmp`, `import-${id}.tmp`, `backups/${backup}.${id}.tmp`, "backups/mine.tmp", `backups/${backup}`]) await writeFile(join(dir, name), "x");
+    // In the backup directory, a young file can belong to another server that makes its backup now.
+    await backups.save();
+    expect((await unfinished()).sort()).toEqual(["mine.tmp", `${backup}.${id}.tmp`]);
+    await utimes(join(dir, `backups/${backup}.${id}.tmp`), 0, 0);
+    await writeFile(join(dir, `configuration-${id}.tmp`), "x");
+    // The start of the server removes them too: the next backup can be a day away.
+    await backups.register();
+    expect(await unfinished()).toEqual(["mine.tmp"]);
+    expect(await readdir(join(dir, "backups"))).toContain(backup);
+    await rm(join(dir, "backups", "mine.tmp"));
+
+    const saved = (await readdir(join(dir, "backups"))).length;
+    await kernel.db.insertInto("automation_flows").values({ id: "broken", name: "Broken", description: "", enabled: 1, trigger_type: "trigger.schedule", trigger_key: "daily 02:00", definition_json: "{" , created_at: "2026-12-25T00:00:00.000Z", updated_at: "2026-12-25T00:00:00.000Z" } as never).execute();
+    await expect(backups.save()).rejects.toMatchObject({ message: "Configuration contains an unreadable flow definition.", statusCode: 400 });
+    expect(await unfinished()).toEqual([]);
+    expect(await readdir(join(dir, "backups"))).toHaveLength(saved);
+  });
+
   it("rejects malformed, corrupt and unsafe files, and allows cancelling a staged import", async () => {
     const { backups, dir } = await fixture();
     const file = await backups.snapshot();
@@ -88,6 +158,23 @@ describe("complete configuration files", () => {
     await expect(backups.stage(file)).rejects.toThrow("already pending");
     await backups.cancel();
     expect((await backups.settings()).pendingImport).toBe(false);
+  });
+
+  it("restores the safety file that an import made, and no other file beside the database", async () => {
+    const { backups, dir, kernel } = await fixture();
+    const store = new PluginDocumentStore(kernel.db);
+    const older = await backups.snapshot();
+    await store.put("test-plugin", "settings", { madeBefore: "the import" });
+    await backups.stage(older);
+    await backups.cancel();
+    const safety = join(dir, (await readdir(dir)).find(name => name.startsWith("configuration-safety-"))!);
+    const copy = join(dir, "copy.json");
+    await writeFile(copy, await readFile(safety));
+    await backups.save();
+    await expect(backups.stagePath(copy)).rejects.toThrow("inside the managed");
+    await expect(backups.stagePath(safety)).resolves.toMatchObject({ note: expect.stringContaining("Import validated") });
+    const pending = JSON.parse(await readFile(join(dir, "configuration.pending.json"), "utf8"));
+    expect(pending.database.sha256).toBe(JSON.parse(await readFile(safety, "utf8")).database.sha256);
   });
 
   it("captures custom named credential references without copying unrelated environment values", async () => {

@@ -3,14 +3,17 @@ import { uuidv7 } from "@tantalar/contracts";
 import { sql, type Kysely } from "kysely";
 import type { Db } from "@tantalar/db";
 import type { EventBus } from "./events.js";
+import { listIssues, type OpenIssue } from "./issue-acknowledgements.js";
 
 export interface JobResult {
   state?: "succeeded" | "skipped" | "blocked" | "partial";
   outcome: string;
   counts?: Record<string, number>;
   reasons?: string[];
+  /** A library scan that kept the records of missing titles: their number and some names. */
+  missing?: { titles: number; names: string[] };
 }
-export interface JobHandler { (context: { runId: string; input?: Record<string, unknown> }): Promise<JobResult | void> | JobResult | void }
+export interface JobHandler { (context: { runId: string; trigger?: string; input?: Record<string, unknown> }): Promise<JobResult | void> | JobResult | void }
 export interface JobDefinition {
   name?: string;
   scope?: string;
@@ -19,6 +22,10 @@ export interface JobDefinition {
   resource?: string;
   successRetention?: number;
   manualOnly?: boolean;
+  /** The schedule and the enabled state come from this policy only. Regular job controls refuse a change with this message. */
+  policy?: string;
+  /** Skip a due scheduled run, without any database write, while this returns true. Manual runs still run. */
+  idle?: () => Promise<boolean>;
 }
 export const safeJobError = (error: unknown): string => String((error as Error)?.message ?? error)
   .replace(/https?:\/\/[^\s]+/gi, "[provider URL]")
@@ -44,11 +51,23 @@ export function nextRunAt(schedule: string, from = new Date()): Date | null {
   return Number.isNaN(next.getTime()) ? null : next;
 }
 
+export interface AttentionCounts { failed: number; warnings: number }
+/** The first reasons that a partial run stored. Historical rows can lack structured details. */
+function runReasons(details: string | null): string[] {
+  try {
+    const reasons = (JSON.parse(details ?? "{}") as { reasons?: unknown } | null)?.reasons;
+    return Array.isArray(reasons) ? [...new Set(reasons.map(String))].slice(0, 3) : [];
+  } catch { return []; }
+}
+const LIBRARY_SCAN_JOB = /^core\.library\.([^:]+)::scan$/;
+
 export class Scheduler {
   readonly #handlers = new Map<string, JobHandler>();
   readonly #definitions = new Map<string, JobDefinition>();
   readonly #active = new Map<string, Promise<unknown>>();
   readonly #resources = new Set<string>();
+  /** IDs of the jobs that run in this process, from the claim until the lock is released. */
+  readonly #running = new Set<string>();
   #timer: NodeJS.Timeout | null = null;
   #onError: (error: unknown) => void = error => process.stderr.write(`scheduler: ${safeJobError(error)}\n`);
   constructor(private readonly db: Kysely<Db>, private readonly tickMs = 1000, private readonly bus?: EventBus) {}
@@ -82,12 +101,38 @@ export class Scheduler {
     await this.db.deleteFrom("scheduler_jobs").where("pluginId", "=", pluginId).execute();
   }
 
+  /** Drop the handlers of one owner and keep the rows. A due job then waits for the next declaration. */
+  releaseJobsFor(pluginId: string): void {
+    for (const jobKey of [...this.#handlers.keys()]) {
+      if (!jobKey.startsWith(`${pluginId}::`)) continue;
+      this.#handlers.delete(jobKey);
+      this.#definitions.delete(jobKey);
+    }
+  }
+
+  /** Remove one declared job (handler and row). Its run history stays. */
+  async removeJob(pluginId: string, jobKey: string): Promise<void> {
+    const composite = `${pluginId}::${jobKey}`;
+    this.#handlers.delete(composite);
+    this.#definitions.delete(composite);
+    await this.db.deleteFrom("scheduler_jobs").where("jobKey", "=", composite).execute();
+  }
+
+  /** Stored schedule rows of one owner, for reconciliation. */
+  async jobsFor(pluginId: string): Promise<Array<{ jobKey: string; schedule: string }>> {
+    const rows = await this.db.selectFrom("scheduler_jobs").select(["jobKey", "schedule"]).where("pluginId", "=", pluginId).execute();
+    const prefix = `${pluginId}::`;
+    return rows.map(row => ({ jobKey: row.jobKey.startsWith(prefix) ? row.jobKey.slice(prefix.length) : row.jobKey, schedule: row.schedule }));
+  }
+
   async listJobs() {
     const jobs = await this.db.selectFrom("scheduler_jobs").selectAll().orderBy("jobKey").execute();
     return Promise.all(jobs.map(async job => ({
       ...job, name: this.#definitions.get(job.jobKey)?.name ?? job.jobKey,
       scope: this.#definitions.get(job.jobKey)?.scope ?? "System",
-      protected: this.#definitions.get(job.jobKey)?.protected ?? false,
+      // A policy job has no regular schedule controls, as a protected job.
+      protected: this.#definitions.get(job.jobKey)?.protected ?? Boolean(this.#definitions.get(job.jobKey)?.policy),
+      policy: this.#definitions.get(job.jobKey)?.policy ?? null,
       manualOnly: this.#definitions.get(job.jobKey)?.manualOnly ?? false,
       registered: this.#handlers.has(job.jobKey),
       latestRun: await this.db.selectFrom("scheduler_runs").selectAll().where("jobKey", "=", job.jobKey)
@@ -99,6 +144,8 @@ export class Scheduler {
     const row = await this.#job(jobKey);
     if (this.#definitions.get(jobKey)?.protected) fail("This system job has a protected schedule.");
     if (this.#definitions.get(jobKey)?.manualOnly) fail("This operation requires an approved preview and cannot be scheduled.");
+    const policy = this.#definitions.get(jobKey)?.policy;
+    if (policy) fail(policy);
     const schedule = input.restoreDefault ? row.defaultSchedule ?? row.schedule : input.schedule ?? row.schedule;
     const next = nextRunAt(schedule);
     if (!next) fail("Use a positive interval of at most 365 days or daily HH:MM in UTC.", 400);
@@ -109,19 +156,37 @@ export class Scheduler {
     return this.#job(jobKey);
   }
 
+  /** Apply a policy job's schedule and enabled state. Writes only when they change. */
+  async applyPolicy(jobKey: string, schedule: string, enabled: boolean): Promise<boolean> {
+    const row = await this.db.selectFrom("scheduler_jobs").selectAll().where("jobKey", "=", jobKey).executeTakeFirst();
+    if (!row) return false;
+    const next = nextRunAt(schedule);
+    if (!next) fail("Use daily HH:MM in UTC.", 400);
+    if (row.schedule === schedule && Boolean(row.enabled) === enabled && (!enabled || row.nextRunAt !== null)) return false;
+    await this.db.updateTable("scheduler_jobs").set({ schedule, enabled: Number(enabled), nextRunAt: enabled ? next!.toISOString() : null })
+      .where("id", "=", row.id).execute();
+    await this.#event("updated", jobKey, uuidv7(), { schedule, enabled });
+    return true;
+  }
+
   async listRuns(jobKey?: string, page = 1, pageSize = 25, query: Record<string, unknown> = {}) {
     const size = Number.isSafeInteger(pageSize) ? Math.min(100, Math.max(1, pageSize)) : 25;
     const current = Number.isSafeInteger(page) ? Math.min(1_000_000, Math.max(1, page)) : 1;
     let q = this.db.selectFrom("scheduler_runs");
     if (jobKey) q = q.where("jobKey", "=", jobKey);
+    if (typeof query.runId === "string") q = q.where("id", "=", query.runId);
     if (typeof query.filter_state === "string") q = q.where("state", "=", query.filter_state as never);
     if (typeof query.filter_trigger === "string") q = q.where("trigger", "=", query.filter_trigger);
     if (typeof query.search === "string" && query.search.trim()) {
       const search = query.search.trim().toLowerCase().slice(0, 200);
       const matchingKeys = [...this.#definitions].filter(([key, d]) => `${key} ${d.name} ${d.scope}`.toLowerCase().includes(search)).map(([key]) => key);
+      // lower() of SQLite changes only A to Z, so the other letters of the search are changed here.
+      const letters = [...new Set(search)].filter(letter => /[^\x00-\x7f]/.test(letter) && letter.toUpperCase() !== letter);
+      const lower = (column: "outcome" | "error") => letters.reduce(
+        (text, letter) => sql<string>`replace(${text}, ${letter.toUpperCase()}, ${letter})`, sql<string>`lower(${sql.ref(column)})`);
       q = q.where(eb => eb.or([
-        eb(sql`lower(job_key)`, "like", `%${search}%`), eb(sql`lower(outcome)`, "like", `%${search}%`),
-        eb(sql`lower(error)`, "like", `%${search}%`), ...(matchingKeys.length ? [eb("jobKey", "in", matchingKeys)] : []),
+        eb(sql`lower(job_key)`, "like", `%${search}%`), eb(lower("outcome"), "like", `%${search}%`),
+        eb(lower("error"), "like", `%${search}%`), ...(matchingKeys.length ? [eb("jobKey", "in", matchingKeys)] : []),
       ]));
     }
     const sort = ["startedAt", "durationMs", "state", "jobKey", "trigger", "outcome"].includes(String(query.sort)) ? String(query.sort) : "startedAt";
@@ -143,6 +208,7 @@ export class Scheduler {
   async dispatch(jobKey: string, retryOf: string | null = null, input?: Record<string, unknown>): Promise<string> {
     const job = await this.#job(jobKey);
     const now = new Date().toISOString();
+    await this.#releaseLost(job);
     if (!await this.#claim(job.id, now)) return fail("Job is already running.");
     const runId = uuidv7();
     await this.#begin(job, runId, now, retryOf ? "retry" : "manual", retryOf, input);
@@ -154,6 +220,7 @@ export class Scheduler {
   async runNow(jobKey: string): Promise<string> {
     const job = await this.#job(jobKey);
     const now = new Date().toISOString();
+    await this.#releaseLost(job);
     if (!await this.#claim(job.id, now)) return fail("Job is already running.");
     const runId = uuidv7();
     await this.#begin(job, runId, now, "manual", null);
@@ -174,6 +241,51 @@ export class Scheduler {
       await tx.updateTable("scheduler_runs").set({ state: "interrupted", finishedAt: new Date().toISOString(), error: "Server stopped before the run completed. Review its outcome before retrying." }).where("state", "=", "running").execute();
       await tx.updateTable("scheduler_jobs").set({ lockedAt: null }).execute();
     });
+  }
+
+  /**
+   * Failures and warnings for the Control navigation, from the latest run of
+   * each registered job with an enabled schedule or manual-only action.
+   * A later run replaces the earlier result, so
+   * a job that failed and then succeeded counts as fixed. Blocked runs only
+   * waited for another job and do not count. Library scans also count apart.
+   * `issues` explains each count. The counts leave out acknowledged runs.
+   */
+  async attention(acknowledged: ReadonlySet<string> = new Set()): Promise<{ jobs: AttentionCounts; scans: AttentionCounts; issues: OpenIssue[] }> {
+    const latest = this.db.selectFrom("scheduler_runs")
+      .select(["id", "jobKey", "state"])
+      .select(sql<number>`row_number() over (partition by ${sql.ref("jobKey")} order by ${sql.ref("startedAt")} desc, ${sql.ref("id")} desc)`.as("rank"))
+      .as("latest");
+    const rows = await this.db.selectFrom(latest)
+      .innerJoin("scheduler_jobs", "scheduler_jobs.jobKey", "latest.jobKey")
+      .innerJoin("scheduler_runs as run", "run.id", "latest.id")
+      .select(["latest.id", "latest.jobKey", "latest.state", "scheduler_jobs.enabled", "run.startedAt", "run.finishedAt", "run.outcome", "run.error", "run.details"])
+      .where("latest.rank", "=", 1)
+      .where("latest.state", "in", ["failed", "partial", "interrupted"])
+      .execute();
+    const result = { jobs: { failed: 0, warnings: 0 }, scans: { failed: 0, warnings: 0 } };
+    const issues: OpenIssue[] = [];
+    for (const row of rows) {
+      if (!this.#handlers.has(row.jobKey)) continue;
+      if (!row.enabled && !this.#definitions.get(row.jobKey)?.manualOnly) continue;
+      const kind = row.state === "failed" ? "failed" : "warnings";
+      const definition = this.#definitions.get(row.jobKey);
+      const libraryId = LIBRARY_SCAN_JOB.exec(row.jobKey)?.[1];
+      const issue: OpenIssue = {
+        id: `run:${row.id}`, kind: row.state === "failed" ? "failed" : "warning",
+        source: definition?.name ?? row.jobKey, scope: definition?.scope ?? "System",
+        status: row.state === "failed" ? "Failed" : row.state === "partial" ? "Partly completed" : "Interrupted",
+        detail: row.error ?? row.outcome ?? "The run gave no reason.",
+        reasons: runReasons(row.details),
+        occurredAt: row.finishedAt ?? row.startedAt, acknowledged: acknowledged.has(`run:${row.id}`),
+        runId: row.id, ...(libraryId ? { libraryId } : {}), retryable: true,
+      };
+      issues.push(issue);
+      if (issue.acknowledged) continue;
+      result.jobs[kind] += 1;
+      if (libraryId) result.scans[kind] += 1;
+    }
+    return { ...result, issues: listIssues(issues) };
   }
 
   async pruneHistory(days = 30, apply = true): Promise<number> {
@@ -201,11 +313,23 @@ export class Scheduler {
 
   async tick(onFire?: (pluginId: string, jobKey: string) => Promise<void>): Promise<number> {
     const now = new Date().toISOString();
-    const due = await this.db.selectFrom("scheduler_jobs").selectAll().where("nextRunAt", "<=", now).where("enabled", "=", 1).where("lockedAt", "is", null).execute();
+    const jobs = await this.db.selectFrom("scheduler_jobs").selectAll().where(eb => eb.or([
+      eb("lockedAt", "is not", null),
+      eb.and([eb("nextRunAt", "<=", now), eb("enabled", "=", 1)]),
+    ])).execute();
+    // The next tick starts a job that is released here and is due.
+    for (const job of jobs) await this.#releaseLost(job);
+    const due = jobs.filter(job => !job.lockedAt);
     let fired = 0;
     const errors: unknown[] = [];
     for (const job of due) {
-      if (!this.#handlers.has(job.jobKey) || this.#definitions.get(job.jobKey)?.manualOnly || !await this.#claim(job.id, now, true)) continue;
+      const definition = this.#definitions.get(job.jobKey);
+      if (!this.#handlers.has(job.jobKey) || definition?.manualOnly) continue;
+      // An idle job stays due, so the next tick checks again and new work starts within one tick.
+      if (definition?.idle && await definition.idle().catch(() => false)) continue;
+      // A job that finds its resource busy also stays due, and runs after the other job.
+      if (this.#resources.has(definition?.resource ?? job.jobKey)) continue;
+      if (!await this.#claim(job.id, now, true)) continue;
       const runId = uuidv7();
       try {
         await this.#begin(job, runId, now, "scheduled", null);
@@ -217,7 +341,28 @@ export class Scheduler {
     return fired;
   }
 
+  /**
+   * Only this process runs jobs. A stored lock of a job that does not run here
+   * stayed because the database was away when the job started or ended. Its run ends as failed.
+   */
+  async #releaseLost(job: { id: string; jobKey: string; lockedAt: string | null }): Promise<void> {
+    if (!job.lockedAt || this.#running.has(job.id)) return;
+    await this.db.updateTable("scheduler_runs").set({ state: "failed", finishedAt: new Date().toISOString(),
+      error: "The result of this run could not be saved, because the database was not available. Check the outcome before you retry." })
+      .where("jobKey", "=", job.jobKey).where("startedAt", "=", job.lockedAt).where("state", "=", "running").execute();
+    await this.db.updateTable("scheduler_jobs").set({ lockedAt: null }).where("id", "=", job.id).where("lockedAt", "=", job.lockedAt).execute();
+  }
+
   async #claim(id: string, now: string, scheduled = false): Promise<boolean> {
+    if (this.#running.has(id)) return false;
+    this.#running.add(id);
+    let claimed = false;
+    try {
+      claimed = await this.#lock(id, now, scheduled);
+      return claimed;
+    } finally { if (!claimed) this.#running.delete(id); }
+  }
+  async #lock(id: string, now: string, scheduled: boolean): Promise<boolean> {
     let q = this.db.updateTable("scheduler_jobs").set({ lockedAt: now }).where("id", "=", id).where("lockedAt", "is", null);
     if (scheduled) q = q.where("enabled", "=", 1).where("nextRunAt", "<=", now);
     return Number((await q.executeTakeFirst()).numUpdatedRows) === 1;
@@ -229,7 +374,8 @@ export class Scheduler {
       await this.db.insertInto("scheduler_runs").values({ id: runId, pluginId: job.pluginId, jobKey: job.jobKey, startedAt,
         trigger, retryOf, details: input ? JSON.stringify({ input }) : null, finishedAt: null, state: "running", outcome: null, error: null, durationMs: null }).execute();
     } catch (error) {
-      await this.db.updateTable("scheduler_jobs").set({ lockedAt: null }).where("id", "=", job.id).execute();
+      // The database can save the row and still report an error. The lock stays, so that #releaseLost ends that run.
+      this.#running.delete(job.id);
       throw error;
     }
   }
@@ -243,6 +389,7 @@ export class Scheduler {
     const resource = definition?.resource ?? job.jobKey;
     const occupied = this.#resources.has(resource);
     if (!occupied) this.#resources.add(resource);
+    let ended = false;
     try {
       const started = await this.db.selectFrom("scheduler_runs").select(["details", "trigger"]).where("id", "=", runId).executeTakeFirst();
       const input = started?.details ? JSON.parse(started.details).input as Record<string, unknown> | undefined : undefined;
@@ -251,13 +398,14 @@ export class Scheduler {
       if (!quiet) await this.#event("started", job.jobKey, runId, {});
       const handler = this.#handlers.get(job.jobKey);
       if (!handler) throw new Error("The job provider is not available.");
-      const result: JobResult | void = occupied ? { state: "blocked", outcome: "Another job is using this resource. Retry after it finishes." } : await handler({ runId, ...(input ? { input } : {}) });
+      const result: JobResult | void = occupied ? { state: "blocked", outcome: "Another job is using this resource. Retry after it finishes." } : await handler({ runId, ...(started ? { trigger: started.trigger } : {}), ...(input ? { input } : {}) });
       await onFire?.(job.pluginId, job.jobKey);
       const state = result?.state ?? "succeeded";
       const outcome = safeJobError(result?.outcome ?? "Completed");
-      const details = JSON.stringify({ ...(input ? { input } : {}), counts: result?.counts, reasons: result?.reasons?.slice(0, 100).map(safeJobError) });
+      const details = JSON.stringify({ ...(input ? { input } : {}), counts: result?.counts, reasons: result?.reasons?.slice(0, 100).map(safeJobError), missing: result?.missing });
       await this.db.updateTable("scheduler_runs").set({ finishedAt: new Date().toISOString(), state, outcome, details,
         durationMs: Math.max(0, Date.now() - Date.parse(startedAt)) }).where("id", "=", runId).execute();
+      ended = true;
       if (!quiet || state !== "succeeded") await this.#event("finished", job.jobKey, runId, { state, outcome });
       if (definition?.successRetention) {
         const boundary = await this.db.selectFrom("scheduler_runs").select("startedAt").where("jobKey", "=", job.jobKey)
@@ -269,13 +417,25 @@ export class Scheduler {
       const message = safeJobError(error);
       await this.db.updateTable("scheduler_runs").set({ finishedAt: new Date().toISOString(), state: "failed", error: message,
         durationMs: Math.max(0, Date.now() - Date.parse(startedAt)) }).where("id", "=", runId).execute();
+      ended = true;
       await this.#event("failed", job.jobKey, runId, { error: message });
       throw error;
     } finally {
       if (!occupied) this.#resources.delete(resource);
-      const current = await this.db.selectFrom("scheduler_jobs").select(["schedule", "enabled"]).where("id", "=", job.id).executeTakeFirst();
-      if (current) await this.db.updateTable("scheduler_jobs").set({ lockedAt: null, lastRunAt: startedAt,
-        nextRunAt: current.enabled ? nextRunAt(current.schedule)?.toISOString() ?? null : null }).where("id", "=", job.id).execute();
+      try { if (ended) await this.#unlock(job.id, startedAt, occupied); }
+      finally { this.#running.delete(job.id); }
     }
+  }
+
+  /** A run whose end is not saved keeps its lock, so that #releaseLost can end it. */
+  async #unlock(id: string, startedAt: string, occupied: boolean): Promise<void> {
+    // A blocked run did no work, so the job keeps its place in the schedule.
+    if (occupied) {
+      await this.db.updateTable("scheduler_jobs").set({ lockedAt: null }).where("id", "=", id).execute();
+      return;
+    }
+    const current = await this.db.selectFrom("scheduler_jobs").select(["schedule", "enabled"]).where("id", "=", id).executeTakeFirst();
+    if (current) await this.db.updateTable("scheduler_jobs").set({ lockedAt: null, lastRunAt: startedAt,
+      nextRunAt: current.enabled ? nextRunAt(current.schedule)?.toISOString() ?? null : null }).where("id", "=", id).execute();
   }
 }

@@ -1,9 +1,11 @@
+import React from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MediaArtwork, MovieDetails, movieSummary } from "../src/components/MovieMetadata";
 import { CatalogPage } from "../src/pages/ProductPages";
+import { MediaTitlePage } from "../src/media/MediaTitlePage";
 import { api, type LibraryItem } from "../src/api";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
@@ -33,18 +35,26 @@ it("shows canonical movie facts and manual text from browse through details to p
     },
   };
   vi.spyOn(api, "browsePage").mockResolvedValue({ items: [item], collections: [], continueWatching: [] });
+  const lookup = vi.spyOn(api, "lookupLibrary");
+  vi.spyOn(api, "resumePoint").mockResolvedValue({ resumePoint: null });
+  vi.spyOn(api, "related").mockResolvedValue({ items: [] });
   const onWatch = vi.fn();
-  render(<MantineProvider><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <CatalogPage heading="Movies" kindFilter="movie" onWatch={onWatch} />
-  </QueryClientProvider></MantineProvider>);
-  fireEvent.click(await screen.findByRole("button", { name: "Details for Manual title" }));
-  const dialog = await screen.findByRole("dialog");
-  expect(within(dialog).getByText("2001 · 101 min · PG")).toBeTruthy();
-  expect(within(dialog).getByText("Manual overview")).toBeTruthy();
-  expect(within(dialog).getByText("Drama")).toBeTruthy();
-  expect(within(dialog).getByText("2026-08-01")).toBeTruthy();
-  expect(within(dialog).getByText("7.5/10 (42 votes)")).toBeTruthy();
-  fireEvent.click(within(dialog).getByRole("button", { name: "Play Manual title" }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const ui = (node: React.ReactNode) => <MantineProvider><QueryClientProvider client={client}>{node}</QueryClientProvider></MantineProvider>;
+  const { rerender } = render(ui(<CatalogPage heading="Movies" kindFilter="movie" onWatch={onWatch} />));
+  const details = await screen.findByRole("link", { name: "Details for Manual title" });
+  expect(details.getAttribute("href")).toBe("#/title/f1");
+  fireEvent.click(details);
+  // The route change renders the title page from the card's seeded data.
+  rerender(ui(<MediaTitlePage fileId="f1" onWatch={onWatch} onBack={() => {}} />));
+  const page = await screen.findByTestId("title-page");
+  expect(lookup).not.toHaveBeenCalled();
+  expect(within(page).getByText("2001 · 101 min · PG")).toBeTruthy();
+  expect(within(page).getByText("Manual overview")).toBeTruthy();
+  expect(within(page).getByText("Drama")).toBeTruthy();
+  expect(page.querySelector('time[datetime="2026-08-01"]')).toBeTruthy();
+  expect(within(page).getByText("7.5/10 (42 votes)")).toBeTruthy();
+  fireEvent.click(within(page).getByRole("button", { name: "Play Manual title" }));
   expect(onWatch).toHaveBeenCalledWith("f1");
 });
 
@@ -62,11 +72,15 @@ it("offers series details with air dates and typical episode runtime", async () 
     genres: ["Drama"], certification: null, status: "Returning Series", originalLanguage: "en", rating: 8, voteCount: 10,
     posterPath: null, backdropPath: null, externalIds: {}, locale: "en-GB", fetchedAt: "2026-09-06T00:00:00Z", source: "hosted",
   } };
-  vi.spyOn(api, "browsePage").mockResolvedValue({ items: [item], collections: [], continueWatching: [] });
-  render(<MantineProvider><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><CatalogPage heading="Series" kindFilter="series" onWatch={() => {}} /></QueryClientProvider></MantineProvider>);
-  fireEvent.click(await screen.findByRole("button", { name: "Details for Series" }));
-  const dialog = await screen.findByRole("dialog");
-  for (const value of ["First aired", "Last aired", "2024-01-01", "2026-09-01", "Returning series", "2024 · 48 min typical episode"]) expect(within(dialog).getByText(value)).toBeTruthy();
+  vi.spyOn(api, "lookupLibrary").mockResolvedValue({ items: [item], collections: [], continueWatching: [] });
+  vi.spyOn(api, "resumePoint").mockResolvedValue({ resumePoint: null });
+  vi.spyOn(api, "related").mockResolvedValue({ items: [] });
+  vi.spyOn(api, "seriesEpisodes").mockResolvedValue({ items: [item] });
+  // A direct link loads the title from the library.
+  render(<MantineProvider><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MediaTitlePage fileId="episode" onWatch={() => {}} onBack={() => {}} /></QueryClientProvider></MantineProvider>);
+  const page = await screen.findByRole("article", { name: "Series" });
+  for (const value of ["First aired", "Last aired", "Returning series", "2024 · 48 min typical episode"]) expect(within(page).getByText(value)).toBeTruthy();
+  for (const date of ["2024-01-01", "2026-09-01"]) expect(page.querySelector(`time[datetime="${date}"]`)).toBeTruthy();
   expect(movieSummary({ ...item, episode: { episodeKey: "S01E01", title: "First steps", airDate: "2024-01-02", runtimeMinutes: 42 } })).toBe("2024-01-02 · 42 min");
   expect(movieSummary({ ...item, episode: { episodeKey: "S01E01", title: "First steps" } })).toBe("2024 · Runtime unavailable");
 });

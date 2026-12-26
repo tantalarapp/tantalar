@@ -11,14 +11,17 @@ test("watch history and wanted grids render, sort and filter", async ({ page }) 
   await page.getByRole("tab", { name: "History", exact: true }).click();
   const history = page.getByTestId("watch-activity-grid");
   await fillSafely(history.getByRole("textbox", { name: "Filter watch activity" }), "no-such-item-xyz");
-  await expect(history).toContainText("Nothing completed yet.");
+  // A search with no matches names the search instead of claiming the list is empty.
+  await expect(history).toContainText("No matching watch activity for");
+  await expect(history).not.toContainText("Nothing completed yet.");
   await page.goto("/#/admin/acquisition/downloads");
   await page.getByRole("tab", { name: "Wanted", exact: true }).click();
   const wanted = page.getByTestId("wanted-grid");
   await expect(wanted).toBeVisible();
   await wanted.getByRole("button", { name: "Details layout", exact: true }).click();
-  await wanted.locator("th").first().click();
-  await expect(wanted.locator("th").first()).toHaveAttribute("aria-sort", /ascending|descending/);
+  const title = wanted.getByRole("columnheader", { name: /^Title\b/ });
+  await title.click();
+  await expect(title).toHaveAttribute("aria-sort", /ascending|descending/);
 });
 
 test("grid layout preference persists across navigation", async ({ page }) => {
@@ -47,6 +50,17 @@ test("theme editor previews, saves and reverts, and rejects malicious CSS", asyn
   await expect(page.getByTestId("save-theme")).toBeDisabled();
   await fillSafely(background, "#10121a");
   await fillSafely(page.getByLabel("Theme name", { exact: true }), "e2e-magenta");
+  await page.getByRole("button", { name: "Advanced appearance", exact: true }).click();
+  const playerAccent = page.getByLabel("Player accent and focus", { exact: true });
+  await fillSafely(playerAccent, "#404040");
+  await page.getByRole("button", { name: "Hide advanced", exact: true }).click();
+  await expect(playerAccent).toHaveCount(0);
+  await page.getByTestId("save-theme").click();
+  await expect(playerAccent).toBeVisible();
+  await expect(playerAccent).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByTestId("theme-errors")).toContainText("Player accent needs more contrast");
+  await expect(page.getByRole("button", { name: "Use e2e-magenta theme", exact: true })).toHaveCount(0);
+  await fillSafely(playerAccent, "#80b4ff");
   await page.getByTestId("save-theme").click();
   await expect(page.getByRole("button", { name: "Use e2e-magenta theme", exact: true })).toBeVisible();
   await page.reload();
@@ -59,11 +73,11 @@ test("theme editor previews, saves and reverts, and rejects malicious CSS", asyn
 
 test("trace inspector reconstructs the grab to import chain", async ({ page }) => {
   await page.goto("/#/admin/audit/trace");
-  await page.getByText("Trace filters", { exact: true }).click();
+  await page.getByRole("button", { name: "Show trace filters", exact: true }).click();
   // The filter is debounced and clears the selection when it applies, so wait
   // for the filtered list before selecting a row.
-  const filtered = page.waitForResponse(r => r.url().includes("/api/v1/events?") && r.url().includes("correlationId=corr-e2e-phase6"));
-  await fillSafely(page.getByLabel("Filter by operation id"), "corr-e2e-phase6");
+  const filtered = page.waitForResponse(r => r.url().includes("/api/v1/system/activity?") && r.url().includes("correlationId=corr-e2e-activity"));
+  await fillSafely(page.getByLabel("Filter by operation id"), "corr-e2e-activity");
   await filtered;
   const grid = page.getByTestId("trace-grid");
   await expect(grid).toContainText("dev.tantalar.event.import.completed");
@@ -90,7 +104,7 @@ test("people creates a user and lists them", async ({ page }) => {
 test("system health reports plugin states", async ({ page }) => {
   await page.goto("/#/admin/system/health");
   const health = page.getByTestId("system-health-dashboard");
-  await expect(health.getByRole("table", { name: "Extensions", exact: true })).toContainText(/Running|Healthy/i);
+  await expect(health.getByRole("table", { name: "Plugins", exact: true })).toContainText(/Running|Healthy/i);
   await expect(health).toContainText("FFmpeg transcoding");
 });
 
@@ -110,4 +124,37 @@ test("Control is usable on a narrow viewport", async ({ page }) => {
   await page.getByTestId("control-nav-extensions").click();
   await expect(page.getByTestId("control-page-extensions")).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("Shift-click selects a range of failed downloads and removes them with one confirmation", async ({ page }) => {
+  let jobs = ["First", "Second", "Third"].map(title => ({
+    jobId: title, itemKey: title, title, source: "usenet", state: "failed", warnings: [], retryCount: 0,
+    failureReason: "Saved progress belongs to more than one download.", priority: 0, removed: false, updatedAt: "2026-12-16T00:00:00Z",
+  }));
+  const actions: unknown[] = [];
+  await page.route("**/api/v1/queue?*", route => route.fulfill({ json: { jobs, total: jobs.length } }));
+  await page.route("**/api/v1/queue/*/actions", route => {
+    const id = route.request().url().split("/").at(-2);
+    actions.push({ id, ...route.request().postDataJSON() });
+    jobs = jobs.filter(job => job.jobId !== id);
+    return route.fulfill({ json: { removed: true, dataFilesDeleted: false } });
+  });
+  await page.goto("/#/admin/acquisition/downloads");
+  const first = page.getByRole("checkbox", { name: "Select First" });
+  await expect(first).toBeVisible();
+  const top = (await first.boundingBox())!.y;
+  await first.click();
+  expect((await first.boundingBox())!.y).toBeCloseTo(top, 0);
+  await page.getByRole("checkbox", { name: "Select Third" }).click({ modifiers: ["Shift"] });
+  await expect(page.getByRole("checkbox", { name: "Select Second" })).toBeChecked();
+  const bar = page.getByRole("group", { name: "Selection" });
+  await bar.getByRole("button", { name: "Remove" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  expect(actions).toEqual([]);
+  await dialog.getByRole("button", { name: "Remove and keep files" }).click();
+  await expect(bar).toHaveCount(0);
+  expect(actions).toEqual(["First", "Second", "Third"].map(id => ({
+    id, action: "remove", deleteDataFiles: false, expectedState: "failed",
+  })));
 });

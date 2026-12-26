@@ -1,5 +1,5 @@
-import { expect, it } from "vitest";
-import { collectionPage, collectionFacets } from "../apps/server/src/collection-page.js";
+import { describe, expect, it } from "vitest";
+import { collectionPage, collectionFacets, mediaCollectionFields } from "../apps/server/src/collection-page.js";
 import { movieSnapshot } from "../plugins/metadata-tmdb-tvdb/src/tmdb.js";
 
 it("combines exact labels, search, numeric sorting and bounded pages without mutating source rows", () => {
@@ -12,8 +12,52 @@ it("combines exact labels, search, numeric sorting and bounded pages without mut
   expect(items[0]?.title).toBe("Movie 2");
 });
 
+it("keeps numeric order for filter labels and titles", () => {
+  const rows = ["Part 10", "Part 2", "Part 1"];
+  const fields = { title: (value: string) => value, tags: (value: string) => [value] };
+  const expected = ["Part 1", "Part 2", "Part 10"];
+  expect(collectionFacets(rows, fields).tags).toEqual(expected);
+  expect(collectionPage(rows, { sort: "title" }, fields).items).toEqual(expected);
+});
+
 it("normalizes cast and director credits while excluding other crew jobs", () => {
   const snapshot = movieSnapshot({ id: 1, title: "Movie", credits: { cast: [{ name: " Sam " }, { name: "Sam" }, null], crew: [{ name: "Lee", job: "Director" }, { name: "Pat", job: "Producer" }] } }, { externalId: "tmdb-1", locale: "en-GB", fetchedAt: new Date().toISOString(), source: "hosted" });
   expect(snapshot?.actors).toEqual(["Sam"]);
   expect(snapshot?.directors).toEqual(["Lee"]);
+});
+
+describe("search text", () => {
+  const find = (titles: string[], search: string) => collectionPage(titles.map(title => ({ title })), { search }, { title: item => item.title }).items.map(item => item.title);
+  const titles = ["Amélie", "WALL·E", "Léon: The Professional", "Schindler's List", "千と千尋の神隠し", "ガメラ", "カメラ", "Süper Hiro", "Hi There", "Firewall Escape", "It", "Up"];
+
+  it.each([
+    ["amélie", "Amélie"], ["amelie", "Amélie"], ["AMELIE", "Amélie"], ["Ame\u0301lie", "Amélie"], ["wall-e", "WALL·E"],
+    ["léon the professional", "Léon: The Professional"], ["leon the prof", "Léon: The Professional"], ["schindlers list", "Schindler's List"], ["schindler’s", "Schindler's List"],
+    ["千と千尋", "千と千尋の神隠し"], ["神隠し", "千と千尋の神隠し"], ["ガメラ", "ガメラ"], ["カメラ", "カメラ"],
+  ])("finds the title of %s", (search, title) => expect(find(titles, search)).toEqual([title]));
+
+  it("finds nothing more for a short text or for a separator", () => {
+    expect(find(titles, "it")).toEqual(["It"]);
+    expect(find(titles, "up")).toEqual(["Up"]);
+    expect(find(titles, "·")).toEqual(["WALL·E"]);
+    expect(find(titles, "--")).toEqual([]);
+  });
+
+  const films = ["Arrival", "Heat", "Up"].map((title, index) => ({ title, kind: "movie", year: 2000 + index, libraryId: "0193f5a2-7c1e-7b3a-9f00-123456789abc" }));
+  const fields = { ...mediaCollectionFields, libraryId: (item: Record<string, unknown>) => item.libraryId };
+  it.each(["9f0", "mov", "7c"])("does not match the kind or the code of a library: %s", search => {
+    expect(collectionPage(films, { search }, fields, { filterOnly: ["kind", "libraryId"] }).items).toEqual([]);
+  });
+  it("matches the kind in a table that shows it", () => {
+    expect(collectionPage(films, { search: "movie" }, fields).total).toBe(3);
+  });
+  it("finds a number or a date only by its own text", () => {
+    const rows = [{ at: "2026-01-05T10:00:00Z", year: 1984 }];
+    const count = (search: string) => collectionPage(rows, { search }, { at: row => row.at, year: row => row.year }).total;
+    expect([count("2026-01"), count("198"), count("01 05")]).toEqual([1, 1, 0]);
+  });
+  it("still filters by kind and library", () => {
+    expect(collectionPage(films, { filter_kind: "movie", filter_libraryId: films[0]!.libraryId, search: "heat" }, fields, { filterOnly: ["kind", "libraryId"] }).items.map(item => item.title)).toEqual(["Heat"]);
+    expect(collectionPage(films, { filter_kind: "series" }, fields).total).toBe(0);
+  });
 });

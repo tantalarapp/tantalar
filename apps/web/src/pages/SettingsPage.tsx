@@ -1,5 +1,7 @@
+import { ffmpegAdvice } from "../ffmpeg-status";
+import { QualityTag } from "../components/QualityTag";
 /**
- * Wave 8 product Settings page. Sections: Appearance, Libraries, Downloads,
+ * Product Settings page. Sections: Appearance, Libraries, Downloads,
  * Indexers, Quality, Import, Metadata, Playback, Users, Integrations, VPN,
  * System.
  *
@@ -11,7 +13,7 @@
  *   the theme section uses human labels ("Primary color", …).
  * - Every section reads real APIs — no placeholder toggles.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -20,6 +22,7 @@ import {
   Checkbox,
   ColorPicker,
   Divider,
+  FileButton,
   Group,
   NativeSelect,
   NumberInput,
@@ -44,6 +47,7 @@ import {
   type McpStatus,
 } from "../api";
 import { formatShortDate } from "../date";
+import { ReplaceThemeDialog, usesCustomTheme } from "../theme/ColourModeSwitch";
 import { useTheme } from "../theme/engine";
 import {
   SCHEME_LABELS,
@@ -53,12 +57,18 @@ import {
   TOKEN_LABELS,
   readableTextOn,
   resolveThemeTokens,
+  schemeOf,
   sanitizeTokenOverrides,
-  type TokenMap,
+  validateThemeDraftContrast,
+  type ThemeScheme,
 } from "../theme/tokens";
 import { DensityToggle } from "../admin/views";
 import { LibraryManager } from "../components/LibraryManager";
 import { ConfigurationBackup } from "../components/ConfigurationBackup";
+import { SupportBundle } from "../components/SupportBundle";
+import { GlassPreferenceControl } from "../media/glass";
+import { Disclosure } from "../components/Disclosure";
+import { ThemePalettePreview } from "../theme/ThemePalettePreview";
 import "./appearance.css";
 
 function AdminOnly({ isAdmin, children }: { isAdmin: boolean; children: React.ReactNode }) {
@@ -82,56 +92,44 @@ const BASIC_THEME_COLORS = [
 
 const COLOR_SWATCHES = ["#10121a", "#191c27", "#eef0f6", "#2864c7", "#4d8df6", "#2e7d43", "#b97a0a", "#d13438"];
 
-function ThemePalettePreview({ tokens, active }: { tokens: TokenMap; active: boolean }) {
-  return (
-    <span className="tantalar-preset__mock" style={{ background: tokens["color-bg"] }} aria-hidden="true">
-      <span className="tantalar-preset__mock-rail" style={{ background: tokens["color-surface"] }}>
-        <span style={{ background: tokens["color-primary"] }} />
-        <span style={{ background: tokens["color-text-dimmed"] }} />
-        <span style={{ background: tokens["color-text-dimmed"] }} />
-      </span>
-      <span className="tantalar-preset__mock-page">
-        <span className="tantalar-preset__mock-title" style={{ background: tokens["color-text"] }} />
-        <span
-          className="tantalar-preset__mock-card"
-          style={{ background: tokens["color-surface-raised"], borderColor: tokens["color-border"] }}
-        >
-          <span style={{ background: tokens["color-text-dimmed"] }} />
-          <span style={{ background: tokens["color-primary"] }} />
-        </span>
-      </span>
-      {active ? (
-        <span
-          className="tantalar-preset__check"
-          style={{ background: tokens["color-primary"], color: tokens["color-primary-contrast"] }}
-        >
-          <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M2.5 6.5 5 9l4.5-5.5" />
-          </svg>
-        </span>
-      ) : null}
-    </span>
-  );
-}
-
 export function AppearanceSettings({
   adminId,
   advancedOnly = false,
   showModePicker = true,
+  variant = "settings",
+  onDraftChange,
 }: {
   adminId: string | null;
   advancedOnly?: boolean;
   showModePicker?: boolean;
+  /** Setup shows the themes first and opens the colour editor on request. */
+  variant?: "settings" | "setup";
+  /** Reports whether the preview holds colours that are not saved. */
+  onDraftChange?: (unsaved: boolean) => void;
 }) {
+  const setup = variant === "setup";
   const theme = useTheme();
   const qc = useQueryClient();
   const [name, setName] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<ReadonlyArray<string>>([]);
+  const [contrastErrors, setContrastErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(advancedOnly);
   const [expandedColor, setExpandedColor] = useState<string | null>(null);
   const [importDragging, setImportDragging] = useState(false);
+  const [editing, setEditing] = useState(!setup);
+  const [pendingScheme, setPendingScheme] = useState<ThemeScheme | null>(null);
+  const resetImport = useRef<() => void>(null);
+  const unsaved = Object.keys(values).length > 0;
+
+  useEffect(() => { onDraftChange?.(unsaved); }, [unsaved, onDraftChange]);
+
+  useEffect(() => {
+    setStatus(null);
+    setErrors([]);
+    setContrastErrors({});
+  }, [theme.externalRevision]);
 
   const checkedValues = (next: Record<string, string>) => sanitizeTokenOverrides(
     Object.fromEntries(Object.entries(next).filter(([, value]) => value.trim() !== "")),
@@ -144,6 +142,7 @@ export function AppearanceSettings({
 
   const previewValues = (next: Record<string, string>) => {
     setValues(next);
+    setContrastErrors({});
     setStatus(null);
     const check = checkedValues(next);
     if (!check.ok) {
@@ -178,12 +177,20 @@ export function AppearanceSettings({
       setErrors(check.errors);
       return;
     }
+    const contrast = validateThemeDraftContrast(resolveThemeTokens(theme.scheme, theme.saved, check.tokens), check.tokens);
+    setContrastErrors(contrast);
+    if (Object.keys(contrast).length) {
+      setErrors([...new Set(Object.values(contrast))]);
+      if (Object.keys(contrast).some(key => !BASIC_THEME_COLORS.some(color => color.key === key))) setShowAdvanced(true);
+      return;
+    }
     try {
       const themeName = name.trim() || `My theme ${theme.themes.length + 1}`;
-      await theme.save(themeName, check.tokens);
+      if (!await theme.save(themeName, check.tokens)) return;
       setStatus(`${themeName} saved and activated.`);
       setName("");
       setValues({});
+      setContrastErrors({});
       if (adminId) void qc.invalidateQueries({ queryKey: ["prefs"] });
     } catch (err) {
       setErrors([(err as Error).message]);
@@ -194,8 +201,9 @@ export function AppearanceSettings({
     setErrors([]);
     setStatus(null);
     try {
-      await theme.activate(themeId);
+      if (!await theme.activate(themeId)) return;
       setValues({});
+      setContrastErrors({});
       setName("");
       setStatus(`${themeName} activated.`);
     } catch (cause) {
@@ -207,14 +215,22 @@ export function AppearanceSettings({
     setErrors([]);
     setStatus(null);
     try {
-      await theme.activatePreset(preset.scheme, preset.tokens);
+      if (!await theme.activatePreset(preset.scheme, preset.tokens)) return;
       setValues({});
+      setContrastErrors({});
       setName("");
       setExpandedColor(null);
       setStatus(`${preset.name} applied.`);
     } catch (cause) {
       setErrors([(cause as Error).message]);
     }
+  };
+
+  const changeScheme = (next: ThemeScheme) => {
+    setPendingScheme(null);
+    setErrors([]);
+    setStatus(null);
+    void theme.setScheme(next).catch((cause: Error) => setErrors([cause.message]));
   };
 
   const exportAppearance = () => {
@@ -242,6 +258,7 @@ export function AppearanceSettings({
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("The file does not contain appearance tokens.");
       const check = sanitizeTokenOverrides(raw as Record<string, string>);
       if (!check.ok) throw new Error(check.errors.join(" "));
+      setContrastErrors({});
       setValues(Object.fromEntries(Object.entries(check.tokens).map(([key, value]) => [`${TOKEN_PREFIX}${key}`, value])));
       if (typeof envelope.name === "string") setName(envelope.name);
       setStatus("Appearance imported into the preview. Save it to keep it.");
@@ -319,6 +336,7 @@ export function AppearanceSettings({
           label={TOKEN_LABELS[key] ?? key}
           value={values[`${TOKEN_PREFIX}${key}`] ?? ""}
           placeholder={DEFAULT_TOKENS[key]}
+          error={contrastErrors[key]}
           onChange={(e) => previewToken(key, e.currentTarget.value)}
         />
       ))}
@@ -326,8 +344,8 @@ export function AppearanceSettings({
   );
 
   return (
-    <div data-testid="settings-general" className="tantalar-appearance-settings">
-      <header className="tantalar-appearance-header">
+    <div data-testid="settings-general" className="tantalar-appearance-settings" data-variant={variant}>
+      {setup ? <ActionNotice message={status} title="Appearance" severity="success" /> : <header className="tantalar-appearance-header">
         <div className="tantalar-appearance-header__copy">
           <Title order={3}>Appearance</Title>
           <Text size="sm" c="dimmed">
@@ -335,11 +353,11 @@ export function AppearanceSettings({
           </Text>
         </div>
         <ActionNotice message={status} title="Appearance" severity="success" />
-      </header>
+      </header>}
 
       <div className="tantalar-appearance-layout">
         <div className="tantalar-appearance-main">
-          <section className="tantalar-appearance-section tantalar-appearance-section--display" aria-labelledby="display-heading">
+          {setup ? null : <section className="tantalar-appearance-section tantalar-appearance-section--display" aria-labelledby="display-heading">
             <div className="tantalar-appearance-section__intro">
               <Title id="display-heading" order={4}>Display</Title>
               <Text size="sm" c="dimmed">The foundation the interface is built on.</Text>
@@ -355,7 +373,11 @@ export function AppearanceSettings({
                     aria-label="Theme"
                     data-testid="scheme-select"
                     value={theme.scheme}
-                    onChange={(e) => theme.setScheme(e.currentTarget.value === "light" ? "light" : "dark")}
+                    onChange={(e) => {
+                      const next = e.currentTarget.value === "light" ? "light" : "dark";
+                      if (usesCustomTheme(theme)) setPendingScheme(next);
+                      else changeScheme(next);
+                    }}
                     data={[
                       { value: "dark", label: SCHEME_LABELS.dark },
                       { value: "light", label: SCHEME_LABELS.light },
@@ -370,18 +392,23 @@ export function AppearanceSettings({
                 </div>
                 <DensityToggle adminId={adminId} />
               </div>
+              <GlassPreferenceControl layout="row" />
             </div>
-          </section>
+            <ReplaceThemeDialog scheme={pendingScheme} onCancel={() => setPendingScheme(null)} onConfirm={() => pendingScheme && changeScheme(pendingScheme)} />
+          </section>}
 
           <section className="tantalar-appearance-section tantalar-appearance-section--themes" aria-labelledby="preset-themes-heading">
             <div className="tantalar-appearance-section__intro">
               <Title id="preset-themes-heading" order={4}>Themes</Title>
-              <Text size="sm" c="dimmed">Complete palettes. Applying one never changes your saved themes.</Text>
+              {!setup ? <Text size="sm" c="dimmed">Complete palettes. Applying one never changes your saved themes.</Text> : null}
             </div>
             <div className="tantalar-preset-grid">
               {BUILT_IN_THEMES.map((preset) => {
-                const active = theme.scheme === preset.scheme
-                  && Object.keys(DEFAULT_TOKENS).every((key) => theme.saved?.[key] === preset.tokens[key]);
+                // Compare complete palettes, so the untouched default shows as active too.
+                const current = resolveThemeTokens(theme.scheme, theme.saved);
+                const palette = resolveThemeTokens(preset.scheme, preset.tokens);
+                const active = !theme.activeThemeId && theme.scheme === preset.scheme
+                  && Object.keys(DEFAULT_TOKENS).every((key) => current[key] === palette[key]);
                 return (
                   <UnstyledButton
                     className="tantalar-preset"
@@ -392,7 +419,7 @@ export function AppearanceSettings({
                     key={preset.id}
                     onClick={() => void activateBuiltInTheme(preset)}
                   >
-                    <ThemePalettePreview tokens={preset.tokens} active={active} />
+                    <ThemePalettePreview tokens={preset.tokens} active={active} brand={preset.id === "tantalar"} />
                     <span className="tantalar-preset__meta">
                       <Text component="span" size="sm" fw={600} className="tantalar-preset__name">{preset.name}</Text>
                       <Text component="span" size="xs" c="dimmed">{SCHEME_LABELS[preset.scheme]}</Text>
@@ -403,7 +430,7 @@ export function AppearanceSettings({
             </div>
           </section>
 
-          <section className="tantalar-appearance-section tantalar-appearance-section--saved" aria-labelledby="saved-themes-heading">
+          {setup && theme.themes.length === 0 ? null : <section className="tantalar-appearance-section tantalar-appearance-section--saved" aria-labelledby="saved-themes-heading">
             <div className="tantalar-appearance-section__intro">
               <Title id="saved-themes-heading" order={4}>Saved themes</Title>
               <Text size="sm" c="dimmed">Select a saved theme to apply it.</Text>
@@ -416,7 +443,7 @@ export function AppearanceSettings({
               <div className="tantalar-preset-grid">
                 {theme.themes.map((savedTheme) => {
                   const active = theme.activeThemeId === savedTheme.id;
-                  const tokens = resolveThemeTokens(theme.scheme, null, savedTheme.tokens);
+                  const tokens = resolveThemeTokens(schemeOf(savedTheme.tokens, theme.scheme), null, savedTheme.tokens);
                   return (
                     <UnstyledButton
                       className="tantalar-preset"
@@ -436,9 +463,42 @@ export function AppearanceSettings({
                 })}
               </div>
             )}
-          </section>
+          </section>}
 
-          <section className="tantalar-appearance-section tantalar-appearance-section--colours" aria-labelledby="custom-colours-heading">
+          {setup ? (
+            <div className="tantalar-appearance-make">
+              <Button
+                variant="default"
+                data-testid="setup-make-theme"
+                aria-expanded={editing}
+                aria-controls="custom-colours-section"
+                disabled={unsaved}
+                onClick={() => setEditing((current) => !current)}
+              >
+                {editing ? "Hide colour editor" : "Make your own"}
+              </Button>
+              <FileButton
+                resetRef={resetImport}
+                accept="application/json,.json"
+                onChange={(file) => {
+                  if (!file) return;
+                  resetImport.current?.();
+                  setEditing(true);
+                  void importAppearance(file);
+                }}
+              >
+                {(props) => <Button {...props} variant="default">Import a theme file</Button>}
+              </FileButton>
+            </div>
+          ) : null}
+
+          {errors.length > 0 ? (
+            <div role="alert" data-testid="theme-errors" className="tantalar-theme-errors">
+              {errors.map((error) => <Text key={error} size="sm">{error}</Text>)}
+            </div>
+          ) : null}
+
+          {editing ? <section id="custom-colours-section" className="tantalar-appearance-section tantalar-appearance-section--colours" aria-labelledby="custom-colours-heading">
             <div className="tantalar-appearance-section__intro">
               <Title id="custom-colours-heading" order={4}>Custom colours</Title>
               <Text size="sm" c="dimmed">Adjust one colour at a time. Save the theme when the preview is ready.</Text>
@@ -499,7 +559,7 @@ export function AppearanceSettings({
                             label="Hex value"
                             aria-label={`${color.label} hex value`}
                             value={colorInputValue(color.key)}
-                            error={/^#[0-9a-f]{6}$/i.test(colorInputValue(color.key)) ? undefined : "Use #RRGGBB."}
+                            error={!/^#[0-9a-f]{6}$/i.test(colorInputValue(color.key)) ? "Use #RRGGBB." : contrastErrors[color.key]}
                             onChange={(event) => previewToken(color.key, event.currentTarget.value)}
                           />
                           <Button size="compact-sm" variant="default" onClick={() => resetColor(color.key)}>
@@ -529,6 +589,7 @@ export function AppearanceSettings({
                   onClick={() => {
                     theme.revert();
                     setValues({});
+                    setContrastErrors({});
                     setErrors([]);
                     setStatus("Preview reverted.");
                   }}
@@ -548,18 +609,17 @@ export function AppearanceSettings({
               </div>
             </div>
 
-            {errors.length > 0 ? (
-              <div role="alert" data-testid="theme-errors" className="tantalar-theme-errors">
-                <Text fw={700} size="sm">Fix these colours before you save.</Text>
-                {errors.map((error) => <Text key={error} size="sm">{error}</Text>)}
-              </div>
-            ) : null}
             {showAdvanced ? advancedEditor : null}
-          </section>
+            {setup ? (
+              <Text size="xs" c="dimmed">
+                Saving adds the theme to Saved themes for every administrator. Only your account switches to it.
+              </Text>
+            ) : null}
+          </section> : null}
 
         </div>
 
-        <aside className="tantalar-appearance-aside">
+        {editing ? <aside className="tantalar-appearance-aside">
           <section className="tantalar-theme-preview" role="region" aria-label="Tantalar preview" style={previewStyle}>
             <div className="tantalar-appearance-section__intro">
               <Title order={4}>Tantalar preview</Title>
@@ -604,7 +664,7 @@ export function AppearanceSettings({
               </div>
             </div>
           </section>
-        </aside>
+        </aside> : null}
       </div>
     </div>
   );
@@ -696,7 +756,10 @@ function IndexersSection({ isAdmin }: { isAdmin: boolean }) {
         Provider keys stay on the server; they are never shown or sent back to your browser.
       </Text>
       {q.data.indexers.length === 0 ? (
-        <Text c="var(--tantalar-color-text-dimmed)" size="sm">No indexers configured yet.</Text>
+        <Group>
+          <Text size="sm">No indexers added</Text>
+          <Button component="a" variant="default" href="#/admin/acquisition/indexers">Add indexer</Button>
+        </Group>
       ) : (
         q.data.indexers.map((ix) => (
           <Paper
@@ -796,7 +859,7 @@ function ImportSection({ isAdmin }: { isAdmin: boolean }) {
         language: "en",
         ...(kind === "series" ? { episodeTemplate: tpl.episodeTemplate } : { movieTemplate: tpl.movieTemplate }),
       });
-      setPreview(res.path);
+      setPreview(res.relativePath);
     } catch (err) {
       setPreviewError((err as Error).message);
     }
@@ -929,7 +992,7 @@ function ImportSection({ isAdmin }: { isAdmin: boolean }) {
           <Stack gap={4}>
             {catalog.data.items.slice(0, 20).map((item) => (
               <Text key={item.fileId} size="xs" c="var(--tantalar-color-text-dimmed)" lineClamp={1}>
-                {item.itemKey} · {item.quality} · {item.method}
+                {item.itemKey} · <QualityTag value={item.quality} /> · {item.method}
               </Text>
             ))}
             {catalog.data.items.length > 20 ? (
@@ -1017,7 +1080,7 @@ function UsersSection() {
   );
 }
 
-// ---- Integrations (Wave 9, TAN-033): API keys, webhooks, MCP ------------------
+// ---- Integrations: API keys, webhooks, MCP ------------------------------------
 
 const KNOWN_KEY_SCOPES = [
   "events.read",
@@ -1197,10 +1260,12 @@ export function IntegrationsSection({
               <div>
                 <Text size="sm" lineClamp={1}>{w.url}</Text>
                 <Text size="xs" c="var(--tantalar-color-text-dimmed)">
-                  signing env var {w.secretEnvVarConfigured ? "configured" : "missing"}
+                  signing env var {w.secretEnvVarNameSetInEnv ? "configured" : "missing"}
                   {" · "}
                   last delivery: {w.lastStatus ?? "never"}
                   {w.lastDetail ? ` (${w.lastDetail})` : ""}
+                  {" · "}
+                  ID {w.id}
                 </Text>
               </div>
               <Group gap="xs">
@@ -1331,6 +1396,10 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
   const [testResult, setTestResult] = useState<McpConnectionTestResult | null>(null);
   useEffect(() => setConfiguration(status.configuration), [status.configuration]);
   const clientConfig = genericMcpClientConfig(status);
+  // The mutation gate acts on tools that change data. Without such a tool it has no effect, so the page leaves it out.
+  const hasWriteTools = status.tools.some((tool) => tool.mutates);
+  // A saved "on" would let a later write tool start enabled, so a person can always switch it off.
+  const showGate = hasWriteTools || status.configuration.mutatingToolsEnabled;
   const loopback = isLoopbackBind(configuration.http.bind.trim());
   const remoteSafe = loopback || (
     configuration.http.tlsViaProxy
@@ -1409,22 +1478,22 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
             <Button variant="default" onClick={onOpenAudit}>Open MCP Audit</Button>
           </Group>
         </Group>
-        <Text size="sm" mt="md">{status.healthy && status.endpoint ? "Server ready" : "Server needs attention"} · {status.mutatingToolsEnabled ? "Scoped mutations enabled" : "Read-only access"}</Text>
+        <Text size="sm" mt="md">{status.healthy && status.endpoint ? "Server ready" : "Server needs attention"} · {hasWriteTools && status.mutatingToolsEnabled ? "Scoped mutations enabled" : "Read-only access"}</Text>
         <Text size="sm" ff="monospace">{status.endpoint ?? "No active endpoint. Open Server settings to enable MCP."}</Text>
-        <details>
-          <summary>Server diagnostics</summary>
+        <Disclosure label="Server diagnostics">
+
         <SimpleGrid cols={{ base: 1, sm: 2 }} mt="md">
           <div><Text size="xs" c="dimmed">Module</Text><Text size="sm">{status.mounted ? "Mounted" : "Not mounted"}</Text></div>
           <div><Text size="xs" c="dimmed">Health</Text><Text size="sm">{status.healthy ? "Healthy" : status.state ?? "Unavailable"}</Text></div>
           <div><Text size="xs" c="dimmed">Version</Text><Text size="sm">{status.version ?? "Unknown"}</Text></div>
           <div><Text size="xs" c="dimmed">Transport</Text><Text size="sm">{status.activeTransport ?? "Disabled"}</Text></div>
           <div><Text size="xs" c="dimmed">Audited calls</Text><Text size="sm">{status.auditedCalls ?? "Unknown"}</Text></div>
-          <div><Text size="xs" c="dimmed">Mutation gate</Text><Text size="sm">{status.mutatingToolsEnabled ? "Enabled" : "Disabled"}</Text></div>
+          {hasWriteTools ? <div><Text size="xs" c="dimmed">Mutation gate</Text><Text size="sm">{status.mutatingToolsEnabled ? "Enabled" : "Disabled"}</Text></div> : null}
           <div><Text size="xs" c="dimmed">Timeout</Text><Text size="sm">{status.limits.timeoutMs.toLocaleString()} ms</Text></div>
           <div><Text size="xs" c="dimmed">Result limit</Text><Text size="sm">{status.limits.maxResultBytes.toLocaleString()} bytes</Text></div>
           <div><Text size="xs" c="dimmed">Rate limit</Text><Text size="sm">{status.limits.rateLimitPerMinute.toLocaleString()} requests/minute</Text></div>
         </SimpleGrid>
-        </details>
+        </Disclosure>
         {status.recovery ? (
           <Alert color="yellow" title="Recovery required" mt="md">
             <Text size="sm">{status.recovery.action}</Text>
@@ -1435,8 +1504,8 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
 
       <Divider />
 
-      <details>
-        <summary>Server settings</summary>
+      <Disclosure label="Server settings">
+
       <section aria-labelledby="mcp-http-heading">
         <Title order={3} id="mcp-http-heading" mt="sm">Streamable HTTP</Title>
         <Text size="sm" c="dimmed" mb="sm">Loopback and read-only tools are the safe defaults.</Text>
@@ -1444,10 +1513,10 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
           <Switch
             label="Enable Streamable HTTP"
             checked={configuration.http.enabled}
-            onChange={(event) => setConfiguration((current) => ({
-              ...current,
-              http: { ...current.http, enabled: event.currentTarget.checked },
-            }))}
+            onChange={(event) => {
+              const enabled = event.currentTarget.checked;
+              setConfiguration((current) => ({ ...current, http: { ...current.http, enabled } }));
+            }}
           />
           <NumberInput
             label="Port"
@@ -1459,33 +1528,33 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
               http: { ...current.http, port: Number(value) },
             }))}
           />
-          <details>
-            <summary>Advanced settings</summary>
-            <Stack gap="sm" mt="sm">
+          <Disclosure label="Advanced settings">
+
+            <Stack gap="sm">
               <TextInput
                 label="Bind address"
                 value={configuration.http.bind}
-                onChange={(event) => setConfiguration((current) => ({
-                  ...current,
-                  http: { ...current.http, bind: event.currentTarget.value },
-                }))}
+                onChange={(event) => {
+                  const bind = event.currentTarget.value;
+                  setConfiguration((current) => ({ ...current, http: { ...current.http, bind } }));
+                }}
               />
               <Switch
                 label="Traffic uses a trusted reverse proxy with TLS"
                 checked={configuration.http.tlsViaProxy}
-                onChange={(event) => setConfiguration((current) => ({
-                  ...current,
-                  http: { ...current.http, tlsViaProxy: event.currentTarget.checked },
-                }))}
+                onChange={(event) => {
+                  const tlsViaProxy = event.currentTarget.checked;
+                  setConfiguration((current) => ({ ...current, http: { ...current.http, tlsViaProxy } }));
+                }}
               />
               <TextInput
                 label="Client endpoint"
                 placeholder={loopback ? "Optional for loopback" : "https://tantalar.example/mcp"}
                 value={configuration.http.clientEndpoint ?? ""}
-                onChange={(event) => setConfiguration((current) => ({
-                  ...current,
-                  http: { ...current.http, clientEndpoint: event.currentTarget.value || undefined },
-                }))}
+                onChange={(event) => {
+                  const clientEndpoint = event.currentTarget.value || undefined;
+                  setConfiguration((current) => ({ ...current, http: { ...current.http, clientEndpoint } }));
+                }}
               />
               {!loopback ? (
                 <Alert color={remoteSafe ? "yellow" : "red"} role={remoteSafe ? "note" : "alert"}>
@@ -1526,21 +1595,21 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
                   }))}
                 />
               </SimpleGrid>
-              <Switch
+              {showGate ? <Switch
                 label="Enable the global mutation gate"
                 checked={configuration.mutatingToolsEnabled}
-                onChange={(event) => setConfiguration((current) => ({
-                  ...current,
-                  mutatingToolsEnabled: event.currentTarget.checked,
-                }))}
-              />
-              {configuration.mutatingToolsEnabled ? (
+                onChange={(event) => {
+                  const mutatingToolsEnabled = event.currentTarget.checked;
+                  setConfiguration((current) => ({ ...current, mutatingToolsEnabled }));
+                }}
+              /> : null}
+              {hasWriteTools && configuration.mutatingToolsEnabled ? (
                 <Alert color="yellow">
                   Operation-specific API-key scopes still apply. Forbidden administration tools remain unavailable.
                 </Alert>
               ) : null}
             </Stack>
-          </details>
+          </Disclosure>
           <Group gap="xs">
             <Button loading={saving} disabled={!remoteSafe} onClick={() => void save()}>Apply configuration</Button>
             <Button
@@ -1556,7 +1625,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
           </Group>
         </Stack>
       </section>
-      </details>
+      </Disclosure>
 
       <Divider />
 
@@ -1567,10 +1636,10 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
           {keys.isPending ? <div aria-busy="true">Loading keys…</div> : null}
           {keys.isError ? <Alert role="alert" color="red">{(keys.error as Error).message}</Alert> : null}
           {keys.data ? (
-            <details><summary>Manage existing keys</summary><ApiKeyRows
+            <Disclosure label="Existing keys"><ApiKeyRows
               keys={keys.data.keys}
               onRevoke={(id) => void api.revokeApiKey(id).then(() => qc.invalidateQueries({ queryKey: ["settings", "api-keys"] }))}
-            /></details>
+            /></Disclosure>
           ) : null}
           <SimpleGrid cols={{ base: 1, sm: 2 }}>
             <TextInput label="Key name" value={keyName} onChange={(event) => setKeyName(event.currentTarget.value)} />
@@ -1581,13 +1650,13 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
               onChange={(event) => setKeyExpiry(event.currentTarget.value)}
             />
           </SimpleGrid>
-          <details><summary>Connection permissions</summary>
+          <Disclosure label="Connection permissions">
           <Checkbox.Group label="Read scopes" value={keyScopes} onChange={setKeyScopes}>
             <Group mt="xs">
               {MCP_READ_SCOPES.map((scope) => <Checkbox key={scope} value={scope} label={scope} />)}
             </Group>
           </Checkbox.Group>
-          </details>
+          </Disclosure>
           <Button w="fit-content" loading={creatingKey} disabled={!keyName.trim() || !status.healthy || !status.endpoint} onClick={() => void createMcpKey()}>Create read-only key</Button>
           {secretOnce ? (
             <SecretOnce
@@ -1607,8 +1676,8 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
         <Text size="sm" mb="sm">Use Streamable HTTP with the endpoint above and the x-tantalar-key authentication header.</Text>
         <Text size="sm" c="dimmed" mb="sm">Loopback addresses work only inside the Tantalar host or container. For another computer, configure a reachable HTTPS endpoint in Server settings.</Text>
         <Text size="sm" c="dimmed" mb="sm">This generic template requires a client that supports custom headers. Client configuration formats can differ.</Text>
-        <details>
-          <summary>Remote access setup</summary>
+        <Disclosure label="Remote access setup">
+
           <Stack gap="xs" my="sm">
             <Text size="sm">1. Configure your reverse proxy to forward an HTTPS endpoint to Tantalar's MCP port ({status.configuration.http.port}). Preserve the x-tantalar-key header.</Text>
             <Text size="sm">2. Open Server settings → Advanced settings. If the proxy runs outside the MCP host or container, set a reachable bind address.</Text>
@@ -1616,7 +1685,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
             <Text size="sm">4. Run the protocol test, then connect from your MCP client. A browser login page from the proxy is not an MCP response.</Text>
             <Text size="sm">Proxy routes and container ports require changes on the server host. This page cannot configure them automatically.</Text>
           </Stack>
-        </details>
+        </Disclosure>
         <Textarea
           aria-label="Generic MCP client configuration"
           value={clientConfig}
@@ -1672,7 +1741,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
 
       <Divider />
 
-      <details><summary>Available tools</summary>
+      <Disclosure label="Available tools">
       <section aria-labelledby="mcp-tools-heading">
         <Title order={3} id="mcp-tools-heading">Available tools</Title>
         {status.tools.length === 0 ? <Text size="sm" c="dimmed">No tools reported by the module.</Text> : (
@@ -1692,7 +1761,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
           </Stack>
         )}
       </section>
-      </details>
+      </Disclosure>
 
       <ActionNotice message={configFailure} title="MCP configuration failed" severity="error" />
       <ActionNotice message={note} title="MCP" severity={noteSeverity} revision={noteRevision} />
@@ -1701,32 +1770,12 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
   );
 }
 
-// ---- System (Wave 9, TAN-042/043): backup/restore + diagnostics + bundle -------
+// ---- System: backup/restore + diagnostics + bundle -----------------------------
 
 function SystemOpsSection({ isAdmin }: { isAdmin: boolean }) {
   const diag = useQuery({ queryKey: ["settings", "diagnostics"], queryFn: () => api.diagnostics(), retry: false, enabled: isAdmin });
-  const preview = useQuery({ queryKey: ["settings", "bundle-preview"], queryFn: () => api.supportBundlePreview(), retry: false, enabled: isAdmin });
-  const [note, setNote, noteSeverity, noteRevision] = useActionFeedback();
 
   if (!isAdmin) return <AdminOnly isAdmin={false}>{null}</AdminOnly>;
-
-  const exportBundle = async (includeMediaNames: boolean) => {
-    setNote(null);
-    try {
-      const res = await api.supportBundle(includeMediaNames);
-      const text = JSON.stringify(res.bundle, null, 2);
-      const blob = new Blob([text], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "tantalar-support-bundle.json";
-      a.click();
-      URL.revokeObjectURL(url);
-      setNote("Support bundle exported. Secrets and media names are redacted unless you opted in.");
-    } catch (err) {
-      setNote((err as Error).message, "error");
-    }
-  };
 
   return (
     <Stack gap="md" data-testid="settings-system-ops">
@@ -1740,7 +1789,7 @@ function SystemOpsSection({ isAdmin }: { isAdmin: boolean }) {
           <Stack gap={4}>
             <Text size="sm">Node {diag.data.versions.node} on {diag.data.versions.platform}/{diag.data.versions.arch}.</Text>
             <Text size="sm">
-              Transcoder support: ffmpeg {diag.data.transcoder.ffmpegAvailable ? "available" : "not found"}.
+              {diag.data.transcoder.ffmpegAvailable ? "FFmpeg is available." : ffmpegAdvice(diag.data.transcoder.ffmpegStatus)}
             </Text>
             <Text size="sm">
               VPN capability {diag.data.network.vpnCapabilityMounted ? "mounted" : "not mounted"}.
@@ -1758,24 +1807,7 @@ function SystemOpsSection({ isAdmin }: { isAdmin: boolean }) {
         ) : null}
       </Stack>
 
-      <Stack gap="xs" data-testid="support-bundle-block">
-        <Title order={5}>Support bundle</Title>
-        {preview.data ? (
-          <Text size="sm" c="var(--tantalar-color-text-dimmed)">
-            Included sections: {preview.data.sections.join(", ")}. Secrets are always removed; media names are removed unless you include them.
-          </Text>
-        ) : null}
-        <Group>
-          <Button variant="default" data-testid="export-bundle-redacted" onClick={() => void exportBundle(false)}>
-            Export redacted bundle
-          </Button>
-          <Button variant="light" data-testid="export-bundle-media" onClick={() => void exportBundle(true)}>
-            Export with media names
-          </Button>
-        </Group>
-      </Stack>
-
-      <ActionNotice message={note} title="System" severity={noteSeverity} revision={noteRevision} />
+      <SupportBundle />
     </Stack>
   );
 }

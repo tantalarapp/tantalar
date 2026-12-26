@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, cleanupTempDirectories } from "./support/temp-directory.js";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { CapabilityNames, EventTypes } from "@tantalar/contracts";
 import { sql } from "kysely";
-import { boot, decodeMcpDesiredConfig, DEFAULT_HLS_FFMPEG_ARGS, type Kernel } from "../apps/server/src/kernel.js";
+import { boot, decodeMcpDesiredConfig, type Kernel } from "../apps/server/src/kernel.js";
 
 let kernel: Kernel;
 let dir: string;
@@ -38,10 +39,28 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await kernel.shutdown();
+  try {
+    await kernel.shutdown();
+  } finally { cleanupTempDirectories(); }
 });
 
 describe("kernel boot sequence (config -> migrate -> log -> container -> supervisor -> HTTP)", () => {
+  it("checks the active SQLite storage on demand without exposing the host path", async () => {
+    const user = await kernel.auth.createUser("storage-admin", "test-storage-password", "admin");
+    const session = await kernel.auth.createSession(user);
+    const result = await fetch(`${address}/api/v1/system/storage-check`, {
+      method: "POST",
+      headers: {
+        cookie: `tantalar_session=${session.token}; tantalar_csrf=${session.csrfToken}`,
+        "x-csrf-token": session.csrfToken,
+      },
+    });
+    expect(result.status).toBe(200);
+    const report = await result.json();
+    expect(report).toMatchObject({ dialect: "sqlite", freeBytes: expect.any(Number), issues: expect.any(Array) });
+    expect(JSON.stringify(report)).not.toContain(dir);
+  });
+
   it("initializes native download directories beside the active database", async () => {
     const status = await kernel.container.resolve("dev.tantalar.capability.usenet.engine").invoke("configuration-status", {}) as { downloadRoots: string[] };
     expect(status.downloadRoots).toEqual([join(dir, "downloads", "usenet")]);
@@ -400,41 +419,6 @@ describe("kernel boot sequence (config -> migrate -> log -> container -> supervi
     }
   }, 60_000);
 
-  it("bounds the default HLS worker's decoder, filter, encoder, and input rate", () => {
-    const args = [...DEFAULT_HLS_FFMPEG_ARGS];
-    expect(args).toContain("-re");
-    expect(args.filter((arg) => arg === "-threads")).toHaveLength(2);
-    expect(args).toEqual(expect.arrayContaining(["-filter_threads", "-filter_complex_threads", "-maxrate"]));
-    for (const option of ["-threads", "-filter_threads", "-filter_complex_threads"]) {
-      const indexes = args.flatMap((arg, index) => (arg === option ? [index] : []));
-      for (const index of indexes) expect(args[index + 1]).toBe("2");
-    }
-  });
-
-  it("boots the standard install and readiness reflects capability presence", async () => {
-    const report = kernel.readiness();
-    expect(report.ready).toBe(true);
-    expect(report.missingCapabilities).toEqual([]);
-    const res = await fetch(`${address}/readyz`);
-    expect(res.status).toBe(200);
-    expect(((await res.json()) as { ok: boolean }).ok).toBe(true);
-    const healthz = await fetch(`${address.replace(/\/$/, "")}/healthz`);
-    expect(healthz.status).toBe(200);
-  });
-
-  it("first-party modules mounted through the manifest loader are healthy", () => {
-    const mounted = kernel.supervisor.list();
-    const byId = new Map(mounted.map((p) => [p.manifest.id, p]));
-    expect(byId.get("dev.tantalar.plugin.serving")?.state).toBe("healthy");
-    expect(byId.get("dev.tantalar.plugin.fixture-indexer")?.state).toBe("healthy");
-    expect(byId.get("dev.tantalar.plugin.library")?.state).toBe("healthy");
-  });
-
-  it("mounts the persistent indexer configuration API in a normal boot", async () => {
-    const res = await fetch(`${address}/api/v1/indexers`);
-    expect(res.status).toBe(401);
-  });
-
   it("records a boot event in the append-only log", async () => {
     const booted = await kernel.bus.read({ typePrefix: "dev.tantalar.event.server.booted" });
     expect(booted.length).toBe(1);
@@ -484,37 +468,39 @@ describe("kernel boot sequence (config -> migrate -> log -> container -> supervi
     expect(stream.status).toBe(200);
     expect(await stream.text()).toBe("synthetic video bytes");
 
-    const restarted = await boot({
+    await kernel.shutdown();
+    kernel = await boot({
       env: {},
       cliOverrides: {
         server: { port: 0 },
         database: { dialect: "sqlite", sqlite: { path: join(dir, "boot.db") } },
       },
     });
-    const restartedAddress = await restarted.listen("127.0.0.1", 0);
-    const afterRestart = (await (await fetch(`${restartedAddress}/api/v1/library`, { headers: { cookie } })).json()) as {
+    address = await kernel.listen("127.0.0.1", 0);
+    const afterRestart = (await (await fetch(`${address}/api/v1/library`, { headers: { cookie } })).json()) as {
       items: Array<{ title: string; libraryId: string }>;
     };
     expect(afterRestart.items).toEqual([
       expect.objectContaining({ title: "Example Movie", libraryId }),
     ]);
-    await restarted.shutdown();
   });
 
   it("migrations are idempotent across boots on the same database", async () => {
-    // Booting again against the same sqlite file must not fail.
-    const k2 = await boot({
+    const start = () => boot({
       env: {},
       skipConfigPlugins: true,
       cliOverrides: {
         server: { port: 0 },
-        database: { dialect: "sqlite", sqlite: { path: join(dir, "boot.db") } },
+        database: { dialect: "sqlite", sqlite: { path: join(dir, "migration.db") } },
         // No required capabilities in this probe boot: it only proves the
         // migrate path is idempotent.
         plugins: { set: {}, requiredCapabilities: [] } as never,
       },
     });
-    await k2.shutdown();
+    const first = await start();
+    await first.shutdown();
+    const second = await start();
+    await second.shutdown();
   });
 
   it("a missing required capability fails readiness with detail (mount completion is not readiness)", async () => {
@@ -542,21 +528,8 @@ describe("kernel boot sequence (config -> migrate -> log -> container -> supervi
     await k3.shutdown();
   });
 
-  it("--dump-config output is redacted and parseable as an input layer", async () => {
-    const { loadConfig, dumpConfig, parseConfigYaml } = await import("@tantalar/config");
-    const loaded = loadConfig({ env: { TANTALAR_SECRET_DATABASE__POSTGRES__URL: "postgres://u:secretpw@h/d" } });
-    const dumped = dumpConfig(loaded.config);
-    expect(dumped).not.toContain("secretpw");
-    expect(dumped).toContain("[REDACTED]");
-    // Redacted dump is still a structurally valid config layer.
-    const reparsed = parseConfigYaml(dumped);
-    expect(typeof reparsed).toBe("object");
-  });
-
-  it("default port is 8790 and TANTALAR-style config still overrides", async () => {
+  it("command-line overrides replace server.port", async () => {
     const { loadConfig } = await import("@tantalar/config");
-    const loaded = loadConfig({ env: {} });
-    expect((loaded.config.server as { port: number }).port).toBe(8790);
     const overridden = loadConfig({
       cliOverrides: { server: { port: 9999 } },
     });

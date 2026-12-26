@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, cleanupTempDirectories } from "./support/temp-directory.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrate, openDatabase, type Db } from "@tantalar/db";
@@ -18,7 +18,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await db.destroy();
+  try {
+    await db.destroy();
+  } finally { cleanupTempDirectories(); }
 });
 
 describe("auth boundaries (ADR-0011)", () => {
@@ -61,6 +63,17 @@ describe("auth boundaries (ADR-0011)", () => {
     const id = await auth.createUser("carol", "password-ghi-789", "viewer");
     const { token } = await short.createSession(id);
     expect(await auth.getSession(token)).toBeNull();
+  });
+
+  it("rememberMe creates a longer-lived session using rememberMeTtlSeconds", async () => {
+    const id = await auth.createUser("dave", "password-jkl-012", "viewer");
+    const regular = await auth.createSession(id);
+    const remembered = await auth.createSession(id, { rememberMe: true });
+    expect(regular.ttlSeconds).toBe(3600);
+    expect(remembered.ttlSeconds).toBe(60 * 60 * 24 * 30);
+    expect(remembered.expiresAt.getTime()).toBeGreaterThan(regular.expiresAt.getTime());
+    const stored = await auth.getSession(remembered.token);
+    expect(stored?.expiresAt).toBe(remembered.expiresAt.toISOString());
   });
 
   it("API keys are returned once and stored hashed with scopes enforced", async () => {

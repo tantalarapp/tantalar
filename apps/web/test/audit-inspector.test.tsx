@@ -3,8 +3,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { activityEntry, mockActivity } from "./activity-api-mock";
 
-const apiMock = vi.hoisted(() => ({ auditLog: vi.fn(), events: vi.fn() }));
+const apiMock = vi.hoisted(() => ({ activity: vi.fn(), activityTimeline: vi.fn() }));
 vi.mock("../src/api", () => ({ api: apiMock }));
 
 import { AuditView } from "../src/admin/views";
@@ -28,19 +29,9 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  apiMock.auditLog.mockReset().mockResolvedValue({ entries: [] });
-  apiMock.events.mockReset().mockResolvedValue({
-    events: [{
-      eventId: "event-1",
-      type: "dev.tantalar.event.download.completed",
-      occurredAt: "2026-08-24T10:00:00.000Z",
-      producer: "dev.tantalar.plugin.usenet-native",
-      subject: "job-1",
-      correlationId: "trace-1",
-      causationId: "cause-1",
-      payload: { bytes: 42 },
-    }],
-  });
+  mockActivity(apiMock, () => [activityEntry("event-1", "dev.tantalar.event.download.completed", Date.parse("2026-08-24T10:00:00.000Z"), {
+    actor: "dev.tantalar.plugin.usenet-native", target: "job-1", correlationId: "trace-1", causationId: "cause-1", detail: { bytes: 42 },
+  })]);
 });
 
 afterEach(() => cleanup());

@@ -1,6 +1,6 @@
 /**
  * Dedicated MCP server plugin (ADR-0018, docs/mcp-server.md).
- * Phase 2 generic surface: health, capability discovery, activity query,
+ * Generic surface: health, capability discovery, activity query,
  * operation-status query, redacted effective-config inspection.
  *
  * Boundary: out-of-process plugin; speaks the public plugin contract only
@@ -332,6 +332,11 @@ export function createMcpHttpHandler(deps: {
       res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: ERROR_CODES.parse, message: "parse error" } }));
       return;
     }
+    if (rpc === null || typeof rpc !== "object" || Array.isArray(rpc)) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: ERROR_CODES.invalidRequest, message: "invalid request" } }));
+      return;
+    }
 
     const respond = (payload: unknown): void => {
       let text = JSON.stringify(payload);
@@ -353,7 +358,12 @@ export function createMcpHttpHandler(deps: {
     const presented = String(req.headers["x-tantalar-key"] ?? "");
     const authz = presented ? await deps.introspect(presented) : { valid: false, identity: "", scopes: [] };
     if (!authz.valid) {
-      await started("anonymous", toolName || method, "unauthorized", toolArgs);
+      // Share one audit budget across missing and invalid credentials. Never
+      // persist caller-supplied names or arguments before authentication.
+      if (limiter.allow("anonymous")) {
+        const operation = ["initialize", "ping", "tools/list", "tools/call"].includes(method) ? method : "unknown";
+        await started("anonymous", operation, "unauthorized", {});
+      }
       respond({ jsonrpc: "2.0", id: rpc.id ?? null, error: { code: -32001, message: "unauthorized" } });
       return;
     }
@@ -477,7 +487,12 @@ const plugin: PluginDefinition = definePlugin({
       introspect: (key) => ctx.introspectApiKey(key),
     });
     const server = createServer((req, res) => {
-      void handler(req, res);
+      // One request must never stop the process, for example when the client disconnects.
+      handler(req, res).catch(() => {
+        if (res.headersSent) { res.destroy(); return; }
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: ERROR_CODES.internal, message: "internal error" } }));
+      });
     });
     await new Promise<void>((resolve, reject) => {
       const failed = (error: Error) => reject(error);

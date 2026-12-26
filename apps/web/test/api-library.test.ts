@@ -32,3 +32,29 @@ describe("library API", () => {
     }));
   });
 });
+
+describe("library folder API", () => {
+  it("encodes the folder and search and passes the abort signal", async () => {
+    const listing = { roots: [{ path: "/media", available: true }], path: "/media", parent: null, folders: [], truncated: false };
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response(JSON.stringify(listing), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })));
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+
+    await expect(api.libraryFolders({ path: "/media/TV & Film", q: "a b" }, { signal: controller.signal })).resolves.toEqual(listing);
+    await api.libraryFolders();
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/libraries/folders?path=%2Fmedia%2FTV+%26+Film&q=a+b");
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/v1/libraries/folders");
+  });
+
+  it("exposes the server error code", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "outside", code: "outside_roots" }), {
+      status: 403,
+      headers: { "content-type": "application/json" },
+    })));
+    await expect(api.libraryFolders({ path: "/mnt/user" })).rejects.toMatchObject({ status: 403, code: "outside_roots" });
+  });
+});

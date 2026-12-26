@@ -20,6 +20,7 @@ import {
   NotificationProvider,
   normalizeNotificationPreferences,
   noticeForLiveEvent,
+  useNoticeFeed,
   useNotifications,
 } from "../src/notifications";
 
@@ -87,17 +88,38 @@ function renderProvider(children: React.ReactNode, navigate = vi.fn(), isAdmin =
 }
 
 describe("notification system", () => {
-  it("honors the saved timeout despite repeats and a hidden tab", async () => {
+  it("gives changed action feedback its full display duration", async () => {
+    vi.useFakeTimers();
+    function AppearanceFeedback() {
+      const notices = useNotifications();
+      return <>
+        <button onClick={() => notices.show({ key: "appearance", severity: "success", title: "Appearance", message: "Sage light applied." })}>Apply Sage</button>
+        <button onClick={() => notices.show({ key: "appearance", severity: "success", title: "Appearance", message: "Graphite applied." })}>Apply Graphite</button>
+      </>;
+    }
+    renderProvider(<AppearanceFeedback />);
+    await act(async () => Promise.resolve());
+    fireEvent.click(screen.getByRole("button", { name: "Apply Sage" }));
+    act(() => vi.advanceTimersByTime(4_800));
+    fireEvent.click(screen.getByRole("button", { name: "Apply Graphite" }));
+    expect(screen.getByText("Graphite applied.")).toBeTruthy();
+    act(() => vi.advanceTimersByTime(381));
+    expect(screen.getByText("Graphite applied.")).toBeTruthy();
+    act(() => vi.advanceTimersByTime(4_618));
+    expect(screen.getByText("Graphite applied.")).toBeTruthy();
+    act(() => vi.advanceTimersByTime(1));
+    act(() => vi.advanceTimersByTime(181));
+    expect(screen.queryByText("Graphite applied.")).toBeNull();
+  });
+
+  it("honors the saved timeout despite repeats", async () => {
     vi.useFakeTimers();
     apiMock.uiPreferences.mockResolvedValue({ preferences: { notifications: { durations: { success: 1_000 } } } });
     renderProvider(<Harness />);
     await act(async () => Promise.resolve());
     fireEvent.click(screen.getByRole("button", { name: "Show saved" }));
-    fireEvent.pointerEnter(screen.getByRole("status"));
     act(() => vi.advanceTimersByTime(700));
     fireEvent.click(screen.getByRole("button", { name: "Show saved" }));
-    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-    act(() => document.dispatchEvent(new Event("visibilitychange")));
     act(() => vi.advanceTimersByTime(301));
     act(() => vi.advanceTimersByTime(181));
     expect(screen.queryByText("Saved (2)")).toBeNull();
@@ -143,6 +165,7 @@ describe("notification system", () => {
   it("coalesces repeated keys and keeps activation separate from dismissal", async () => {
     const { navigate } = renderProvider(<Harness />);
     await waitFor(() => expect(apiMock.uiPreferences).toHaveBeenCalled());
+    await act(async () => { await apiMock.uiPreferences.mock.results[0]!.value; });
     fireEvent.click(screen.getByRole("button", { name: "Show saved" }));
     fireEvent.click(screen.getByRole("button", { name: "Show saved" }));
     expect(screen.getByRole("region", { name: "Notifications" })).toBeTruthy();
@@ -219,6 +242,7 @@ describe("notification system", () => {
   it("suppresses direct and event double-delivery by correlation ID", async () => {
     const rendered = renderProvider(<Harness />);
     await waitFor(() => expect(apiMock.uiPreferences).toHaveBeenCalled());
+    await act(async () => Promise.resolve());
     fireEvent.click(screen.getByRole("button", { name: "Show correlated" }));
     feedState.events = [{
       eventId: "event-correlated",
@@ -291,6 +315,160 @@ describe("notification system", () => {
     fireEvent.click(screen.getByLabelText("Show in-app notifications"));
     fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
     await waitFor(() => expect(apiMock.saveUiPreferences).toHaveBeenCalledWith("user-1", expect.objectContaining({ notifications: expect.objectContaining({ enabled: true, corner: "top-left" }) })));
+  });
+
+  it("sends notices to the activity feed instead of pop-ups while an inbox is mounted", async () => {
+    function Inbox() {
+      const feed = useNoticeFeed()!;
+      const register = feed.registerInbox;
+      React.useEffect(() => register(), [register]);
+      return <output data-testid="feed">{`${feed.unread.count}:${feed.unread.severity}:${feed.entries.map(entry => `${entry.notice.title}${entry.read ? "" : "*"}${entry.count > 1 ? `x${entry.count}` : ""}`).join(",")}`}
+        <button onClick={feed.markRead}>Mark read</button></output>;
+    }
+    function Inline() {
+      const notices = useNotifications();
+      return <button onClick={() => notices.show({ key: "inline", severity: "error", title: "Shown in place", inline: true })}>Show inline</button>;
+    }
+    renderProvider(<><Harness /><Inline /><Inbox /></>);
+    await act(async () => Promise.resolve());
+    fireEvent.click(screen.getByRole("button", { name: "Show saved" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show saved" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show route" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show inline" }));
+    expect(screen.queryByRole("button", { name: "Dismiss Saved" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("feed").textContent).toContain("2:error:Shown in place,Download failed*,Saved*x2");
+    fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
+    expect(screen.getByTestId("feed").textContent).toContain("0:null:Shown in place,Download failed,Saved");
+    await waitFor(() => expect(apiMock.saveNotification).toHaveBeenCalledWith(expect.objectContaining({ title: "Shown in place" })));
+  });
+
+  it("records Media messages without pop-ups when the player hides the activity panel", async () => {
+    render(<MantineProvider>
+      <NotificationProvider userId="user-1" isAdmin navigate={vi.fn()} surface="media">
+        <Harness />
+      </NotificationProvider>
+    </MantineProvider>);
+    await act(async () => Promise.resolve());
+    fireEvent.click(screen.getByRole("button", { name: "Show saved" }));
+    await waitFor(() => expect(apiMock.saveNotification).toHaveBeenCalledWith(expect.objectContaining({ title: "Saved", surface: "media" })));
+    expect(screen.queryByRole("button", { name: "Dismiss Saved" })).toBeNull();
+  });
+
+  it("keeps Media and Control feeds and histories apart, and keeps operational events out of Media", async () => {
+    function Feed() {
+      const feed = useNoticeFeed()!;
+      const register = feed.registerInbox;
+      React.useEffect(() => register(), [register]);
+      return <output data-testid="feed">{feed.entries.map(entry => entry.notice.title).join(",")}</output>;
+    }
+    const tree = (surface: "media" | "control") => (
+      <MantineProvider>
+        <NotificationProvider userId="user-1" isAdmin navigate={vi.fn()} surface={surface}>
+          <Harness /><Feed />
+        </NotificationProvider>
+      </MantineProvider>
+    );
+    const view = render(tree("media"));
+    await waitFor(() => expect(apiMock.uiPreferences).toHaveBeenCalled());
+    await act(async () => Promise.resolve());
+    fireEvent.click(screen.getByRole("button", { name: "Show saved" }));
+    feedState.events = [{
+      eventId: "event-download", type: "dev.tantalar.event.download.failed",
+      occurredAt: new Date().toISOString(), producer: "test", payload: {},
+    }];
+    view.rerender(tree("media"));
+    await act(async () => Promise.resolve());
+    // Media shows only its own message, and no pop-up appears.
+    expect(screen.getByTestId("feed").textContent).toBe("Saved");
+    expect(screen.queryByRole("button", { name: "Dismiss Download failed" })).toBeNull();
+
+    view.rerender(tree("control"));
+    expect(screen.getByTestId("feed").textContent).toBe("Download failed");
+    fireEvent.click(screen.getByRole("button", { name: "Show warning" }));
+    expect(screen.getByTestId("feed").textContent).toBe("Needs attention,Download failed");
+    view.rerender(tree("media"));
+    expect(screen.getByTestId("feed").textContent).toBe("Saved");
+
+    await waitFor(() => expect(apiMock.saveNotification).toHaveBeenCalledTimes(3));
+    const saved = apiMock.saveNotification.mock.calls.map(([entry]) => [entry.title, entry.surface]);
+    expect(saved).toEqual(expect.arrayContaining([["Saved", "media"], ["Download failed", "control"], ["Needs attention", "control"]]));
+  });
+
+  it("dismisses panel messages for one surface only and keeps saved history and seen events", async () => {
+    function Feed() {
+      const feed = useNoticeFeed()!;
+      const register = feed.registerInbox;
+      React.useEffect(() => register(), [register]);
+      return <>
+        <output data-testid="feed">{feed.entries.map(entry => entry.notice.title).join(",")}</output>
+        {feed.entries.map(entry => <button key={entry.id} onClick={() => feed.dismiss(entry.id)}>{`Remove ${entry.notice.title}`}</button>)}
+        <button onClick={feed.dismissAll}>Remove all</button>
+      </>;
+    }
+    const tree = (surface: "media" | "control", userId = "user-1") => (
+      <MantineProvider>
+        <NotificationProvider userId={userId} isAdmin navigate={vi.fn()} surface={surface}>
+          <Harness /><Feed />
+        </NotificationProvider>
+      </MantineProvider>
+    );
+    const view = render(tree("media"));
+    await waitFor(() => expect(apiMock.uiPreferences).toHaveBeenCalled());
+    await act(async () => Promise.resolve());
+    fireEvent.click(screen.getByRole("button", { name: "Show saved" }));
+    view.rerender(tree("control"));
+    feedState.events = [{
+      eventId: "event-download", type: "dev.tantalar.event.download.failed",
+      occurredAt: new Date().toISOString(), producer: "test", payload: {},
+    }];
+    view.rerender(tree("control"));
+    await act(async () => Promise.resolve());
+    fireEvent.click(screen.getByRole("button", { name: "Show warning" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show persistent" }));
+    expect(screen.getByTestId("feed").textContent).toBe("Persistent warning,Needs attention,Download failed");
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Needs attention" }));
+    expect(screen.getByTestId("feed").textContent).toBe("Persistent warning,Download failed");
+    fireEvent.click(screen.getByRole("button", { name: "Remove all" }));
+    expect(screen.getByTestId("feed").textContent).toBe("");
+    // The same live event is not added again after it was dismissed.
+    view.rerender(tree("control"));
+    await act(async () => Promise.resolve());
+    expect(screen.getByTestId("feed").textContent).toBe("");
+    // Media keeps its own message.
+    view.rerender(tree("media"));
+    expect(screen.getByTestId("feed").textContent).toBe("Saved");
+
+    // Saved history keeps every message: dismissal writes nothing and deletes nothing.
+    await waitFor(() => expect(apiMock.saveNotification).toHaveBeenCalledTimes(4));
+    const saved = apiMock.saveNotification.mock.calls.map(([entry]) => [entry.title, entry.surface]);
+    expect(saved).toEqual(expect.arrayContaining([["Saved", "media"], ["Download failed", "control"], ["Needs attention", "control"], ["Persistent warning", "control"]]));
+
+    // Another account starts with an empty panel.
+    view.rerender(tree("media", "user-2"));
+    expect(screen.getByTestId("feed").textContent).toBe("");
+  });
+
+  it("reads the history of the surface it belongs to", async () => {
+    renderProvider(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><NotificationsPage isAdmin={false} surface="media" /></QueryClientProvider>, vi.fn(), false);
+    await waitFor(() => expect(apiMock.notificationHistory).toHaveBeenCalledWith(expect.objectContaining({ page: 1 }), "media"));
+    fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
+    // Viewers never see pop-ups, so the pop-up settings stay with administrators.
+    expect(await screen.findByLabelText("Minimum severity")).toBeTruthy();
+    expect(screen.queryByLabelText("Position")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Display duration" })).toBeNull();
+  });
+
+  it("does not pop up a notice that its action already shows in place", async () => {
+    function Inline() {
+      const notices = useNotifications();
+      return <button onClick={() => notices.show({ key: "inline", severity: "error", title: "Shown in place", inline: true })}>Show inline</button>;
+    }
+    renderProvider(<Inline />);
+    await act(async () => Promise.resolve());
+    fireEvent.click(screen.getByRole("button", { name: "Show inline" }));
+    expect(screen.queryByText("Shown in place")).toBeNull();
   });
 
   it("drops pending history writes when the account provider unmounts", async () => {

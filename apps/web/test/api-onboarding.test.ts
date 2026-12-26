@@ -13,7 +13,7 @@ it("rejects incompatible onboarding responses across reads and saves", async () 
     steps: Object.fromEntries(ONBOARDING_STEPS.map(id => [id, { status: "pending" }])),
   };
   for (const call of [api.onboarding, () => api.onboardPreferences({ mediaEnabled: false }), () => api.onboardStep("experience", "complete")]) {
-    for (const incompatible of [null, { steps: { administrator: { status: "done" } }, complete: false }, { ...current, steps: {} }]) {
+    for (const incompatible of [null, { ...current, currentStep: "playback" }, { steps: { administrator: { status: "done" } }, complete: false }, { ...current, steps: {} }]) {
       fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(incompatible)));
       await expect(call()).rejects.toThrow(/restart the Tantalar server/i);
     }

@@ -1,0 +1,136 @@
+/*
+ * Overview timeline: recent activity beside the next scheduled jobs, on two
+ * panels. Each row is a link; space separates rows, not lines. Colour appears
+ * only in a status word that needs it.
+ */
+.overview-timeline {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--overview-gap);
+  min-width: 0;
+}
+
+.timeline-panel { align-content: start; }
+
+.timeline-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 2rem;
+}
+
+.timeline-panel__head h2 { margin: 0; font-size: 1rem; font-weight: 600; line-height: 1.3; }
+
+.timeline-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tantalar-color-primary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: color 150ms ease, transform 150ms ease;
+}
+
+.timeline-link:hover { color: var(--tantalar-color-text); }
+.timeline-link:active { transform: scale(0.96); }
+.timeline-link:focus-visible {
+  outline: 2px solid var(--tantalar-color-primary);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.timeline-rows { margin: 0; padding: 0; list-style: none; }
+
+/* Name and time on the first line, status and details on the second. */
+.timeline-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  align-items: baseline;
+  gap: 0.125rem 1rem;
+  min-height: 3.75rem;
+  margin-inline: calc(var(--overview-inset) * -1);
+  padding: 0.5rem var(--overview-inset);
+  border-radius: calc(var(--overview-radius) - var(--overview-inset));
+  color: inherit;
+  text-decoration: none;
+  transition: background-color 120ms ease;
+}
+
+.timeline-row:active { background: color-mix(in srgb, var(--tantalar-color-text) 9%, transparent); }
+.timeline-row:focus-visible { outline: 2px solid var(--tantalar-color-primary); outline-offset: -2px; }
+
+@media (hover: hover) and (pointer: fine) {
+  .timeline-row:hover:not(:active) { background: color-mix(in srgb, var(--tantalar-color-text) 5%, transparent); }
+}
+
+.timeline-row__name {
+  overflow: hidden;
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-row__time {
+  color: var(--tantalar-color-text-dimmed);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.timeline-row__detail {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+  min-width: 0;
+  color: var(--tantalar-color-text-dimmed);
+  font-size: 0.8rem;
+}
+
+.timeline-row__status { font-variant-numeric: tabular-nums; }
+.timeline-row__status--active { color: var(--tantalar-color-text); }
+.timeline-row__status--good { color: var(--tantalar-color-success); }
+.timeline-row__status--danger { color: var(--tantalar-color-danger); }
+
+/* Status hues lose contrast on light surfaces, so they lean toward the text colour. */
+[data-mantine-color-scheme="light"] .timeline-row__status--good {
+  color: color-mix(in srgb, var(--tantalar-color-success) 70%, var(--tantalar-color-text));
+}
+[data-mantine-color-scheme="light"] .timeline-row__status--danger {
+  color: color-mix(in srgb, var(--tantalar-color-danger) 80%, var(--tantalar-color-text));
+}
+
+.timeline-row__status + .timeline-row__meta::before { content: "·"; margin-right: 0.5rem; }
+
+/* The same height as five rows, so nothing moves when they load. */
+.timeline-loading { display: grid; gap: 1.5rem; padding-block: 0.75rem; }
+
+.timeline-note {
+  display: grid;
+  justify-items: start;
+  gap: 0.25rem;
+}
+
+.timeline-note p { margin: 0; color: var(--tantalar-color-text-dimmed); font-size: 0.85rem; }
+.timeline-note .timeline-note__title { color: var(--tantalar-color-text); font-weight: 600; }
+.timeline-note--error p { color: var(--tantalar-color-text); }
+
+@media (max-width: 64rem) {
+  .overview-timeline { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timeline-link, .timeline-row { transition: none; }
+  .timeline-link:active { transform: none; }
+}

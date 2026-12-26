@@ -1,5 +1,5 @@
 /**
- * Wave 7 (TAN-018): durable release decisions and blocklist.
+ * Durable release decisions and blocklist.
  *
  *  - release_decisions: one immutable row per accepted OR rejected release
  *    candidate, with human-readable reasons. Append-shaped history.
@@ -9,12 +9,14 @@
  * Provider outages cannot corrupt this state: writes are local-only and
  * validated; reads never depend on a live provider.
  */
-import type { Kysely } from "kysely";
+import type { Kysely, Selectable } from "kysely";
 import { uuidv7 } from "@tantalar/contracts";
 import type { Db, ReleaseDecisionsTable, ReleaseBlocklistTable } from "./index.js";
+import { jsonText } from "./repositories.js";
 
 export interface ReleaseDecision {
   decisionId: string;
+  versionId: string;
   itemKey: string;
   mode: "automatic" | "interactive";
   outcome: "accepted" | "rejected";
@@ -38,7 +40,7 @@ export class DecisionStoreError extends Error {
   readonly statusCode = 400;
 }
 
-/** Human-readable sentence for a comparison reason code (TAN-018 acceptance). */
+/** Human-readable sentence for a comparison reason code. */
 export function humanReason(code: string, detail?: { quality?: string }): string {
   switch (code) {
     case "best_quality_available":
@@ -65,10 +67,16 @@ export function humanReason(code: string, detail?: { quality?: string }): string
       return "Rejected: too few seeders";
     case "seeders_not_reported":
       return "Rejected: indexer did not report a seeder count";
+    case "duplicate_release":
+      return "Another version of this title already uses this release.";
+    case "release_held_by_sibling_version":
+      return "Rejected: another version already holds this release";
     case "blacklisted_release":
       return "Rejected: release is on the blocklist";
     case "quality_below_profile":
       return "Rejected: quality below the profile minimum";
+    case "cinema_recording_not_allowed":
+      return "Rejected: recorded in a cinema (CAM or telesync)";
     case "availability_not_met":
       return "Rejected: the configured availability date has not been reached";
     case "language_not_allowed":
@@ -84,9 +92,10 @@ export function humanReason(code: string, detail?: { quality?: string }): string
   }
 }
 
-function rowToDecision(row: ReleaseDecisionsTable): ReleaseDecision {
+function rowToDecision(row: Selectable<ReleaseDecisionsTable>): ReleaseDecision {
   return {
     decisionId: row.decisionId,
+    versionId: row.versionId,
     itemKey: row.itemKey,
     mode: row.mode as ReleaseDecision["mode"],
     outcome: row.outcome as ReleaseDecision["outcome"],
@@ -106,6 +115,7 @@ export class ReleaseDecisionStore {
   }
 
   async record(input: {
+    versionId?: string;
     itemKey: string;
     mode: "automatic" | "interactive";
     outcome: "accepted" | "rejected";
@@ -116,8 +126,9 @@ export class ReleaseDecisionStore {
     blocked?: boolean;
   }): Promise<ReleaseDecision> {
     if (!input.itemKey || !input.guid) throw new DecisionStoreError("itemKey and guid required");
-    const row: ReleaseDecisionsTable = {
+    const row: Selectable<ReleaseDecisionsTable> = {
       decisionId: uuidv7(),
+      versionId: input.versionId ?? "default",
       itemKey: input.itemKey,
       mode: input.mode,
       outcome: input.outcome,
@@ -136,6 +147,7 @@ export class ReleaseDecisionStore {
     const rows = await this.#db
       .selectFrom("release_decisions")
       .selectAll()
+      .select(jsonText("reasons"))
       .where("itemKey", "=", itemKey)
       .orderBy("decidedAt desc")
       .limit(Math.max(1, Math.min(500, limit)))
@@ -177,13 +189,37 @@ export class ReleaseDecisionStore {
     return Number(result?.numDeletedRows ?? 0) > 0;
   }
 
-  /** Guids that currently block searches (expiry policy applied at read time). */
-  async activeBlockedGuids(itemKey?: string): Promise<string[]> {
+  /**
+   * Remove a block at the request of a person. The decision history keeps the time,
+   * so a failure from before it does not stop the automatic search.
+   */
+  async allowAgain(block: BlocklistRecord): Promise<boolean> {
+    const blocked = (await this.listForItem(block.itemKey, 500)).find((d) => d.guid === block.guid && d.blocked);
+    await this.record({
+      itemKey: block.itemKey, versionId: blocked?.versionId, mode: "interactive", outcome: "accepted",
+      guid: block.guid, title: blocked?.title ?? "", reasons: ["Allowed again after a block"],
+    });
+    return this.unblock(block.guid);
+  }
+
+  /** When a person last allowed each blocked release of an item again, by its key in the blocklist. */
+  async allowedAgain(itemKey: string): Promise<Map<string, string>> {
+    const rows = await this.#db.selectFrom("release_decisions").select(["guid", "decidedAt"])
+      .where("itemKey", "=", itemKey).where("outcome", "=", "accepted").where("guid", "like", "queue:%")
+      .orderBy("decidedAt").execute();
+    return new Map(rows.map((r) => [r.guid, r.decidedAt]));
+  }
+
+  /** Blocks that currently apply to searches (expiry policy applied at read time). */
+  async activeBlocks(itemKey?: string): Promise<BlocklistRecord[]> {
     let q = this.#db.selectFrom("release_blocklist").selectAll();
     if (itemKey !== undefined) q = q.where("itemKey", "=", itemKey);
-    const rows = await q.execute();
     const now = new Date().toISOString();
-    return rows.filter((r) => r.expiresAt === null || r.expiresAt > now).map((r) => r.guid);
+    return (await q.execute()).filter((r) => r.expiresAt === null || r.expiresAt > now);
+  }
+
+  async activeBlockedGuids(itemKey?: string): Promise<string[]> {
+    return (await this.activeBlocks(itemKey)).map((r) => r.guid);
   }
 
   async listBlocklist(): Promise<BlocklistRecord[]> {

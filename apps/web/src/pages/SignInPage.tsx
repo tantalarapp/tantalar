@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { Button, Center, Paper, PasswordInput, Stack, TextInput, Title } from "@mantine/core";
+import { Button, Center, Checkbox, Paper, PasswordInput, Stack, TextInput, Title } from "@mantine/core";
 import { api } from "../api";
 import { BrandLogo } from "../components/BrandLogo";
 
 export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [rememberMe, setRememberMe] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -18,7 +19,7 @@ export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
             setBusy(true);
             setError(null);
             api
-              .login(username, password)
+              .login(username, password, rememberMe)
               .then(() => onSignedIn())
               .catch((err: Error) => setError(err.message))
               .finally(() => setBusy(false));
@@ -30,6 +31,7 @@ export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
             <TextInput
               label="Username"
               name="username"
+              autoComplete="username"
               required
               value={username}
               onChange={(e) => setUsername(e.currentTarget.value)}
@@ -37,16 +39,30 @@ export function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
             <PasswordInput
               label="Password"
               name="password"
+              autoComplete="current-password"
               required
               value={password}
               onChange={(e) => setPassword(e.currentTarget.value)}
             />
+            <Checkbox
+              label="Remember me"
+              name="rememberMe"
+              mt={4}
+              vars={() => ({
+                root: {
+                  "--checkbox-color": "var(--tantalar-color-primary, var(--mantine-primary-color-filled))",
+                  "--checkbox-icon-color": "var(--tantalar-color-primary-contrast, #ffffff)",
+                },
+              })}
+              checked={rememberMe}
+              onChange={(e) => setRememberMe(e.currentTarget.checked)}
+            />
             {error ? (
-              <div role="alert" style={{ color: "var(--mantine-color-red-6)" }}>
+              <div role="alert" style={{ color: "var(--tantalar-color-danger, var(--mantine-color-red-6))" }}>
                 {error}
               </div>
             ) : null}
-            <Button type="submit" loading={busy}>
+            <Button type="submit" mt={4} loading={busy}>
               Sign in
             </Button>
           </Stack>

@@ -1,0 +1,165 @@
+import { Button, Group, Stack, Text, Title } from "@mantine/core";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { IconXmark } from "symbols-react";
+import { api, type DiscoverSuggestion, type DiscoverSuggestions, type ManagedIdentity, type MediaSearchCandidate } from "../api";
+import { MediaArtwork } from "../components/MovieMetadata";
+import { resultFacts } from "./DiscoverResult";
+
+type Open = (candidate: MediaSearchCandidate) => void;
+type Suggested = { item: DiscoverSuggestion; reason: string };
+const feedKey = ["admin", "media", "discover-shelves"];
+const list = new Intl.ListFormat("en-GB", { type: "conjunction" });
+const sameTitle = (a: { provider: string; externalId: string }, b: { provider: string; externalId: string }) =>
+  a.provider === b.provider && a.externalId === b.externalId;
+const popularReason = (item: DiscoverSuggestion) =>
+  `No. ${item.popularRank} on the ${item.provider === "tmdb" ? "TMDB" : "provider"} popular list`;
+const keyOf = (item: DiscoverSuggestion) => `${item.kind}:${item.provider}:${item.externalId}`;
+/** What this visit did to one title. A hidden title keeps its place, so Undo stays where the person is. */
+type Change = { key: string; state: "hidden" | "restored" | "failed" };
+
+function Shelf({ title, note, items, changes, focusNext, busy, onOpen, onDismiss }: {
+  title: string; note: string; items: Suggested[]; changes: readonly Change[]; focusNext: RefObject<string | null>; busy: boolean; onOpen: Open;
+  onDismiss: (item: DiscoverSuggestion, dismissed: boolean) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  // The control that was used is replaced. Move keyboard focus to its replacement once.
+  const takeFocus = (key: string) => (element: HTMLButtonElement | null) => {
+    if (!element || focusNext.current !== key) return;
+    focusNext.current = null;
+    element.focus();
+  };
+  if (!items.length) return null;
+  return <section className="tantalar-discover-shelf">
+    <Group justify="space-between" align="flex-start" wrap="nowrap" mb="sm">
+      <div>
+        <Title order={2} size="h3">{title}</Title>
+        <p className="tantalar-discover-shelf__note">{note}</p>
+      </div>
+      {items.length > 6 && <Button variant="subtle" size="compact-sm" aria-expanded={expanded} style={{ flexShrink: 0 }}
+        onClick={() => setExpanded(!expanded)}>{expanded ? "Show fewer" : `Show all (${items.length})`}</Button>}
+    </Group>
+    <ul aria-label={title}>
+      {items.slice(0, expanded ? items.length : 6).map(({ item, reason }) => {
+        const key = keyOf(item);
+        const state = changes.find(change => change.key === key)?.state;
+        return <li key={key}>{state === "hidden"
+          ? <div className="tantalar-discover-shelf__hidden">
+            <p role="status">{`${item.title} is hidden`}</p>
+            <Button size="compact-sm" variant="default" ref={takeFocus(`hidden:${key}`)} disabled={busy} onClick={() => onDismiss(item, false)}
+              aria-label={`Undo, show ${item.title} again`}>Undo</Button>
+          </div>
+          : <>
+            <button type="button" className="tantalar-discover-shelf__open" ref={takeFocus(`restored:${key}`)} onClick={() => onOpen(item)}
+              aria-label={`View ${item.title} details, ${resultFacts(item).join(", ")}. ${reason}`}>
+              <MediaArtwork src={item.artworkUrl} title={item.title} />
+              <strong>{item.title}</strong>
+              <span>{[item.year, item.kind === "movie" ? "Movie" : "Series"].filter(Boolean).join(" · ")}</span>
+              <span className="tantalar-discover-shelf__reason">{reason}</span>
+            </button>
+            <button type="button" className="tantalar-discover-shelf__dismiss" disabled={busy} onClick={() => onDismiss(item, true)}
+              aria-label={`Hide ${item.title} from suggestions`} title="Hide from suggestions">
+              <span><IconXmark aria-hidden="true" /></span>
+            </button>
+          </>}
+          {state === "failed" ? <p role="alert" className="tantalar-discover-shelf__note">The change was not saved. Try again.</p> : null}
+        </li>;
+      })}
+    </ul>
+  </section>;
+}
+
+export function DiscoverShelves({ kind, managed, onOpen }: {
+  kind: "movie" | "series" | "all"; managed: ManagedIdentity[]; onOpen: Open;
+}) {
+  const queryClient = useQueryClient();
+  const feed = useQuery({ queryKey: feedKey,
+    queryFn: ({ signal }) => api.discovery(signal), staleTime: 5 * 60_000, retry: false, refetchOnWindowFocus: false });
+  /** Each refresh moves to the next title that suggestions can be based on. */
+  const [turn, setTurn] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [changes, setChanges] = useState<readonly Change[]>([]);
+  const focusNext = useRef<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  // Refresh and Restore are disabled or removed while they run. Keep keyboard focus next to them.
+  useEffect(() => { if (status) statusRef.current?.focus(); }, [status]);
+
+  if (feed.isPending) return <Text mt="lg" role="status" c="dimmed">Finding titles…</Text>;
+  if (!feed.data) return <Group mt="lg">
+    <Text size="sm" role="status">Suggestions are unavailable. You can still search by title.</Text>
+    <Button size="compact-sm" variant="default" loading={feed.isFetching} onClick={() => void feed.refetch()}>Try again</Button>
+  </Group>;
+
+  const busy = saving || feed.isFetching;
+  const refresh = async () => {
+    setStatus(null);
+    const { isError } = await feed.refetch();
+    if (!isError) {
+      setTurn(turn + 1);
+      setChanges([]);
+    }
+    setStatus(isError ? "Could not refresh. These are the last suggestions." : "Suggestions refreshed.");
+  };
+  const dismiss = async (item: DiscoverSuggestion, dismissed: boolean) => {
+    const key = keyOf(item);
+    const change = (state: Change["state"]) => setChanges(previous => [...previous.filter(other => other.key !== key), { key, state }]);
+    setSaving(true);
+    setStatus(null);
+    try {
+      await api.dismissSuggestion(item, dismissed);
+      queryClient.setQueryData<DiscoverSuggestions>(feedKey, data => data && {
+        ...data, hidden: [...data.hidden.filter(other => keyOf(other) !== key), ...(dismissed ? [item] : [])],
+      });
+      const state = dismissed ? "hidden" : "restored";
+      focusNext.current = `${state}:${key}`;
+      change(state);
+    } catch {
+      // A failed Undo keeps the title hidden, with Undo still available.
+      if (dismissed) change("failed");
+      else setStatus(`Could not restore ${item.title}. Try again.`);
+    } finally { setSaving(false); }
+  };
+  const restoreAll = async (items: readonly DiscoverSuggestion[]) => {
+    setSaving(true);
+    setStatus(null);
+    const results = await Promise.allSettled(items.map(item => api.dismissSuggestion(item, false)));
+    const { isError } = await feed.refetch();
+    setSaving(false);
+    const failed = results.filter(result => result.status === "rejected").length;
+    if (!isError) setChanges([]);
+    setStatus(failed ? `Could not restore ${failed} of ${items.length} titles. Try again.`
+      : isError ? "Titles are restored. Refresh to show them." : items.length === 1 ? `${items[0]!.title} is restored.` : `${items.length} titles are restored.`);
+  };
+
+  const inView = (item: DiscoverSuggestion) => (kind === "all" || kind === item.kind)
+    && !managed.some(m => m.kind === item.kind && m.externalId === item.externalId && m.provider === item.provider);
+  const hidden = feed.data.hidden.filter(inView);
+  const undoable = (item: DiscoverSuggestion) => changes.some(change => change.state === "hidden" && change.key === keyOf(item));
+  const items = feed.data.candidates.filter(item => inView(item)
+    && (undoable(item) || !hidden.some(other => keyOf(other) === keyOf(item))));
+  const groups = feed.data.similar.map(group => ({ ...group, items: group.items.flatMap(match => {
+    const item = items.find(candidate => candidate.kind === group.kind && sameTitle(candidate, match));
+    return item ? [{ item, reason: `Shares ${list.format(match.sharedGenres)}` }] : [];
+  }) })).filter(group => group.items.length);
+  const group = groups[turn % (groups.length || 1)];
+  const popular = (shelf: "movie" | "series") => items
+    .filter(item => item.kind === shelf && !group?.items.some(match => match.item === item))
+    .map(item => ({ item, reason: popularReason(item) }));
+  const shelf = { busy, changes, focusNext, onOpen, onDismiss: (item: DiscoverSuggestion, dismissed: boolean) => void dismiss(item, dismissed) };
+  const popularNote = "From the provider’s popular list. Not matched to your library or watch history.";
+  return <Stack gap="xl" mt="xl">
+    <div className="tantalar-discover-toolbar">
+      <Button size="compact-sm" variant="default" loading={feed.isFetching && !saving} disabled={saving} onClick={() => void refresh()}>Refresh suggestions</Button>
+      {hidden.length ? <Button size="compact-sm" variant="default" disabled={busy} onClick={() => void restoreAll(hidden)}>
+        {`Restore hidden titles (${hidden.length})`}</Button> : null}
+      <p ref={statusRef} role="status" tabIndex={-1}>{status}</p>
+    </div>
+    {!items.length && <Text c="dimmed">No new suggestions. Search for a title above.</Text>}
+    {group && <Shelf {...shelf} key={`${group.kind}:${group.title}`} items={group.items}
+      title={group.source === "watched" ? `Because you watched ${group.title}` : `Similar to ${group.title}`}
+      note={`${group.source === "watched" ? `${group.title} is in your watch history.` : `${group.title} was added to your library recently.`} These popular titles have similar genres.`} />}
+    <Shelf {...shelf} title="Popular movies" note={popularNote} items={popular("movie")} />
+    <Shelf {...shelf} title="Popular series" note={popularNote} items={popular("series")} />
+  </Stack>;
+}

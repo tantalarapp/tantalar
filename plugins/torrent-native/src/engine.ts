@@ -1,5 +1,5 @@
 /**
- * Torrent engine seam (TAN-009).
+ * Torrent engine seam.
  *
  * `TorrentEngine` is the transport-level surface the plugin drives: add a
  * torrent (from .torrent bytes or a magnet URI), drive transfers, and read
@@ -49,6 +49,10 @@ export interface EngineTorrent {
   uploadedBytes: number;
   /** Per-tracker tag assigned by the rules engine. */
   tag?: string;
+  /** Fatal per-torrent transport or storage error, if any. */
+  error?: string;
+  /** Size and times of all files as one value. Set when every piece is verified and the data is on disk. */
+  verifiedStamp?: string;
 }
 
 /** Operations the engine must support for the plugin's capability surface. */
@@ -61,6 +65,8 @@ export interface TorrentEngine {
     fileSelection?: string[];
     /** Recovery may reuse verified partial files. New jobs reject collisions. */
     allowExisting?: boolean;
+    /** The saved stamp. Files that still have it are not hashed again. */
+    verifiedStamp?: string;
   }): Promise<EngineTorrent>;
   get(infoHash: string): EngineTorrent | undefined;
   list(): EngineTorrent[];
@@ -72,6 +78,8 @@ export interface TorrentEngine {
   verify(infoHash: string): Promise<{ verifiedPieces: number; totalPieces: number; corruptedFiles: string[] }>;
   /** Drive one deterministic transfer step; real engines tick on IO. */
   advance?(infoHash: string): Promise<void>;
+  /** Return the raw bencoded .torrent metainfo bytes when available (for durable recovery). */
+  getMetainfo?(infoHash: string): Uint8Array | undefined;
   /** Release listeners and sockets owned by this engine. */
   destroy?(): Promise<void>;
 }
@@ -240,6 +248,7 @@ export function parseTorrentFile(
   announceUrls: string[];
   files: Array<{ path: string; lengthBytes: number }>;
   multiFile: boolean;
+  isPrivate: boolean;
 } {
   const limits = { ...DEFAULT_TORRENT_LIMITS, ...overrides };
   if (bytes.length === 0 || bytes.length > limits.maxMetadataBytes) throw new Error("torrent: metadata exceeds limit");
@@ -311,6 +320,7 @@ export function parseTorrentFile(
     announceUrls,
     files,
     multiFile,
+    isPrivate: info["private"] === 1,
   };
 }
 
@@ -348,16 +358,35 @@ function validateTrackerUrl(value: string): string {
   return value;
 }
 
+function sanitizeMagnetDisplayName(raw: string): string | null {
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f/\\]+/g, "_")
+    .trim();
+  if (
+    cleaned.length === 0 ||
+    cleaned === "." ||
+    cleaned === ".." ||
+    /^[A-Za-z]:/.test(cleaned)
+  ) {
+    return null;
+  }
+  return cleaned.slice(0, 240);
+}
+
 /** Extract the v1 btih info-hash from a bounded magnet URI. */
 export function parseMagnet(magnetUri: string): { infoHash: string; displayNames: string[]; trackers: string[] } {
   if (Buffer.byteLength(magnetUri, "utf8") > 16 * 1024) throw new Error("magnet: URI exceeds limit");
-  if (!magnetUri.startsWith("magnet:?xt=urn:btih:")) throw new Error("magnet: unsupported uri");
+  if (!magnetUri.startsWith("magnet:?")) throw new Error("magnet: unsupported uri");
   const url = new URL(magnetUri.replace("magnet:?", "http://magnet/?"));
-  const xt = url.searchParams.get("xt") ?? "";
+  const xt = url.searchParams.getAll("xt").find((value) => /^urn:btih:/i.test(value));
+  if (!xt) throw new Error("magnet: unsupported uri");
   const encoded = xt.slice("urn:btih:".length);
   const btih = /^[0-9a-fA-F]{40}$/.test(encoded) ? encoded.toLowerCase() : decodeBase32InfoHash(encoded);
-  const names = url.searchParams.getAll("dn").map(validateTorrentPathSegment);
-  const trackers = [...new Set(url.searchParams.getAll("tr").map(validateTrackerUrl))];
+  const names = url.searchParams
+    .getAll("dn")
+    .map(sanitizeMagnetDisplayName)
+    .filter((name): name is string => name !== null);
+  const trackers = [...new Set(url.searchParams.getAll("tr").map((value) => value.trim()).filter(Boolean).map(validateTrackerUrl))];
   if (trackers.length > 64) throw new Error("magnet: tracker count exceeds limit");
   return { infoHash: btih, displayNames: names, trackers };
 }

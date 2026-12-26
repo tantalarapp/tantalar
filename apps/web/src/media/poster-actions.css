@@ -1,0 +1,117 @@
+/*
+ * Play and Favourite on Media posters (PosterActions). The layer covers the
+ * artwork only, so the title and meta below stay clear. Play is the one
+ * coloured control: the theme's Play colour, a little translucent over a
+ * blurred poster. Favourite and the Edit menu share the dark glass recipe.
+ */
+
+.tantalar-poster-actions {
+  position: absolute; inset: 0 0 auto; z-index: 1; pointer-events: none;
+  container-type: inline-size;
+  transition: translate 240ms var(--tantalar-media-ease, cubic-bezier(0.23, 1, 0.32, 1));
+}
+.tantalar-poster-actions[data-shape="poster"] { aspect-ratio: 2 / 3; }
+.tantalar-poster-actions[data-shape="landscape"] { aspect-ratio: 16 / 9; }
+.tantalar-poster-actions[data-shape="fill"] { bottom: 0; }
+.tantalar-poster-actions > * { pointer-events: auto; }
+
+/* ---- Play ---------------------------------------------------------------------- */
+
+.tantalar-poster-actions__play {
+  position: absolute; left: 50%; top: 50%;
+  display: inline-flex; align-items: center; justify-content: center; gap: calc(var(--tantalar-space-unit, 4px) * 2);
+  height: 40px; padding: 0 calc(var(--tantalar-space-unit, 4px) * 4) 0 calc(var(--tantalar-space-unit, 4px) * 3.5);
+  border: 0; border-radius: 20px; cursor: pointer;
+  background: color-mix(in srgb, var(--tantalar-media-play, #4d8df6) 88%, transparent);
+  color: var(--tantalar-media-play-text, #10121a);
+  font: inherit; font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); font-weight: 600; line-height: 1; white-space: nowrap;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 16%), 0 6px 16px rgb(0 0 0 / 28%);
+  -webkit-backdrop-filter: var(--media-glass-filter, none); backdrop-filter: var(--media-glass-filter, none);
+  transform: translate(-50%, -50%);
+  transition: opacity 160ms ease, background-color 150ms ease, transform 200ms var(--tantalar-media-ease, ease-out);
+}
+/* The triangle sits right of centre by eye, so it moves 1px right. */
+.tantalar-poster-actions__play svg { width: 14px; height: 14px; margin-left: 1px; fill: currentColor; flex: 0 0 auto; }
+.tantalar-poster-actions__play:hover { background: var(--tantalar-media-play-hover, var(--tantalar-media-play, #4d8df6)); }
+.tantalar-poster-actions__play:active { transform: translate(-50%, -50%) scale(0.96); }
+
+/* Very narrow posters keep a round Play with the triangle only. */
+@container (max-width: 5.5rem) {
+  .tantalar-poster-actions__play { width: 40px; padding: 0; }
+  .tantalar-poster-actions__play svg { margin-left: 2px; }
+  .tantalar-poster-actions__label { display: none; }
+}
+
+/* ---- Favourite ----------------------------------------------------------------- */
+
+.tantalar-poster-actions__favourite {
+  position: absolute; top: 8px; left: 8px; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 16%, transparent); border-radius: 50%;
+  background: color-mix(in srgb, var(--tantalar-color-media-overlay, #10121a) max(72%, var(--media-glass-fill, 72%)), transparent);
+  color: var(--tantalar-color-media-text, #eef0f6);
+  -webkit-backdrop-filter: var(--media-glass-filter, none); backdrop-filter: var(--media-glass-filter, none);
+  transition: opacity 150ms ease, background-color 150ms ease, transform 150ms var(--tantalar-media-ease, ease-out);
+}
+.tantalar-poster-actions__favourite:hover:not(:disabled) { background: var(--tantalar-color-media-overlay, #10121a); }
+.tantalar-poster-actions__favourite:active:not(:disabled) { transform: scale(0.96); }
+.tantalar-poster-actions__favourite:disabled { cursor: default; }
+.tantalar-poster-actions__favourite[aria-pressed="true"] { color: var(--tantalar-media-play, #4d8df6); }
+
+/* Outline and fill hearts cross-fade, so the change reads without a jump. */
+.tantalar-poster-actions__heart { position: relative; display: block; width: 14px; height: 14px; }
+.tantalar-poster-actions__heart svg {
+  position: absolute; inset: 0; width: 14px; height: 14px; fill: currentColor;
+  transition: opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 200ms cubic-bezier(0.2, 0, 0, 1), filter 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+.tantalar-poster-actions__heart svg:last-child { opacity: 0; transform: scale(0.25); filter: blur(4px); }
+[aria-pressed="true"] > .tantalar-poster-actions__heart svg:first-child { opacity: 0; transform: scale(0.25); filter: blur(4px); }
+[aria-pressed="true"] > .tantalar-poster-actions__heart svg:last-child { opacity: 1; transform: none; filter: none; }
+
+.tantalar-poster-actions__play:focus-visible,
+.tantalar-poster-actions__favourite:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 2px; }
+
+/* ---- When the controls show ----------------------------------------------------- */
+
+/* Pointer devices: on hover or keyboard focus. A saved favourite stays visible. */
+@media (hover: hover) and (pointer: fine) {
+  .tantalar-poster-actions__play { opacity: 0; transform: translate(-50%, -50%) scale(0.94); }
+  .tantalar-poster-actions__favourite:not([aria-pressed="true"]) { opacity: 0; }
+  :is(.tantalar-media-card, .tantalar-explorer__item):is(:hover, :focus-within) .tantalar-poster-actions__play { opacity: 1; transform: translate(-50%, -50%); }
+  :is(.tantalar-media-card, .tantalar-explorer__item):is(:hover, :focus-within) .tantalar-poster-actions__favourite { opacity: 1; }
+  :is(.tantalar-media-card, .tantalar-explorer__item):is(:hover, :focus-within) .tantalar-poster-actions__play:active { transform: translate(-50%, -50%) scale(0.96); }
+}
+
+/* Touch: always shown. Play moves to the lower corner so the poster stays visible. */
+@media (hover: none), (pointer: coarse) {
+  .tantalar-poster-actions__play { left: 8px; top: auto; bottom: 8px; height: 32px; padding-inline: calc(var(--tantalar-space-unit, 4px) * 2.5) calc(var(--tantalar-space-unit, 4px) * 3); border-radius: 16px; transform: none; }
+  .tantalar-poster-actions__play:active { transform: scale(0.96); }
+  .tantalar-poster-actions__play svg { width: 12px; height: 12px; }
+  @container (max-width: 5.5rem) {
+    .tantalar-poster-actions__play { width: 32px; padding: 0; }
+  }
+  /* The catalogue tile shows its own labelled Play under the poster. */
+  .tantalar-poster-actions[data-secondary-play] .tantalar-poster-actions__play { display: none; }
+}
+
+/* Catalogue: only the poster tile views. Row and table views keep their own Play. */
+.tantalar-media-poster-frame { position: relative; display: block; border-radius: inherit; }
+.tantalar-explorer:not([data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-poster-actions { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-poster-actions,
+  .tantalar-poster-actions__play,
+  .tantalar-poster-actions__favourite,
+  .tantalar-poster-actions__heart svg { transition: opacity 150ms ease; }
+  .tantalar-poster-actions__play,
+  :is(.tantalar-media-card, .tantalar-explorer__item):is(:hover, :focus-within) .tantalar-poster-actions__play,
+  :is(.tantalar-media-card, .tantalar-explorer__item):is(:hover, :focus-within) .tantalar-poster-actions__play:active,
+  .tantalar-poster-actions__play:active { transform: translate(-50%, -50%); }
+  .tantalar-poster-actions__favourite:active:not(:disabled) { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) and ((hover: none) or (pointer: coarse)) {
+  .tantalar-poster-actions__play,
+  .tantalar-poster-actions__play:active { transform: none; }
+}
+@media (forced-colors: active) {
+  .tantalar-poster-actions__play { border: 1px solid ButtonText; }
+}

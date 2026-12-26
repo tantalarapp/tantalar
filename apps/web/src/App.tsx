@@ -2,9 +2,10 @@
  * One authenticated product with two explicit surfaces: Media for watching
  * and Control for administration. Hash routes keep static hosting simple.
  */
-import { CollectionUserContext } from "./admin/DenseGrid";
-import { useCallback, useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { clearSeriesMatches } from "./media/series-match";
+import { CollectionUserContext } from "./admin/collection-user-context";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ActionIcon,
   AppShell,
@@ -12,9 +13,9 @@ import {
   Burger,
   Button,
   Container,
-  Drawer,
   Modal,
   Group,
+  NativeSelect,
   NavLink,
   Paper,
   Stack,
@@ -24,40 +25,85 @@ import {
 import { useDisclosure, useMediaQuery } from "@mantine/hooks";
 import {
   IconBell,
+  IconBellFill,
+  IconGearshapeFill,
   IconCalendar,
   IconChevronLeft,
   IconChevronRight,
-  IconFilm,
-  IconHouse,
-  IconTv,
-  IconWaveformPathEcg,
+  IconPlayRectangleFill,
+  IconHeartFill,
+  IconHouseFill,
+  IconListBulletRectangleFill,
+  IconTvFill,
+  IconClockFill,
   IconRectanglePortraitAndArrowRight,
+  IconRectanglePortraitAndArrowRightFill,
   type IconComponent,
 } from "symbols-react";
 import "./shell/navigation.css";
 import { api, type UserAvatar } from "./api";
-import { ProfilePicture, PictureEditor } from "./components/ProfilePicture";
-import { BrandLogo } from "./components/BrandLogo";
+import { ProfilePicture } from "./components/ProfilePicture";
+import { BrandLogo, MediaBrandLogo } from "./components/BrandLogo";
 import { ActionNotice, useActionFeedback } from "./components/ActionNotice";
-import { CalendarPage, CatalogPage, HomePage } from "./pages/ProductPages";
-import { MediaActivityPage } from "./pages/MediaActivityPage";
-import { PlayerPage } from "./pages/PlayerPage";
-import { SetupPage } from "./pages/SetupPage";
+import { CalendarPage, CatalogPage, clearCatalogQueries, HomePage } from "./pages/ProductPages";
 import { SignInPage } from "./pages/SignInPage";
 import {
-  ControlNavigation,
-  ControlPage,
   isControlChild,
   isControlArea,
+  isManageSection,
+  isMatchingTab,
+  isMatchingView,
+  managedTitleHref,
+  issueHref,
+  recordFrom,
+  recordHref,
+  type ControlRecord,
+  matchingHref,
   type ControlArea,
   type ControlChild,
-} from "./shell/ControlSurface";
+  type ControlTab,
+  type ManagedTitleTarget,
+  type MatchingTarget,
+} from "./shell/control-routes";
 import { ErrorBoundary } from "./shell/ErrorBoundary";
 import { ClientIncidentReporter } from "./shell/ClientIncidentReporter";
 import { ProductVersion } from "./shell/ProductVersion";
+import { ActivityIndicator, MediaActivityIndicator, useNavActivity } from "./shell/ActivityIndicator";
+import { discoverPrefill } from "./shell/discover-request";
 import { type ManagedReleaseTarget } from "./shell/OperationsViews";
 import { ThemeEngineProvider } from "./theme/engine";
+import { useSelectedTabInView } from "./shell/selected-tab";
 import { NotificationsPage, NotificationProvider } from "./notifications";
+import { GlassPreferenceProvider } from "./media/glass";
+import { MediaListsProvider } from "./media/MediaLists";
+import { ColourModeSwitch } from "./theme/ColourModeSwitch";
+import { MediaAccessContext } from "./media/MediaCardMenu";
+import { clearTitleReturn } from "./media/title-link";
+import { markDirectPlayer, playerOrigin, trackPlayer, trackScroll } from "./player/return";
+
+const MediaActivityPage = lazy(() => import("./pages/MediaActivityPage").then((m) => ({ default: m.MediaActivityPage })));
+const ProfilePage = lazy(() => import("./pages/ProfilePage").then((m) => ({ default: m.ProfilePage })));
+const PlayerPage = lazy(() => import("./pages/PlayerPage").then((m) => ({ default: m.PlayerPage })));
+const SetupPage = lazy(() => import("./pages/SetupPage").then((m) => ({ default: m.SetupPage })));
+let controlSurfaceModule: Promise<typeof import("./shell/ControlSurface")> | null = null;
+const loadControlSurface = () => (controlSurfaceModule ??= import("./shell/ControlSurface"));
+const ControlNavigation = lazy(() => loadControlSurface().then((m) => ({ default: m.ControlNavigation })));
+const ControlPage = lazy(() => loadControlSurface().then((m) => ({ default: m.ControlPage })));
+const MediaSearch = lazy(() => import("./media/MediaSearch").then((m) => ({ default: m.MediaSearch })));
+const GlobalSearch = lazy(() => import("./shell/GlobalSearch").then((m) => ({ default: m.GlobalSearch })));
+let mediaListsModule: Promise<typeof import("./pages/MediaListsPages")> | null = null;
+const loadMediaLists = () => (mediaListsModule ??= import("./pages/MediaListsPages"));
+const FavouritesPage = lazy(() => loadMediaLists().then((m) => ({ default: m.FavouritesPage })));
+const PlaylistsPage = lazy(() => loadMediaLists().then((m) => ({ default: m.PlaylistsPage })));
+const PlaylistPage = lazy(() => loadMediaLists().then((m) => ({ default: m.PlaylistPage })));
+const MediaTitlePage = lazy(() => import("./media/MediaTitlePage").then((m) => ({ default: m.MediaTitlePage })));
+const PersonPage = lazy(() => import("./media/PersonPage").then((m) => ({ default: m.PersonPage })));
+
+const RouteFallback = (
+  <Box p="xl" className="tantalar-loading" aria-busy="true">
+    <Text size="sm" c="dimmed">Loading…</Text>
+  </Box>
+);
 
 export type Route =
   | { name: "setup" }
@@ -66,38 +112,118 @@ export type Route =
   | { name: "series" }
   | { name: "calendar" }
   | { name: "activity" }
-  | { name: "library" }
+  | { name: "favourites" }
+  | { name: "playlists" }
+  | { name: "playlist"; playlistId: string }
   | { name: "preferences" }
-  | { name: "player"; fileId: string }
-  | { name: "admin"; area: ControlArea; child?: ControlChild; release?: ManagedReleaseTarget };
+  | { name: "player"; fileId: string; playlistId?: string; anyVersion?: boolean; versionId?: string }
+  /** The account screen. `surface` keeps it inside Control when Control opened it. */
+  | { name: "profile"; surface?: "control" }
+  | { name: "title"; fileId: string }
+  | { name: "person"; person: string }
+  | { name: "admin"; area: ControlArea; child?: ControlChild; tab?: ControlTab; release?: ManagedReleaseTarget; manage?: ManagedTitleTarget; matching?: MatchingTarget; issue?: string; record?: ControlRecord; query?: string; kind?: "movie" | "series" };
 
 const MEDIA_NAV = [
-  { route: "home", label: "Home", icon: IconHouse },
-  { route: "movies", label: "Movies", icon: IconFilm },
-  { route: "series", label: "Series", icon: IconTv },
+  { route: "home", label: "Home", icon: IconHouseFill },
+  { route: "movies", label: "Movies", icon: IconPlayRectangleFill },
+  { route: "series", label: "Series", icon: IconTvFill },
+  { route: "favourites", label: "Favourites", icon: IconHeartFill },
+  { route: "playlists", label: "Playlists", icon: IconListBulletRectangleFill },
   { route: "calendar", label: "Upcoming", icon: IconCalendar },
-  { route: "activity", label: "My activity", icon: IconWaveformPathEcg },
+  { route: "activity", label: "My activity", icon: IconClockFill },
 ] as const satisfies ReadonlyArray<{ route: string; label: string; icon: IconComponent }>;
+
+/** One part of the address. Null for a part with a bad percent sign, for example a link that was cut off. */
+function decodePart(part: string): string | null {
+  try { return decodeURIComponent(part); } catch { return null; }
+}
 
 export function parseHash(hash = window.location.hash): Route {
   const path = hash.replace(/^#\/?/, "").split("?")[0]!;
+  if (path === "library") return { name: "movies" };
+  if (path === "admin/account") return { name: "profile", surface: "control" };
   const watch = /^watch\/(.+)$/.exec(path);
-  if (watch?.[1]) return { name: "player", fileId: decodeURIComponent(watch[1]) };
+  if (watch?.[1]) {
+    const fileId = decodePart(watch[1]);
+    if (!fileId) return { name: "home" };
+    const params = new URLSearchParams(hash.split("?")[1]);
+    const playlistId = params.get("playlist");
+    const version = params.get("version");
+    return { name: "player", fileId, ...(playlistId ? { playlistId } : {}), ...(version === "any" ? { anyVersion: true } : version ? { versionId: version } : {}) };
+  }
+  const playlist = /^playlists\/([^/]+)$/.exec(path);
+  if (playlist?.[1]) {
+    const playlistId = decodePart(playlist[1]);
+    return playlistId ? { name: "playlist", playlistId } : { name: "playlists" };
+  }
+  const title = /^title\/(.+)$/.exec(path);
+  if (title?.[1]) {
+    const fileId = decodePart(title[1]);
+    return fileId ? { name: "title", fileId } : { name: "home" };
+  }
+  const person = /^people\/(.+)$/.exec(path);
+  if (person?.[1]) {
+    const name = decodePart(person[1]);
+    return name ? { name: "person", person: name } : { name: "home" };
+  }
 
   const admin = /^admin(?:\/([^/]+))?(?:\/([^/]+))?$/.exec(path);
   const release = /^admin\/media\/releases\/(movie|series)\/([^/]+)(?:\/(S\d{2,3}E\d{2,4}))?$/.exec(path);
-  if (release) return { name: "admin", area: "media", child: "managed", release: { kind: release[1] as "movie" | "series", id: decodeURIComponent(release[2]!), ...(release[3] ? { episodeKey: release[3] } : {}) } };
+  const params = new URLSearchParams(hash.split("?")[1]);
+  const versionId = params.get("versionId");
+  const manage = /^admin\/media\/managed\/(movie|series)\/([^/]+)$/.exec(path);
+  if (manage) {
+    const id = decodePart(manage[2]!);
+    if (!id) return { name: "admin", area: "media", child: "managed" };
+    const section = params.get("section");
+    return { name: "admin", area: "media", child: "managed", manage: { kind: manage[1] as "movie" | "series", id, ...(isManageSection(section) ? { section } : {}) } };
+  }
+  if (release) {
+    const id = decodePart(release[2]!);
+    if (!id) return { name: "admin", area: "media", child: "managed" };
+    return { name: "admin", area: "media", child: "managed", release: { kind: release[1] as "movie" | "series", id, ...(versionId ? { versionId } : {}), ...(release[3] ? { episodeKey: release[3] } : {}) } };
+  }
   if (admin) {
     const area = isControlArea(admin[1]) ? admin[1] : "overview";
+    // Old links keep working: the Media switch moved from System to Playback, and Trace was Trajectories.
+    if (area === "system" && admin[2] === "frontend") return { name: "admin", area: "playback" };
     const requestedChild = area === "audit" && admin[2] === "trajectories" ? "trace" : admin[2];
     const child = isControlChild(area, requestedChild) ? requestedChild : undefined;
+    const tab = params.get("tab");
+    const record = recordFrom(area, child, params);
+    if (record) return { name: "admin", area, ...(child ? { child } : {}), ...(record.kind === "run" ? { tab: "runs" } : {}), record };
+    if (area === "acquisition" && child === "downloads" && (tab === "wanted" || tab === "settings")) return { name: "admin", area, child, tab };
+    if (area === "jobs" && (tab === "recycle" || tab === "runs")) return { name: "admin", area, tab };
+    // Renames moved from Jobs → File maintenance to Matching → Rename. Old links keep their library.
+    if (area === "jobs" && tab === "files") {
+      const libraryId = params.get("libraryId");
+      return { name: "admin", area: "media", child: "matching", matching: { tab: "rename", ...(libraryId ? { libraryId } : {}) } };
+    }
+    if (area === "media" && child === "matching") {
+      const match = params.get("match");
+      const fileId = params.get("file");
+      const libraryId = params.get("libraryId");
+      const matching: MatchingTarget = {
+        ...(isMatchingTab(tab) && tab !== "files" ? { tab } : {}),
+        ...(isMatchingView(match) ? { match } : {}),
+        ...(fileId ? { fileId } : {}),
+        ...(libraryId ? { libraryId } : {}),
+      };
+      return Object.keys(matching).length ? { name: "admin", area, child, matching } : { name: "admin", area, child };
+    }
+    // A sidebar badge names the issue to show on Jobs, Libraries or Downloads.
+    const issue = area === "jobs" || child === "libraries" || child === "downloads" ? params.get("issue") : null;
+    if (issue) return { name: "admin", area, ...(child ? { child } : {}), issue };
+    // Discover accepts a title to search for, for example from the header search.
+    const search = area === "media" && child === "discover" ? discoverPrefill(hash) : null;
+    if (search) return { name: "admin", area, child, query: search.query, ...(search.kind === "all" ? {} : { kind: search.kind }) };
     return child ? { name: "admin", area, child } : { name: "admin", area };
   }
 
   // Old bookmarks now land in their matching Control area.
   if (path === "discover") return { name: "admin", area: "media", child: "discover" };
   if (path === "settings") return { name: "admin", area: "system" };
-  for (const name of ["setup", "home", "movies", "series", "calendar", "activity", "library", "preferences"] as const) {
+  for (const name of ["setup", "home", "movies", "series", "calendar", "activity", "favourites", "playlists", "preferences", "profile"] as const) {
     if (path === name) return { name };
   }
   return { name: "home" };
@@ -105,12 +231,28 @@ export function parseHash(hash = window.location.hash): Route {
 
 export function hashFor(route: Route): string {
   switch (route.name) {
-    case "player":
-      return `/watch/${encodeURIComponent(route.fileId)}`;
+    case "player": {
+      const query = [route.playlistId ? `playlist=${encodeURIComponent(route.playlistId)}` : "",
+        route.versionId ? `version=${encodeURIComponent(route.versionId)}` : route.anyVersion && !route.playlistId ? "version=any" : ""].filter(Boolean).join("&");
+      return `/watch/${encodeURIComponent(route.fileId)}${query ? `?${query}` : ""}`;
+    }
+    case "playlist":
+      return `/playlists/${encodeURIComponent(route.playlistId)}`;
+    case "title":
+      return `/title/${encodeURIComponent(route.fileId)}`;
+    case "person":
+      return `/people/${encodeURIComponent(route.person)}`;
     case "admin":
-      if (route.release) return `/admin/media/releases/${route.release.kind}/${encodeURIComponent(route.release.id)}${route.release.episodeKey ? `/${route.release.episodeKey}` : ""}`;
+      if (route.manage) return managedTitleHref(route.manage.kind, route.manage.id, route.manage.section).slice(1);
+      if (route.release) return `/admin/media/releases/${route.release.kind}/${encodeURIComponent(route.release.id)}${route.release.episodeKey ? `/${route.release.episodeKey}` : ""}${route.release.versionId ? `?versionId=${encodeURIComponent(route.release.versionId)}` : ""}`;
       if (route.area === "overview") return "/admin";
-      return `/admin/${route.area}${route.child ? `/${route.child}` : ""}`;
+      if (route.area === "media" && route.child === "matching") return matchingHref(route.matching).slice(1);
+      if (route.area === "media" && route.child === "discover" && route.query) return `/admin/media/discover?q=${encodeURIComponent(route.query)}${route.kind ? `&type=${route.kind}` : ""}`;
+      if (route.record) return recordHref(route.record).slice(1);
+      if (route.issue) return issueHref(route.area, route.child, route.issue).slice(1);
+      return `/admin/${route.area}${route.child ? `/${route.child}` : ""}${route.tab ? `?tab=${route.tab}` : ""}`;
+    case "profile":
+      return route.surface === "control" ? "/admin/account" : "/profile";
     case "home":
       return "/home";
     default:
@@ -118,15 +260,50 @@ export function hashFor(route: Route): string {
   }
 }
 
+/** Where Back leads from the player, by the page that opened it. */
+const PLAYER_BACK_LABELS: Partial<Record<string, string>> = {
+  title: "Back to details", home: "Back to Home", movies: "Back to Movies", series: "Back to Series", activity: "Back to My activity",
+  favourites: "Back to Favourites", playlist: "Back to playlist", person: "Back to person", admin: "Back to Control",
+};
+
+/** Control navigation with running work from the header indicator's cache. */
+function ActiveControlNavigation(props: {
+  area?: ControlArea;
+  child?: ControlChild;
+  collapsed: boolean;
+  mobile: boolean;
+  onNavigate: (area: ControlArea, child?: ControlChild, issue?: string) => void;
+}) {
+  const activity = useNavActivity();
+  return (
+    <Suspense fallback={null}>
+      <ControlNavigation {...props} activity={activity} />
+    </Suspense>
+  );
+}
+
+/** Marks the root, so portalled Media menus and dialogs can use Media styles. */
+function SurfaceMarker({ surface }: { surface: "media" | "control" }) {
+  useLayoutEffect(() => {
+    document.documentElement.dataset.surface = surface;
+    return () => { delete document.documentElement.dataset.surface; };
+  }, [surface]);
+  return null;
+}
+
+// An explicit hash, including /home, always wins over the account preference.
+function requestedRoute(): Route | null {
+  return window.location.hash.replace(/^#\/?/, "") ? parseHash() : null;
+}
+
 function ProductApp() {
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
-  const [route, setRoute] = useState<Route>(parseHash);
-  const [managedReleaseTarget, setManagedReleaseTarget] = useState<ManagedReleaseTarget | null>(null);
+  const [route, setRoute] = useState<Route | null>(requestedRoute);
+  useSelectedTabInView(route ? (route.name === "admin" ? `admin-${route.area}-${route.child ?? "root"}` : route.name) : "none");
   const [role, setRole] = useState("");
   const [userId, setUserId] = useState<string | null>(null);
   const [username, setUsername] = useState("");
   const [avatar, setAvatar] = useState<UserAvatar>();
-  const [profileOpen, setProfileOpen] = useState(false);
   const [signOutOpen, setSignOutOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const profile = useQuery({ queryKey: ["profile", userId], queryFn: () => api.userProfile(userId!), enabled: signedIn === true && !!userId });
@@ -138,6 +315,29 @@ function ProductApp() {
   const [needsSetup, setNeedsSetup] = useState<boolean | null>(null);
   const [mediaEnabled, setMediaEnabled] = useState(true);
   const [setupDismissed, setSetupDismissed] = useState(false);
+
+  const queryClient = useQueryClient();
+  const startPage = useQuery({
+    queryKey: ["start-page", userId],
+    enabled: signedIn === true && role === "admin" && !!userId,
+    queryFn: async () => (await api.uiPreferences(userId!)).preferences.startPage === "media" ? "media" : "control",
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const saveStart = useMutation({
+    mutationFn: ({ id, page }: { id: string; page: string }) => api.saveUiPreferences(id, { startPage: page }),
+    onSuccess: (_, { id, page }) => queryClient.setQueryData(["start-page", id], page),
+  });
+
+  const rootRoute = useCallback((): Route => role === "admin" && (!mediaEnabled || startPage.data !== "media")
+    ? { name: "admin", area: "overview" } : { name: "home" }, [role, mediaEnabled, startPage.data]);
+
+  // Resolve the root once. Changing the preference must not move an open page.
+  useEffect(() => {
+    if (route || !signedIn || needsSetup === null || (needsSetup && role === "admin" && !setupDismissed)) return;
+    if (role === "admin" && userId && mediaEnabled && startPage.isFetching) return;
+    setRoute(rootRoute());
+  }, [route, signedIn, needsSetup, setupDismissed, role, userId, mediaEnabled, startPage.isFetching, rootRoute]);
 
   const refreshSession = useCallback(() => {
     void api
@@ -163,6 +363,22 @@ function ProductApp() {
   useEffect(() => {
     refreshSession();
   }, [refreshSession]);
+
+  // Title return records and seeded titles belong to one account.
+  const titleAccount = useRef(userId);
+  useEffect(() => {
+    if (titleAccount.current === userId) return;
+    if (titleAccount.current !== null) {
+      clearTitleReturn();
+      clearCatalogQueries();
+      clearSeriesMatches(queryClient);
+      queryClient.removeQueries({ queryKey: ["resume"] });
+      queryClient.removeQueries({ queryKey: ["library"] });
+      queryClient.removeQueries({ queryKey: ["watch-sync"] });
+      queryClient.removeQueries({ queryKey: ["watch-history"] });
+    }
+    titleAccount.current = userId;
+  }, [userId, queryClient]);
 
   useEffect(() => {
     if (!userId) {
@@ -206,22 +422,35 @@ function ProductApp() {
   }, [bootstrapRequired, signedIn]);
 
   useEffect(() => {
-    const onHashChange = () => {
-      setRoute(parseHash());
+    const onHashChange = (event: HashChangeEvent) => {
+      const next = requestedRoute();
+      trackPlayer(event.oldURL, hash => hash.replace(/^#\/?/, "") ? parseHash(hash).name : "root", next?.name === "player" ? next.fileId : null);
+      setRoute(next ?? (signedIn && !startPage.isFetching ? rootRoute() : null));
       closeNav();
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
-  }, [closeNav]);
+  }, [closeNav, signedIn, startPage.isFetching, rootRoute]);
 
   useEffect(() => {
     const path = window.location.hash.replace(/^#\/?/, "");
-    if (path === "discover") {
+    if (path.split("?")[0] === "library") {
+      window.history.replaceState(null, "", "#/movies");
+    } else if (path === "discover") {
       window.history.replaceState(null, "", `#${hashFor({ name: "admin", area: "media", child: "discover" })}`);
     } else if (path === "admin/audit/trajectories") {
       window.history.replaceState(null, "", `#${hashFor({ name: "admin", area: "audit", child: "trace" })}`);
+    } else if (path === "admin/system/frontend") {
+      window.history.replaceState(null, "", `#${hashFor({ name: "admin", area: "playback" })}`);
+    } else if (path.startsWith("admin/jobs?") && route?.name === "admin" && route.area === "media") {
+      window.history.replaceState(null, "", `#${hashFor(route)}`);
     }
   }, [route]);
+
+  useEffect(() => {
+    markDirectPlayer();
+    return trackScroll();
+  }, []);
 
   const [online, setOnline] = useState(navigator.onLine);
   useEffect(() => {
@@ -241,16 +470,28 @@ function ProductApp() {
     closeNav();
   }, [closeNav]);
 
+  // The account screen returns to the exact page that opened it, with its tab, title or filters.
+  const accountReturn = useRef<string | null>(null);
+  const openAccount = (surface?: "control") => {
+    if (route?.name !== "profile") accountReturn.current = window.location.hash || (route ? `#${hashFor(route)}` : null);
+    navigate({ name: "profile", ...(surface ? { surface } : {}) });
+  };
+
+  // Keep the explorer's action cells mounted while the shell changes size.
+  // A card for a whole film names no version, so the server chooses the best one.
+  const watch = useCallback((fileId: string, anyVersion?: boolean) => navigate({ name: "player", fileId, ...(anyVersion ? { anyVersion } : {}) }), [navigate]);
+  const playFromPlaylist = useCallback((fileId: string, playlistId: string) => navigate({ name: "player", fileId, playlistId }), [navigate]);
+
   useEffect(() => {
-    if (signedIn && role === "admin" && !mediaEnabled && route.name !== "admin" && route.name !== "setup" && route.name !== "preferences") {
+    if (route && signedIn && role === "admin" && !mediaEnabled && route.name !== "admin" && route.name !== "setup" && route.name !== "preferences" && route.name !== "profile") {
       navigate({ name: "admin", area: "overview" });
     }
-  }, [signedIn, role, mediaEnabled, route.name, navigate]);
+  }, [signedIn, role, mediaEnabled, route, navigate]);
 
   if (
     signedIn === null
     || bootstrapRequired === null
-    || (signedIn && bootstrapRequired === false && needsSetup === null)
+    || (signedIn && bootstrapRequired === false && (needsSetup === null || (!route && (!needsSetup || role !== "admin" || setupDismissed))))
   ) {
     return (
       <Box mih="100vh" className="tantalar-loading" aria-busy="true">
@@ -264,8 +505,10 @@ function ProductApp() {
     return (
       <ThemeEngineProvider adminId={userId}>
       <NotificationProvider userId={userId} isAdmin navigate={navigate}>
+      <Suspense fallback={RouteFallback}>
       <SetupPage
         bootstrapRequired
+        onAccountLoaded={setUserId}
         onFinished={(state) => {
           setMediaEnabled(state.mediaEnabled);
           setBootstrapRequired(false);
@@ -279,58 +522,105 @@ function ProductApp() {
           refreshSession(); navigate({ name: "admin", area: "overview" });
         }}
       />
+      </Suspense>
       </NotificationProvider>
       </ThemeEngineProvider>
     );
   }
 
-  if (!signedIn) return <SignInPage onSignedIn={refreshSession} />;
+  if (!signedIn) return <ThemeEngineProvider adminId={null}><SignInPage onSignedIn={refreshSession} /></ThemeEngineProvider>;
 
-  if ((needsSetup && !setupDismissed || route.name === "setup") && role === "admin") {
+  if ((needsSetup && !setupDismissed || route?.name === "setup") && role === "admin") {
     return (
       <ThemeEngineProvider adminId={userId}>
       <NotificationProvider userId={userId} isAdmin navigate={navigate}>
+      <Suspense fallback={RouteFallback}>
       <SetupPage
         bootstrapRequired={false}
         onFinished={(state) => { setNeedsSetup(false); setMediaEnabled(state.mediaEnabled); navigate({ name: "admin", area: "overview" }); }}
         onExit={(state) => { setSetupDismissed(true); setNeedsSetup(false); setMediaEnabled(state.mediaEnabled); navigate({ name: "admin", area: "overview" }); }}
       />
+      </Suspense>
       </NotificationProvider>
       </ThemeEngineProvider>
     );
   }
 
+  if (!route) return null;
   const isAdmin = role === "admin";
-  const isControl = isAdmin && route.name === "admin";
+  // With Media disabled there is no Media shell to return to, so the account screen stays in Control.
+  const isControl = isAdmin && (route.name === "admin" || (route.name === "profile" && (route.surface === "control" || !mediaEnabled)));
   const railCollapsed = isDesktop && desktopNavCollapsed;
-  const routeKey = route.name === "admin" ? `admin-${route.area}-${route.child ?? "root"}` : route.name;
+  // The player fills the window. The header and navigation return when playback closes.
+  const immersive = route.name === "player" && mediaEnabled;
+  const routeKey = route.name === "admin" ? `admin-${route.area}-${route.child ?? "root"}` : route.name === "title" ? `title-${route.fileId}` : route.name === "person" ? `person-${route.person}` : route.name;
+
+  const startPageSelect = isAdmin && mediaEnabled && userId ? (describedBy: string) => (
+    <NativeSelect
+      aria-label="Start page"
+      aria-describedby={describedBy}
+      className="tantalar-profile-start"
+      data={[{ value: "control", label: "Control" }, { value: "media", label: "Media" }]}
+      value={startPage.data ?? "control"}
+      disabled={startPage.isFetching || saveStart.isPending}
+      error={saveStart.isError ? "Could not save your start page. Try again." : startPage.isError ? "Could not load your start page." : undefined}
+      onChange={event => saveStart.mutate({ id: userId, page: event.currentTarget.value })}
+    />
+  ) : undefined;
+  const openNotifications = () => navigate(isControl ? { name: "admin", area: "system", child: "notifications" } : { name: "preferences" });
 
   const page = (() => {
-    if (!mediaEnabled && route.name !== "admin" && route.name !== "preferences") return (
+    if (!mediaEnabled && route.name !== "admin" && route.name !== "preferences" && route.name !== "profile") return (
       <Paper withBorder p="lg"><Title order={1}>Tantalar Media is disabled</Title><Text>Contact the administrator to enable Media or use your configured media frontend.</Text></Paper>
     );
     switch (route.name) {
-      case "player":
+      case "player": {
+        const origin = playerOrigin();
         return (
-          <Stack gap="sm">
-            <Button variant="subtle" onClick={() => navigate({ name: "home" })} w="fit-content">
-              ← Back to Media
-            </Button>
-            <PlayerPage fileId={route.fileId} />
-          </Stack>
+          <PlayerPage fileId={route.fileId} playlistId={route.playlistId} anyVersion={route.anyVersion} versionId={route.versionId} back={{
+            label: origin ? PLAYER_BACK_LABELS[origin] ?? "Back" : route.playlistId ? "Back to playlist" : "Back to Media",
+            onBack: () => playerOrigin() ? window.history.back() : navigate(route.playlistId ? { name: "playlist", playlistId: route.playlistId } : { name: "home" }),
+          }} />
         );
+      }
+      case "title":
+        return <MediaTitlePage key={route.fileId} fileId={route.fileId} onWatch={watch} onBack={() => navigate({ name: "home" })} />;
+      case "person":
+        return <PersonPage key={route.person} name={route.person} onWatch={watch} />;
       case "movies":
-        return <CatalogPage kindFilter="movie" heading="Movies" onWatch={(fileId) => navigate({ name: "player", fileId })} />;
+        return <CatalogPage key={route.name} kindFilter="movie" heading="Movies" onWatch={watch} />;
       case "series":
-        return <CatalogPage kindFilter="series" heading="Series" onWatch={(fileId) => navigate({ name: "player", fileId })} />;
+        return <CatalogPage key={route.name} kindFilter="series" heading="Series" onWatch={watch} />;
       case "calendar":
         return <CalendarPage />;
       case "activity":
-        return <MediaActivityPage onWatch={(fileId) => navigate({ name: "player", fileId })} />;
-      case "library":
-        return <CatalogPage heading="Library" onWatch={(fileId) => navigate({ name: "player", fileId })} />;
+        return <MediaActivityPage onWatch={watch} />;
+      case "favourites":
+        return <FavouritesPage onWatch={watch} />;
+      case "playlists":
+        return <PlaylistsPage />;
+      case "playlist":
+        return <PlaylistPage playlistId={route.playlistId} onPlay={playFromPlaylist} />;
       case "preferences":
-        return <NotificationsPage isAdmin={isAdmin} />;
+        return <NotificationsPage isAdmin={isAdmin} surface="media" />;
+      case "profile":
+        return userId ? (
+          <ProfilePage
+            userId={userId}
+            username={username}
+            role={role}
+            avatar={profile.data?.user.avatar ?? avatar}
+            onAvatarSaved={setAvatar}
+            joined={profile.data?.user.createdAt}
+            startPage={startPageSelect}
+            mediaEnabled={mediaEnabled}
+            onBack={accountReturn.current ? () => { window.location.hash = accountReturn.current!; } : undefined}
+            onThemes={isAdmin ? () => navigate({ name: "admin", area: "system", child: "appearance" }) : undefined}
+            onNotifications={openNotifications}
+            onControl={isAdmin && !isControl ? () => navigate({ name: "admin", area: "overview" }) : undefined}
+            onSignOut={() => setSignOutOpen(true)}
+          />
+        ) : null;
       case "admin":
         if (!isAdmin) {
           return (
@@ -346,21 +636,30 @@ function ProductApp() {
             area={route.area}
             child={route.child}
             release={route.release}
+            manage={route.manage}
+            discoverRequest={route}
+            tab={route.tab}
+            issue={route.issue}
+            record={route.record}
+            onRecordClose={() => navigate({ ...route, record: undefined })}
+            onTabChange={tab => navigate({ ...route, tab, issue: undefined, record: undefined })}
+            matching={route.matching}
+            onMatchingChange={matching => navigate({ name: "admin", area: "media", child: "matching", ...(matching ? { matching } : {}) })}
             adminId={userId}
             mediaEnabled={mediaEnabled}
             onMediaEnabledChange={setMediaEnabled}
-            managedReleaseTarget={managedReleaseTarget}
-            onManagedReleaseTargetChange={setManagedReleaseTarget}
+            onOpenRelease={(target) => navigate({ name: "admin", area: "media", child: "managed", release: target })}
             onNavigate={(area, child) => navigate(child ? { name: "admin", area, child } : { name: "admin", area })}
           />
         );
       default:
-        return <HomePage onWatch={(fileId) => navigate({ name: "player", fileId })} />;
+        return <HomePage onWatch={watch} />;
     }
   })();
 
   const mediaNavigation = MEDIA_NAV.map((item) => {
     const Icon = item.icon;
+    const current = route.name === item.route || (item.route === "playlists" && route.name === "playlist");
     return (
       <NavLink
         key={item.route}
@@ -371,8 +670,8 @@ function ProductApp() {
         aria-label={item.label}
         title={railCollapsed ? item.label : undefined}
         leftSection={<Icon className="tantalar-nav-icon" fill="currentColor" aria-hidden="true" />}
-        active={route.name === item.route}
-        aria-current={route.name === item.route ? "page" : undefined}
+        active={current}
+        aria-current={current ? "page" : undefined}
         onClick={() => navigate({ name: item.route })}
       />
     );
@@ -392,16 +691,20 @@ function ProductApp() {
   return (
     <CollectionUserContext.Provider key={userId ?? "anonymous"} value={userId}>
     <ThemeEngineProvider adminId={userId}>
-      <NotificationProvider userId={userId} isAdmin={isAdmin} navigate={navigate}>
+      <GlassPreferenceProvider userId={userId}>
+      <NotificationProvider userId={userId} isAdmin={isAdmin} navigate={navigate} surface={isControl ? "control" : "media"}>
+      <MediaListsProvider userId={userId}>
         <ClientIncidentReporter enabled={isAdmin} />
+        <SurfaceMarker surface={isControl ? "control" : "media"} />
         <Button component="a" href="#main-content" variant="light" data-testid="skip-link" className="tantalar-skip-link">
           Skip to content
         </Button>
         <AppShell
-          className="tantalar-shell"
+          className={isControl ? "tantalar-shell" : "tantalar-shell tantalar-media"}
           header={{ height: 64 }}
-          navbar={{ width: railCollapsed ? 68 : isControl ? 256 : 220, breakpoint: "sm", collapsed: { mobile: !navOpen } }}
+          navbar={{ width: railCollapsed ? 68 : isControl ? 256 : 240, breakpoint: "sm", collapsed: { mobile: !navOpen } }}
           padding={0}
+          disabled={immersive}
         >
           <AppShell.Header className="tantalar-shell-header">
           <Group h="100%" px={{ base: "sm", sm: "md" }} justify="space-between" wrap="nowrap" gap="sm">
@@ -415,20 +718,41 @@ function ProductApp() {
                 aria-controls="tantalar-navbar"
               />
               <div className="tantalar-brand">
-                <a href="#/" aria-label="Tantalar home"><BrandLogo /></a>
+                <a href="#/" aria-label="Tantalar home">
+                  {isControl ? <BrandLogo /> : <MediaBrandLogo />}
+                  {isControl ? (
+                    // Narrow phones show the Modular A symbol alone, so the header search fits.
+                    <svg className="tantalar-brand__mark" viewBox="0 0 100 96" aria-hidden="true" focusable="false">
+                      <rect width="65" height="28" />
+                      <rect x="71" width="29" height="28" />
+                      <rect x="34" y="34" width="32" height="62" />
+                    </svg>
+                  ) : null}
+                </a>
                 <Text size="xs" className="tantalar-surface-name">{isControl ? "Control" : "Media"}</Text>
-                <ProductVersion />
+                <ProductVersion checkUpdates={isControl} />
               </div>
             </Group>
+            {isControl ? (
+              <Suspense fallback={null}>
+                <GlobalSearch
+                  onOpenPage={navigate}
+                  onOpenTitle={(item) => navigate(item.managed
+                    ? { name: "admin", area: "media", child: "managed", release: { kind: item.managed.kind, id: item.managed.id } }
+                    : { name: "admin", area: "media", child: "matching", matching: { fileId: item.fileId } })}
+                  onOpenDiscover={(query) => navigate({ name: "admin", area: "media", child: "discover", query })}
+                />
+              </Suspense>
+            ) : mediaEnabled && !immersive ? (
+              // The player owns the keyboard, so the search and its shortcuts leave with the header.
+              <Suspense fallback={null}><MediaSearch /></Suspense>
+            ) : null}
             <Group gap="xs" wrap="nowrap">
+              {isControl ? <ActivityIndicator /> : <MediaActivityIndicator isAdmin={isAdmin} />}
               {isControl && mediaEnabled ? (
                 <Button aria-label="Back to Media" variant="subtle" size="compact-sm" data-testid="back-to-media" onClick={() => navigate({ name: "home" })}>
                   <span className="tantalar-back-to-media__full">Back to Media</span>
                   <span className="tantalar-back-to-media__compact" aria-hidden="true">Media</span>
-                </Button>
-              ) : isAdmin && !isControl ? (
-                <Button variant="light" size="compact-sm" data-testid="nav-admin" onClick={() => navigate({ name: "admin", area: "overview" })}>
-                  Control
                 </Button>
               ) : null}
               {isControl ? <Button variant="subtle" size="compact-sm" onClick={() => navigate({ name: "setup" })}>Setup</Button> : null}
@@ -459,35 +783,64 @@ function ProductApp() {
               </ActionIcon>
             ) : null}
           </div>
-          {isControl && route.name === "admin" ? (
-            <ControlNavigation
-              area={route.area}
-              child={route.child}
+          {isControl ? (
+            <ActiveControlNavigation
+              area={route.name === "admin" ? route.area : undefined}
+              child={route.name === "admin" ? route.child : undefined}
               collapsed={railCollapsed}
-              onNavigate={(area, child) => navigate(child ? { name: "admin", area, child } : { name: "admin", area })}
+              mobile={!isDesktop}
+              onNavigate={(area, child, issue) => navigate({ name: "admin", area, ...(child ? { child } : {}), ...(issue ? { issue } : {}) })}
             />
           ) : (
             <Stack gap={2} p="xs" className="tantalar-navigation" data-collapsed={railCollapsed}>
               {mediaNavigation}
             </Stack>
           )}
-          <div className="tantalar-navigation-footer tantalar-account-footer" data-collapsed={railCollapsed || undefined}>
-            <button type="button" className="tantalar-account-footer__profile" aria-label={`Edit profile for ${username}`} title={railCollapsed ? username : undefined} onClick={() => setProfileOpen(true)}>
+          <div
+            className="tantalar-navigation-footer tantalar-account-footer"
+            data-collapsed={railCollapsed || undefined}
+            data-actions={!isControl && isAdmin ? 4 : 3}
+          >
+            <button
+              type="button"
+              className="tantalar-account-footer__profile"
+              aria-label={`Edit profile for ${username}`}
+              aria-current={route.name === "profile" ? "page" : undefined}
+              title={railCollapsed ? username : undefined}
+              onClick={() => {
+                saveStart.reset();
+                openAccount(isControl ? "control" : undefined);
+              }}
+            >
               <span className="tantalar-account-footer__avatar"><ProfilePicture avatar={profile.data?.user.avatar ?? avatar} name={username} decorative /></span>
-              {!railCollapsed ? <span className="tantalar-account-footer__name">{username}</span> : null}
+              {!railCollapsed ? (
+                <span className="tantalar-account-footer__copy">
+                  <span className="tantalar-account-footer__name">{username}</span>
+                  <span className="tantalar-account-footer__role">{isAdmin ? (isControl ? "Administrator" : "Admin") : "Viewer"}</span>
+                </span>
+              ) : null}
             </button>
+            {!isControl ? <ColourModeSwitch compact /> : null}
             <ActionIcon
               variant="subtle" size="lg"
               data-testid="nav-notifications"
               aria-label="Notifications"
               title="Notifications"
-              aria-current={route.name === "preferences" || (isControl && route.area === "system" && route.child === "notifications") ? "page" : undefined}
-              onClick={() => navigate(isControl
-                ? { name: "admin", area: "system", child: "notifications" }
-                : { name: "preferences" })}
-            ><IconBell className="tantalar-nav-icon" fill="currentColor" aria-hidden="true" /></ActionIcon>
+              aria-current={route.name === "preferences" || (route.name === "admin" && route.area === "system" && route.child === "notifications") ? "page" : undefined}
+              onClick={openNotifications}
+            >{isControl
+              ? <IconBell className="tantalar-nav-icon" fill="currentColor" aria-hidden="true" />
+              : <IconBellFill className="tantalar-nav-icon" aria-hidden="true" />}</ActionIcon>
+            {!isControl && isAdmin ? (
+              <ActionIcon variant="subtle" size="lg" aria-label="Open Control" title="Open Control" data-testid="nav-open-control"
+                onClick={() => navigate({ name: "admin", area: "overview" })}>
+                <IconGearshapeFill className="tantalar-nav-icon" aria-hidden="true" />
+              </ActionIcon>
+            ) : null}
             <ActionIcon variant="subtle" size="lg" aria-label="Sign out" title="Sign out" onClick={() => setSignOutOpen(true)}>
-              <IconRectanglePortraitAndArrowRight className="tantalar-nav-icon" aria-hidden="true" />
+              {isControl
+                ? <IconRectanglePortraitAndArrowRight className="tantalar-nav-icon" aria-hidden="true" />
+                : <IconRectanglePortraitAndArrowRightFill className="tantalar-nav-icon" aria-hidden="true" />}
             </ActionIcon>
           </div>
           </AppShell.Navbar>
@@ -498,19 +851,21 @@ function ProductApp() {
               You are offline. Showing the last loaded information.
             </div>
           ) : null}
-          <Container fluid className="tantalar-page-container">
+          <Container fluid className={immersive ? "tantalar-page-container tantalar-page-container--immersive" : "tantalar-page-container"}>
             <ErrorBoundary
               resetKey={routeKey}
               title="This area could not be displayed"
               actionLabel="Back to Media home"
               onReset={() => navigate({ name: "home" })}
             >
-              {page}
+              <MediaAccessContext.Provider value={isAdmin}>
+                <Suspense fallback={RouteFallback}>{page}</Suspense>
+              </MediaAccessContext.Provider>
             </ErrorBoundary>
           </Container>
           </AppShell.Main>
         </AppShell>
-        <ActionNotice message={accountNotice} title="Account" severity={accountSeverity} revision={accountRevision} />
+        <ActionNotice message={accountNotice} title="Account" severity={accountSeverity} revision={accountRevision} inline={false} />
         <Modal opened={signOutOpen} onClose={() => { if (!signingOut) setSignOutOpen(false); }} title="Sign out of Tantalar?" closeButtonProps={{ "aria-label": "Close sign out confirmation" }} centered size="sm">
           <Stack>
             <Text size="sm">You’ll need to sign in again on this device.</Text>
@@ -520,10 +875,20 @@ function ProductApp() {
                 setSigningOut(true);
                 try {
                   await api.logout();
+                  clearTitleReturn();
+                  clearCatalogQueries();
+                  clearSeriesMatches(queryClient);
+                  queryClient.removeQueries({ queryKey: ["resume"] });
+                  queryClient.removeQueries({ queryKey: ["library"] });
+                  queryClient.removeQueries({ queryKey: ["watch-sync"] });
+                  queryClient.removeQueries({ queryKey: ["watch-history"] });
                   setSignOutOpen(false);
-                  setProfileOpen(false);
+                  accountReturn.current = null;
                   setSignedIn(false);
                   setUserId(null);
+                  setSetupDismissed(false);
+                  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+                  setRoute(null);
                 } catch {
                   setAccountNotice("Sign out failed. Try again.", "error");
                 } finally {
@@ -533,10 +898,9 @@ function ProductApp() {
             </Group>
           </Stack>
         </Modal>
-        <Drawer opened={profileOpen} onClose={() => setProfileOpen(false)} title="Your profile" closeButtonProps={{ "aria-label": "Close profile" }} position="left" size="sm">
-          {userId ? <Stack><Text fw={600}>{username}</Text><Text size="sm" c="dimmed">{role === "admin" ? "Administrator" : "Viewer"}</Text><PictureEditor key={`${userId}:${profileOpen}`} userId={userId} username={username} avatar={profile.data?.user.avatar ?? avatar} onSaved={setAvatar} /></Stack> : null}
-        </Drawer>
+      </MediaListsProvider>
       </NotificationProvider>
+      </GlassPreferenceProvider>
     </ThemeEngineProvider>
     </CollectionUserContext.Provider>
   );

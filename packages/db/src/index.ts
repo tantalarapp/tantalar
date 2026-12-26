@@ -1,7 +1,7 @@
 /**
- * Core schema (Phase 1 initial schema) and dual-dialect migration runner.
+ * Core schema and dual-dialect migration runner.
  * ADR-0009: Kysely; better-sqlite3 (WAL) + pg; per-dialect SQL pairs in one
- * numbered sequence. Migrations must pass on both engines before phase exit.
+ * numbered sequence. Migrations must pass on both engines.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -11,6 +11,7 @@ import {
   PostgresDialect,
   SqliteDialect,
   Migrator,
+  sql,
   CamelCasePlugin,
   type Migration,
   type MigrationProvider,
@@ -22,20 +23,27 @@ import { Client } from "pg";
 
 export type Dialect = "sqlite" | "postgres";
 
+const SQLITE_HANDLE = Symbol("tantalar.sqlite");
+
+/** Return the underlying better-sqlite3 Database for top-level SQLite Kysely instances (null for Postgres or transactions). */
+export function getSqliteDatabase(db: Kysely<Db>): Database.Database | null {
+  return (db as unknown as { [SQLITE_HANDLE]?: Database.Database })[SQLITE_HANDLE] ?? null;
+}
+
 export interface UsersTable {
   id: string;
   username: string;
   passwordHash: string; // Argon2id
   role: "admin" | "viewer";
   createdAt: string;
-  // Wave 9 (TAN-032): soft deactivation. Deactivated users cannot sign in;
+  // Soft deactivation. Deactivated users cannot sign in;
   // their durable rows (history, preferences) stay intact.
   active: number; // 0/1
   avatar: Generated<string | null>;
 }
 
 /**
- * Wave 9 (TAN-032): immutable security audit log. One append-only row per
+ * Immutable security audit log. One append-only row per
  * security-sensitive mutation (role change, password reset, session revoke,
  * deactivation, API-key create/revoke, webhook change, backup/restore).
  */
@@ -48,6 +56,25 @@ export interface AuditLogTable {
   targetId: string;
   detail: string; // JSON object, secret-free by construction
   occurredAt: string;
+}
+
+/**
+ * Jellyfin-compatible device tokens. One row per issued
+ * device token; only the SHA-256 of the opaque token is stored. A new login
+ * from the same (user, device) and protocol revokes the earlier active row.
+ */
+export interface DeviceTokensTable {
+  id: string; // uuidv7
+  userId: string;
+  protocol: Generated<"jellyfin" | "emby">; // the listener that issued the token and accepts it
+  tokenHash: string; // SHA-256 hex of the opaque token
+  deviceId: string;
+  deviceName: string;
+  client: string;
+  clientVersion: string;
+  createdAt: string;
+  lastSeenAt: string;
+  revokedAt: string | null;
 }
 
 export interface SessionsTable {
@@ -65,7 +92,7 @@ export interface ApiKeysTable {
   scopes: string; // JSON array of scope strings
   createdAt: string;
   revokedAt: string | null;
-  // Wave 9 (TAN-033): explicit optional expiry; null = no expiry.
+  // Explicit optional expiry; null = no expiry.
   expiresAt: string | null;
 }
 
@@ -114,7 +141,6 @@ export interface PluginStateTable {
   state: string;
   restartCount: number;
   updatedAt: string;
-  // Phase 2 (story 24):
   installedSource: string | null; // local path or tpk://<sha256>
   enabled: number; // 0/1 — config-declared desired state
   capabilitiesSnapshot: string | null; // JSON array from the manifest at mount
@@ -130,7 +156,7 @@ export interface OutboundWebhooksTable {
   secretEnvVar: string; // env var NAME only — secrets are env-only
   active: number; // 0/1
   createdAt: string;
-  // Wave 9 (TAN-033): delivery observability. lastStatus is a truthful
+  // Delivery observability. lastStatus is a truthful
   // outcome code ("delivered" | "failed" | "skipped_no_secret"); the secret
   // itself is NEVER stored here.
   lastStatus: string | null;
@@ -144,7 +170,7 @@ export interface SchemaMigrationsTable {
 }
 
 /**
- * Guided-onboarding state (wave 2, TAN-003). Exactly one row (id "global"):
+ * Guided-onboarding state. Exactly one row (id "global"):
  * a JSON map of step id → { status: pending|done|skipped }, durable across
  * restarts so the wizard can resume where it left off.
  */
@@ -174,7 +200,7 @@ export interface ThemesTable {
 }
 
 /**
- * Wave 3 (TAN-013): durable plugin-owned state. One JSON document per
+ * Durable plugin-owned state. One JSON document per
  * (pluginId, key). Plugins reach this ONLY through the storage bridge the
  * supervisor exposes on their context — they never get a DB handle.
  */
@@ -186,7 +212,7 @@ export interface PluginDocumentsTable {
 }
 
 /**
- * Wave 3 (TAN-020/021): core-owned library definitions. Removal of a
+ * Core-owned library definitions. Removal of a
  * library row never deletes media files; deletion of media requires the
  * separate explicit confirmDelete flag on the remove call.
  */
@@ -201,7 +227,7 @@ export interface LibrariesTable {
 }
 
 /**
- * Wave 3 (TAN-021): durable media catalog. fileId → library + path +
+ * Durable media catalog. fileId → library + path +
  * import identity. Imports are idempotent by (sourceHash, destinationPath);
  * every mutation is mirrored into the event log by the service layer.
  */
@@ -209,22 +235,24 @@ export interface MediaCatalogTable {
   fileId: string;
   libraryId: string;
   itemKey: string;
+  versionId: Generated<string>;
   path: string; // absolute path inside the library root
   quality: string;
   method: "hardlink" | "copy" | "existing";
-  sourceHash: string; // sha256 content hash, or stable path identity for existing media
+  sourceHash: string; // sha256 content hash, inode identity of a hardlink, or stable path identity for existing media
   importedAt: string;
   updatedAt: string;
 }
 
 /**
- * Wave 5 (TAN-011): unified durable download_jobs. One provider-neutral row
+ * Unified durable download_jobs. One provider-neutral row
  * per acquisition job (torrent or usenet). Terminal jobs are never deleted —
  * `removed` flags queue removal while history stays durable.
  */
 export interface DownloadJobsTable {
   jobId: string;
   itemKey: string;
+  versionId: Generated<string>;
   title: string;
   source: "torrent" | "usenet";
   providerPluginId: string;
@@ -239,7 +267,7 @@ export interface DownloadJobsTable {
   sourceRef: string;
   failureReason: string | null;
   removed: number; // 0/1
-  /** Wave 9 (TAN-030): queue priority; higher runs first. */
+  /** Queue priority; higher runs first. */
   priority: number;
   importHandoffPath: string | null;
   correlationId: string | null;
@@ -257,6 +285,7 @@ export interface Db {
   plugin_state: PluginStateTable;
   outbound_webhooks: OutboundWebhooksTable;
   audit_log: AuditLogTable;
+  device_tokens: DeviceTokensTable;
   ui_preferences: UiPreferencesTable;
   themes: ThemesTable;
   onboarding_state: OnboardingStateTable;
@@ -268,13 +297,55 @@ export interface Db {
   download_jobs: DownloadJobsTable;
   release_decisions: ReleaseDecisionsTable;
   release_blocklist: ReleaseBlocklistTable;
+  automation_flows: AutomationFlowsTable;
+  automation_flow_runs: AutomationFlowRunsTable;
 }
 
 /**
- * Wave 7 (TAN-018): immutable release-decision history. One row per
+ * Visual Flows (0020): one row per admin-defined flow. `definitionJson` is a
+ * Flow DSL document that passed the strict contracts validator; it never
+ * holds secrets. `triggerType` is the trigger block type
+ * ("trigger.event" | "trigger.schedule"); `triggerKey` is the event type or
+ * schedule text, so the engine can find enabled flows for an event by index.
+ */
+export interface AutomationFlowsTable {
+  id: string; // uuidv7
+  name: string;
+  description: Generated<string>;
+  enabled: Generated<number>; // 0/1
+  schemaVersion: Generated<number>;
+  triggerType: string;
+  triggerKey: Generated<string>;
+  definitionJson: string;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+}
+
+/** Visual Flows (0020): run history with secret-free step traces. Cascades with its flow. */
+export interface AutomationFlowRunsTable {
+  id: string; // uuidv7
+  flowId: string;
+  correlationId: string;
+  causationId: string | null;
+  triggerEventId: string | null;
+  mode: string; // "live" | "dry_run"
+  status: string;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  stepsJson: string;
+  errorSummary: string | null;
+}
+
+/**
+ * Immutable release-decision history. One row per
  * accepted OR rejected candidate with human-readable reasons.
  */
 export interface ReleaseDecisionsTable {
+  versionId: Generated<string>;
   decisionId: string; // uuidv7
   itemKey: string;
   mode: "automatic" | "interactive";
@@ -288,7 +359,7 @@ export interface ReleaseDecisionsTable {
 }
 
 /**
- * Wave 7 (TAN-018): durable blocklist. Expired entries stop blocking but
+ * Durable blocklist. Expired entries stop blocking but
  * remain listed until explicitly removed.
  */
 export interface ReleaseBlocklistTable {
@@ -835,6 +906,138 @@ const MIGRATIONS: Array<{ name: string; sqlite: string[]; postgres: string[] }> 
       `CREATE INDEX idx_scheduler_runs_started ON scheduler_runs(started_at DESC, id)`,
     ],
   },
+  {
+    name: "0018_multi_version_media",
+    sqlite: [
+      `ALTER TABLE media_catalog ADD COLUMN version_id TEXT NOT NULL DEFAULT 'default'`,
+      `ALTER TABLE download_jobs ADD COLUMN version_id TEXT NOT NULL DEFAULT 'default'`,
+      `DROP INDEX IF EXISTS idx_download_jobs_active`,
+      `CREATE UNIQUE INDEX idx_download_jobs_active ON download_jobs(item_key, version_id, source) WHERE removed = 0`,
+    ],
+    postgres: [
+      `ALTER TABLE media_catalog ADD COLUMN IF NOT EXISTS version_id TEXT NOT NULL DEFAULT 'default'`,
+      `ALTER TABLE download_jobs ADD COLUMN IF NOT EXISTS version_id TEXT NOT NULL DEFAULT 'default'`,
+      `DROP INDEX IF EXISTS idx_download_jobs_active`,
+      `CREATE UNIQUE INDEX idx_download_jobs_active ON download_jobs(item_key, version_id, source) WHERE removed = 0`,
+    ],
+  },
+  {
+    name: "0019_version_release_decisions",
+    sqlite: [`ALTER TABLE release_decisions ADD COLUMN version_id TEXT NOT NULL DEFAULT 'default'`],
+    postgres: [`ALTER TABLE release_decisions ADD COLUMN IF NOT EXISTS version_id TEXT NOT NULL DEFAULT 'default'`],
+  },
+  {
+    // Visual Flows. Additive only: new tables and
+    // indexes; no existing table changes. Both dialects store the definition
+    // and step traces as validated TEXT JSON, so reads are identical.
+    name: "0020_visual_flows",
+    sqlite: [
+      `CREATE TABLE IF NOT EXISTS automation_flows (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 0,
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        trigger_type TEXT NOT NULL,
+        trigger_key TEXT NOT NULL DEFAULT '',
+        definition_json TEXT NOT NULL,
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_run_at TEXT,
+        last_status TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_automation_flows_enabled_trigger ON automation_flows(enabled, trigger_type, trigger_key)`,
+      `CREATE TABLE IF NOT EXISTS automation_flow_runs (
+        id TEXT PRIMARY KEY,
+        flow_id TEXT NOT NULL REFERENCES automation_flows(id) ON DELETE CASCADE,
+        correlation_id TEXT NOT NULL,
+        causation_id TEXT,
+        trigger_event_id TEXT,
+        mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        duration_ms INTEGER,
+        steps_json TEXT NOT NULL,
+        error_summary TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_automation_flow_runs_flow_started ON automation_flow_runs(flow_id, started_at DESC)`,
+    ],
+    postgres: [
+      `CREATE TABLE IF NOT EXISTS automation_flows (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 0,
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        trigger_type TEXT NOT NULL,
+        trigger_key TEXT NOT NULL DEFAULT '',
+        definition_json TEXT NOT NULL,
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_run_at TEXT,
+        last_status TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_automation_flows_enabled_trigger ON automation_flows(enabled, trigger_type, trigger_key)`,
+      `CREATE TABLE IF NOT EXISTS automation_flow_runs (
+        id TEXT PRIMARY KEY,
+        flow_id TEXT NOT NULL REFERENCES automation_flows(id) ON DELETE CASCADE,
+        correlation_id TEXT NOT NULL,
+        causation_id TEXT,
+        trigger_event_id TEXT,
+        mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        duration_ms INTEGER,
+        steps_json TEXT NOT NULL,
+        error_summary TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_automation_flow_runs_flow_started ON automation_flow_runs(flow_id, started_at DESC)`,
+    ],
+  },
+  {
+    name: "0021_device_tokens",
+    sqlite: [
+      `CREATE TABLE IF NOT EXISTS device_tokens (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        device_id TEXT NOT NULL,
+        device_name TEXT NOT NULL,
+        client TEXT NOT NULL,
+        client_version TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        revoked_at TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_device_tokens_user_device ON device_tokens(user_id, device_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_device_tokens_user_revoked ON device_tokens(user_id, revoked_at)`,
+    ],
+    postgres: [
+      `CREATE TABLE IF NOT EXISTS device_tokens (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        device_id TEXT NOT NULL,
+        device_name TEXT NOT NULL,
+        client TEXT NOT NULL,
+        client_version TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        revoked_at TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_device_tokens_user_device ON device_tokens(user_id, device_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_device_tokens_user_revoked ON device_tokens(user_id, revoked_at)`,
+    ],
+  },
+  {
+    name: "0022_device_token_protocol",
+    sqlite: [`ALTER TABLE device_tokens ADD COLUMN protocol TEXT NOT NULL DEFAULT 'jellyfin'`],
+    postgres: [`ALTER TABLE device_tokens ADD COLUMN IF NOT EXISTS protocol TEXT NOT NULL DEFAULT 'jellyfin'`],
+  },
 ];
 
 class InlineMigrationProvider implements MigrationProvider {
@@ -867,11 +1070,20 @@ export async function openDatabase(opts: {
   dialect: Dialect;
   sqlitePath?: string;
   postgresUrl?: string;
+  /** Receives the error of a PostgreSQL connection that ended outside a query. */
+  onConnectionError?: (error: Error) => void;
 }): Promise<Kysely<Db>> {
   if (opts.dialect === "postgres") {
     if (!opts.postgresUrl) throw new Error("postgresUrl required for postgres dialect");
     const { Pool } = await import("pg");
     const pool = new Pool({ connectionString: opts.postgresUrl });
+    // A database restart ends idle connections. Without a listener, that 'error'
+    // event stops the server. The pool drops the connection and opens a new one
+    // for the next query. The pool repeats the error of an idle connection, and
+    // has no listener for a connection that a transaction holds.
+    const onConnectionError = opts.onConnectionError ?? ((error: Error) => console.error("PostgreSQL connection ended:", error.message));
+    pool.on("connect", (client) => { client.on("error", onConnectionError); });
+    pool.on("error", () => undefined);
     // Eagerly verify connectivity so boot fails loudly on a bad URL.
     await pool.query("SELECT 1");
     const db = new Kysely<Db>({
@@ -883,13 +1095,29 @@ export async function openDatabase(opts: {
   }
   const path = opts.sqlitePath ?? "./data/tantalar.db";
   const sqlite = new Database(path);
-  sqlite.pragma("journal_mode = WAL");
+  // Verify that WAL is really active: some network and FUSE storage refuses it
+  // and SQLite then stays in rollback mode without an error.
+  const journalMode = String(sqlite.pragma("journal_mode = WAL", { simple: true })).toLowerCase();
+  if (journalMode !== "wal" && journalMode !== "memory" && path !== "") {
+    sqlite.close();
+    throw new Error(`SQLite could not enable write-ahead logging (journal mode is ${journalMode}). Move the database to a local disk.`);
+  }
   sqlite.pragma("foreign_keys = ON");
+  sqlite.pragma("busy_timeout = 5000");
+  // WAL mode is verified above; NORMAL sync avoids an fsync per autocommit
+  // transaction while remaining crash-safe against process exit.
+  sqlite.pragma("synchronous = NORMAL");
+  sqlite.pragma("temp_store = MEMORY");
+  sqlite.pragma("cache_size = -64000");
+  if (path !== ":memory:" && path !== "") {
+    sqlite.pragma("mmap_size = 268435456");
+  }
   const db = new Kysely<Db>({
     dialect: new SqliteDialect({ database: sqlite }),
     plugins: [new CamelCasePlugin()],
   });
   (db as unknown as { __tantalarDialect: Dialect }).__tantalarDialect = "sqlite";
+  (db as unknown as { [SQLITE_HANDLE]?: Database.Database })[SQLITE_HANDLE] = sqlite;
   return db;
 }
 
@@ -913,11 +1141,21 @@ export async function migrate(db: Kysely<Db>): Promise<string[]> {
       parameters: [],
     },
   } as never);
-  const migrator = new Migrator({
+  const options = {
     db: db as unknown as Kysely<any>,
     provider: new InlineMigrationProvider(dialect),
-  });
-  const { error, results } = await migrator.migrateToLatest();
+  };
+  let { error, results } = await new Migrator(options).migrateToLatest();
+  // An earlier version had migration 0021 without 0020, so a database can hold 0021 alone.
+  // Permit only that specific history. Keep strict ordering for all other databases.
+  if (error instanceof Error && error.message.startsWith("corrupted migrations: expected previously executed migration 0021_device_tokens ")) {
+    const { rows } = await sql<{ name: string }>`SELECT name FROM kysely_migration ORDER BY timestamp, name`.execute(db);
+    const expected = MIGRATIONS.map(m => m.name).sort();
+    const flows = expected.indexOf("0020_visual_flows");
+    expected.splice(flows, 2, "0021_device_tokens", "0020_visual_flows");
+    if (rows.some((row, i) => row.name !== expected[i])) throw error;
+    ({ error, results } = await new Migrator({ ...options, allowUnorderedMigrations: true }).migrateToLatest());
+  }
   if (error) throw error;
   return (results ?? []).filter((r) => r.status === "Success").map((r) => r.migrationName);
 }

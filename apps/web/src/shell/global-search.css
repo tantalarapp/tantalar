@@ -1,0 +1,328 @@
+/* Control header search. Theme tokens only; 4px grid; neutral surfaces; the accent marks focus only. */
+.tantalar-global-search {
+  --search-unit: var(--tantalar-space-unit, 4px);
+  --search-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 440px;
+  margin-inline: auto;
+}
+
+.tantalar-global-search__field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--search-unit) * 2);
+}
+
+.tantalar-global-search__icon {
+  position: absolute;
+  left: calc(var(--search-unit) * 3);
+  width: 16px;
+  height: 16px;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  pointer-events: none;
+}
+
+.tantalar-global-search__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  padding: 0 calc(var(--search-unit) * 9) 0 calc(var(--search-unit) * 9);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface-raised, #1f222b);
+  color: var(--tantalar-color-text, #f2f4ee);
+  font: inherit;
+  font-size: 0.875rem;
+  line-height: 1;
+  transition: border-color 150ms var(--search-ease), background-color 150ms var(--search-ease);
+}
+.tantalar-global-search__input::placeholder { color: var(--tantalar-color-text-dimmed, #a3a8b3); opacity: 1; }
+.tantalar-global-search__input:hover { border-color: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 24%, var(--tantalar-color-border, #2d3039)); }
+.tantalar-global-search__input:focus { outline: none; }
+.tantalar-global-search__input:focus-visible,
+.tantalar-global-search__input:focus {
+  border-color: var(--tantalar-color-primary, #c4f000);
+  box-shadow: 0 0 0 1px var(--tantalar-color-primary, #c4f000);
+}
+
+.tantalar-global-search__key {
+  position: absolute;
+  right: calc(var(--search-unit) * 2);
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--search-unit);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: 4px;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75rem;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.tantalar-global-search__clear,
+.tantalar-global-search__open {
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: color 150ms var(--search-ease), background-color 150ms var(--search-ease);
+}
+.tantalar-global-search__clear {
+  position: absolute;
+  right: var(--search-unit);
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+.tantalar-global-search__clear svg { width: 16px; height: 16px; }
+.tantalar-global-search__clear:hover,
+.tantalar-global-search__open:hover { color: var(--tantalar-color-text, #f2f4ee); }
+
+.tantalar-global-search__open {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--tantalar-radius-md, 8px);
+}
+.tantalar-global-search__open:hover { background: var(--tantalar-color-surface-raised, #1f222b); }
+.tantalar-global-search__open svg { width: 18px; height: 18px; }
+
+.tantalar-global-search__cancel {
+  flex: none;
+  min-height: 44px;
+  padding: 0 calc(var(--search-unit) * 2);
+  border: 0;
+  background: transparent;
+  color: var(--tantalar-color-text, #f2f4ee);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+/* Results panel. It opens without motion: people open it many times a day. */
+.tantalar-global-search__panel {
+  position: absolute;
+  top: calc(100% + var(--search-unit) * 2);
+  left: 0;
+  right: 0;
+  min-width: 360px;
+  max-height: min(560px, calc(100dvh - 88px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: calc(var(--search-unit) * 2) 0;
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: 12px;
+  background: var(--tantalar-color-surface-raised, #1f222b);
+  color: var(--tantalar-color-text, #f2f4ee);
+  box-shadow: 0 4px 8px rgb(0 0 0 / 0.24);
+}
+
+.tantalar-global-search__results { display: grid; gap: calc(var(--search-unit) * 2); }
+.tantalar-global-search__group { display: grid; gap: var(--search-unit); }
+.tantalar-global-search__list { margin: 0; padding: 0 calc(var(--search-unit) * 2); list-style: none; }
+.tantalar-global-search__list:empty { display: none; }
+.tantalar-global-search__list--footer {
+  padding-top: calc(var(--search-unit) * 2);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+}
+
+.tantalar-global-search__heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: calc(var(--search-unit) * 2);
+  padding: calc(var(--search-unit) * 1) calc(var(--search-unit) * 4) 0;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+.tantalar-global-search__state { font-weight: 400; }
+
+.tantalar-global-search__option {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--search-unit) * 3);
+  min-height: 52px;
+  padding: calc(var(--search-unit) * 1.5) calc(var(--search-unit) * 2);
+  /* Panel radius 12 minus list inset 8. */
+  border-radius: 4px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 100ms var(--search-ease);
+}
+.tantalar-global-search__option[data-active] {
+  background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 8%, transparent);
+}
+.tantalar-global-search__option--action { min-height: 40px; justify-content: space-between; }
+
+.tantalar-global-search__thumb {
+  flex: none;
+  width: 28px;
+  height: 42px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 8%, transparent);
+}
+.tantalar-global-search__thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  outline: 1px solid rgb(255 255 255 / 0.1);
+  outline-offset: -1px;
+}
+
+.tantalar-global-search__copy { display: grid; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.tantalar-global-search__title {
+  overflow: hidden;
+  color: var(--tantalar-color-text, #f2f4ee);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tantalar-global-search__meta,
+.tantalar-global-search__hint {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.75rem;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-global-search__status {
+  flex: none;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+/* A small mark keeps the state readable without colour: filled square, hollow square, none. */
+.tantalar-global-search__status::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  vertical-align: 1px;
+  border-radius: 1px;
+}
+.tantalar-global-search__status[data-status="in-library"] { color: var(--tantalar-color-text, #f2f4ee); }
+.tantalar-global-search__status[data-status="in-library"]::before { background: var(--tantalar-color-primary, #c4f000); }
+.tantalar-global-search__status:is([data-status="managed-no-file"], [data-status="managed"])::before {
+  border: 1px solid currentColor;
+}
+.tantalar-global-search__status[data-status="available"]::before { display: none; }
+
+.tantalar-global-search__note {
+  margin: 0;
+  padding: calc(var(--search-unit) * 1) calc(var(--search-unit) * 4) calc(var(--search-unit) * 1);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.8125rem;
+}
+.tantalar-global-search__retry {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tantalar-color-text, #f2f4ee);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.tantalar-global-search__privacy {
+  margin: calc(var(--search-unit) * 2) 0 0;
+  padding: calc(var(--search-unit) * 2) calc(var(--search-unit) * 4) 0;
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+
+.tantalar-global-search__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Light surfaces need a softer shadow. */
+[data-mantine-color-scheme="light"] .tantalar-global-search__panel { box-shadow: 0 4px 8px rgb(0 0 0 / 0.08); }
+[data-mantine-color-scheme="light"] .tantalar-global-search__thumb img { outline-color: rgb(0 0 0 / 0.1); }
+
+/* Phones: an icon button in the bar; the field covers the bar while it is open. */
+@media (max-width: 47.99em) {
+  .tantalar-global-search { flex: none; max-width: none; margin-inline: 0; }
+  .tantalar-global-search__open { width: 44px; height: 44px; }
+  .tantalar-global-search[data-overlay] {
+    position: fixed;
+    inset: 0 0 auto 0;
+    z-index: 2;
+    height: 64px;
+    padding: 0 0 0 calc(var(--search-unit) * 2);
+    display: flex;
+    align-items: center;
+    background: var(--mantine-color-body);
+    border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
+  }
+  .tantalar-global-search[data-overlay] .tantalar-global-search__field { flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .tantalar-global-search__input { grid-area: 1 / 1; height: 44px; font-size: 1rem; padding-right: 44px; }
+  .tantalar-global-search__clear { position: static; grid-area: 1 / 1; justify-self: end; margin-right: var(--search-unit); width: 36px; height: 36px; }
+  .tantalar-global-search__panel {
+    position: fixed;
+    top: 64px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    min-width: 0;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    padding-bottom: max(calc(var(--search-unit) * 4), env(safe-area-inset-bottom));
+    background: var(--mantine-color-body);
+  }
+  .tantalar-global-search__option { min-height: 56px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-global-search__input,
+  .tantalar-global-search__option,
+  .tantalar-global-search__clear,
+  .tantalar-global-search__open { transition: none; }
+}
+
+/* Narrow phones: the brand symbol replaces the wordmark so the search button, activity, Media and Setup fit. */
+.tantalar-brand__mark { display: none; }
+@media (max-width: 23.99em) {
+  .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand .tantalar-logo,
+  .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand .tantalar-surface-name,
+  .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand .tantalar-version { display: none; }
+  .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand__mark {
+    display: block;
+    width: 24px;
+    height: 23px;
+    fill: #c4f000;
+  }
+  [data-mantine-color-scheme="light"] .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand__mark { fill: #10121a; }
+}
+
+/* A setting that the header search opened. The mark leaves when the control loses focus. */
+[data-setting-found]:not(:has(:focus-visible)) {
+  outline: 2px solid var(--tantalar-color-primary, #c4f000);
+  outline-offset: 4px;
+  border-radius: 2px;
+}

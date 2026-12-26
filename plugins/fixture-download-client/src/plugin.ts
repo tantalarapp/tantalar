@@ -1,5 +1,5 @@
 /**
- * Fixture download-client plugin (phase 3b).
+ * Fixture download-client plugin.
  *
  * Implements `dev.tantalar.capability.download-client` (add, status, pause,
  * resume, remove, conformance-probe) with the provider-neutral schemas from
@@ -67,7 +67,7 @@ let seq = 0;
 
 async function add(rawPayload: unknown): Promise<DownloadStatus> {
   const req = validateDownloadRequest(rawPayload);
-  const existing = [...jobs.values()].find((j) => j.request.itemKey === req.itemKey && j.state !== "failed" && j.state !== "cancelled");
+  const existing = [...jobs.values()].find((j) => j.request.itemKey === req.itemKey && (j.request.versionId ?? "default") === (req.versionId ?? "default") && j.state !== "failed" && j.state !== "cancelled");
   if (existing) return statusOf(existing); // idempotent add
 
   seq += 1;

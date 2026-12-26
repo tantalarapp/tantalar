@@ -30,6 +30,13 @@ function release() {
   };
 }
 
+/** The README and the guides name the line of a version: "0.1.0 Alpha" for 0.1.0-alpha.20261225.1307. */
+function title(version) {
+  const [, core, channel] = /^([\d.]+)(?:-([a-z]+))?/.exec(version) ?? [];
+  if (!channel) return core;
+  return `${core} ${channel === "rc" ? "RC" : channel[0].toUpperCase() + channel.slice(1)}`;
+}
+
 function check() {
   const current = release();
   const errors = [];
@@ -55,11 +62,10 @@ function check() {
     }
   }
   const releaseMarkers = [
-    ["README.md", /^# Tantalar (.+)$/m, current.label],
-    ["README.md", /\*\*Status\*\*: `([^`]+)`/, current.version],
-    ["docs/release.md", /Current release: \*\*(.*?)\*\*/, current.label],
+    ["README.md", /^# Tantalar (.+)$/m, title(current.version)],
+    ["docs/release.md", /Current release: \*\*(.*?)\*\*/, title(current.version)],
     ["docs/release.md", /Current release: .*?\(`([^`]+)`\)\./, current.version],
-    ["docs/deploy.md", /Current release: \*\*(.*?)\*\*/, current.label],
+    ["docs/deploy.md", /Current release: \*\*(.*?)\*\*/, title(current.version)],
     ["docs/deploy.md", /Current release: .*?\(`([^`]+)`\)\./, current.version],
   ];
   for (const [path, pattern, expected] of releaseMarkers) {
@@ -99,14 +105,16 @@ function setRelease(version, label, channel) {
   for (const path of ["docker/compose.sqlite.yml", "docker/compose.postgres.yml"]) {
     replace(path, /TANTALAR_IMAGE_TAG:-([^}]+)/g, `TANTALAR_IMAGE_TAG:-${version}`);
   }
-  replace("README.md", /^# Tantalar .*$/m, `# Tantalar ${label}`);
-  replace(
-    "README.md",
-    /- \*\*Status\*\*: `.*?` \(\*\*.*?\*\*\) is under active development\./,
-    `- **Status**: \`${version}\` (**${label}**) is under active development.`,
-  );
-  replace("docs/release.md", /Current release: \*\*.*?\*\* \(`.*?`\)\./, `Current release: **${label}** (\`${version}\`).`);
-  replace("docs/deploy.md", /Current release: \*\*.*?\*\* \(`.*?`\)\./, `Current release: **${label}** (\`${version}\`).`);
+  replace("README.md", /^# Tantalar .*$/m, `# Tantalar ${title(version)}`);
+  replace("docs/release.md", /Current release: \*\*.*?\*\* \(`.*?`\)\./, `Current release: **${title(version)}** (\`${version}\`).`);
+  replace("docs/deploy.md", /Current release: \*\*.*?\*\* \(`.*?`\)\./, `Current release: **${title(version)}** (\`${version}\`).`);
+  // The notes that people collected under "Unreleased" now belong to this version. A second run corrects the label.
+  const notesPath = resolve(root, "docs/release-notes.md");
+  const notes = readFileSync(notesPath, "utf8");
+  const heading = `## ${version} · ${label}`;
+  const old = notes.split("\n").find((line) => line === "## Unreleased" || line.startsWith(`## ${version} · `));
+  if (old) writeFileSync(notesPath, notes.replace(old, () => heading));
+  else console.warn('docs/release-notes.md has no section "Unreleased". Write the notes of this version before you release it.');
   console.log(`Set Tantalar to ${label} (${version}, ${channel})`);
 }
 

@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { validateEnvelope, uuidv7, type EventEnvelope } from "@tantalar/contracts";
 import { Kysely, sql } from "kysely";
-import type { Db, EventsTable } from "@tantalar/db";
+import { getSqliteDatabase, jsonText, type Db, type EventsTable } from "@tantalar/db";
 
 export interface PublishInput {
   type: string;
@@ -23,6 +23,7 @@ type Subscriber = (envelope: EventEnvelope) => void | Promise<void>;
 export class EventBus {
   readonly #db: Kysely<Db>;
   readonly #subscribers = new Set<{ prefix: string; fn: Subscriber }>();
+  #sqliteInsertStmt: { run: (...params: unknown[]) => unknown } | null | undefined = undefined;
 
   constructor(db: Kysely<Db>) {
     this.#db = db;
@@ -30,6 +31,16 @@ export class EventBus {
 
   /** Append to the log first; then fan out to subscribers. */
   async publish(input: PublishInput): Promise<EventEnvelope> {
+    const envelope = await this.append(input);
+    await this.fanout(envelope);
+    return envelope;
+  }
+
+  /**
+   * Append without fan-out. Pass a transaction to commit the event with other
+   * writes, then call `fanout` after the commit.
+   */
+  async append(input: PublishInput, db: Kysely<Db> = this.#db): Promise<EventEnvelope> {
     const envelope: EventEnvelope = {
       schemaVersion: 1,
       eventId: input.eventId ?? uuidv7(),
@@ -57,13 +68,40 @@ export class EventBus {
       metadata: envelope.metadata ? JSON.stringify(envelope.metadata) : null,
     };
     // Idempotency: duplicate eventId is a no-op append, not an error.
-    await this.#db
+    if (db === this.#db) {
+      const sqlite = getSqliteDatabase(this.#db);
+      if (sqlite && sqlite.open && !sqlite.inTransaction) {
+        if (this.#sqliteInsertStmt === undefined) {
+          this.#sqliteInsertStmt = sqlite.prepare<unknown[]>(
+            `INSERT INTO events (
+              event_id, schema_version, type, occurred_at, producer,
+              subject, correlation_id, causation_id, payload, metadata
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (event_id) DO NOTHING`,
+          );
+        }
+        if (this.#sqliteInsertStmt) {
+          this.#sqliteInsertStmt.run(
+            row.eventId,
+            row.schemaVersion,
+            row.type,
+            row.occurredAt,
+            row.producer,
+            row.subject,
+            row.correlationId,
+            row.causationId,
+            row.payload,
+            row.metadata,
+          );
+          return envelope;
+        }
+      }
+    }
+    await db
       .insertInto("events")
       .values(row)
       .onConflict((oc) => oc.column("eventId").doNothing())
       .execute();
-
-    await this.fanout(envelope);
     return envelope;
   }
 
@@ -99,30 +137,29 @@ export class EventBus {
     // Insertion order is the authoritative tiebreaker: UUIDv7 random bits do
     // not preserve append order within one occurredAt millisecond. Keep the
     // historical replay default ascending, while bounded UIs can explicitly
-    // ask for the newest slice.
-    let q = this.#db.selectFrom("events").selectAll();
-    q = filter.newestFirst
-      ? q.orderBy("occurredAt", "desc").orderBy(sql`rowid`, "desc")
-      : q.orderBy("occurredAt", "asc").orderBy(sql`rowid`, "asc");
+    // ask for the newest slice. PostgreSQL has no rowid: there the event ID
+    // gives a stable order within one millisecond.
+    const sqlite = getSqliteDatabase(this.#db) !== null;
+    const tiebreaker = sqlite ? sql`rowid` : sql.ref("eventId");
+    const direction = filter.newestFirst ? "desc" : "asc";
+    let q = selectEvents(this.#db).orderBy("occurredAt", direction).orderBy(tiebreaker, direction);
     if (filter.from) q = q.where("occurredAt", ">=", filter.from);
     if (filter.to) q = q.where("occurredAt", "<=", filter.to);
     if (filter.typePrefix) q = q.where("type", "like", `${filter.typePrefix}%`);
     if (filter.subject) q = q.where("subject", "=", filter.subject);
     if (filter.correlationId) q = q.where("correlationId", "=", filter.correlationId);
     if (filter.afterEventId) {
-      const [anchor] = await this.#db
+      // Cursor pagination uses the identical tiebreaker in one query.
+      const anchor = await this.#db
         .selectFrom("events")
         .select(["occurredAt", "eventId"])
+        .$if(sqlite, (select) => select.select(sql<number>`rowid`.as("rowid")))
         .where("eventId", "=", filter.afterEventId)
-        .execute();
+        .executeTakeFirst();
       if (!anchor) throw new Error(`unknown afterEventId ${filter.afterEventId}`);
-      // Cursor pagination uses the identical insertion-order tiebreaker.
-      const anchorRowid = await this.#db
-        .selectFrom("events")
-        .select(sql<number>`rowid`.as("rowid"))
-        .where("eventId", "=", filter.afterEventId)
-        .executeTakeFirstOrThrow();
-      q = q.where(sql`rowid`, ">", anchorRowid.rowid);
+      q = sqlite
+        ? q.where(sql`rowid`, ">", anchor.rowid)
+        : q.where(sql<boolean>`(${sql.ref("occurredAt")}, ${sql.ref("eventId")}) > (${anchor.occurredAt}, ${anchor.eventId})`);
     }
     const rows = await q.limit(filter.limit ?? 1000).execute();
     return rows.map(rowToEnvelope);
@@ -135,6 +172,11 @@ export class EventBus {
       .execute();
     return Number(row?.n ?? 0);
   }
+}
+
+/** Stored events with the JSON text that rowToEnvelope reads. */
+export function selectEvents(db: Kysely<Db>) {
+  return db.selectFrom("events").selectAll().select([jsonText("payload"), jsonText("metadata")]);
 }
 
 export function rowToEnvelope(row: EventsTable): EventEnvelope {

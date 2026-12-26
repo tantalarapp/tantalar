@@ -13,6 +13,12 @@ import { ServiceContainer } from "../apps/server/dist/container.js";
 import { SecretStore } from "../apps/server/dist/secret-store.js";
 
 assert.equal(process.platform, "linux", "Run this check in the disposable Linux VPN test environment.");
+// Through the container entrypoint with PUID/PGID, prove the controller runs unprivileged with only its ambient capabilities.
+if (process.env.PUID) {
+  assert.equal(process.getuid(), Number(process.env.PUID), "The entrypoint must drop to PUID.");
+  assert.equal(process.getgid(), Number(process.env.PGID), "The entrypoint must drop to PGID.");
+  console.log(`Running as ${process.getuid()}:${process.getgid()} with ${(await readFile("/proc/self/status", "utf8")).match(/^CapEff:.*$/m)[0]}`);
+}
 const dir = await mkdtemp(join(tmpdir(), "tantalar-vpn-proof-"));
 const run = (command, args, input) => execFileSync(command, args, { encoding: "utf8", input, timeout: 15_000, stdio: ["pipe", "pipe", "pipe"] }).trim();
 const clientKey = run("wg", ["genkey"]);

@@ -1,0 +1,7 @@
+# Optional overlay for an Intel or AMD graphics card. Add this file after the
+# usual Compose files. The host must have /dev/dri/renderD128. For an NVIDIA
+# card, use compose.nvidia.yml.
+services:
+  tantalar:
+    devices:
+      - /dev/dri:/dev/dri

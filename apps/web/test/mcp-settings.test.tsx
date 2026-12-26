@@ -133,11 +133,12 @@ describe("Control MCP setup", () => {
     expect(screen.getByText("dev.tantalar.tool.health")).toBeTruthy();
     expect(screen.getByText("http://127.0.0.1:8642/")).toBeTruthy();
     expect(screen.queryByText(/stdio/i)).toBeNull();
-    expect(screen.getByText("Server settings").closest("details")?.open).toBe(false);
+    expect(screen.getByRole("button", { name: "Show server settings" }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByText(/Loopback addresses work only/)).toBeTruthy();
 
-    fireEvent.click(screen.getByText("Server settings"));
-    fireEvent.click(screen.getByText("Advanced settings"));
+    fireEvent.click(screen.getByRole("button", { name: "Show server settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show advanced settings" }));
+    expect(screen.getByRole("button", { name: "Hide server settings" }).getAttribute("aria-expanded")).toBe("true");
 
     fireEvent.change(screen.getByLabelText("Bind address"), { target: { value: "127.0.0.1" } });
     fireEvent.change(screen.getByLabelText("Port"), { target: { value: "8650" } });
@@ -207,5 +208,39 @@ describe("Control MCP setup", () => {
     expect((screen.getByRole("button", { name: "Copy client configuration" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByLabelText("Generic MCP client configuration") as HTMLTextAreaElement).value).toContain("<MCP_ENDPOINT>");
     expect(screen.getByText(/Open Server settings to enable MCP/)).toBeTruthy();
+  });
+
+  it.each([false, true])("shows the switch for write tools of a server without such tools only while it is on (%s)", async (saved) => {
+    const configuration = { ...STATUS.configuration, mutatingToolsEnabled: saved };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => response(String(input).startsWith("/api/v1/mcp/") ? { ...STATUS, mutatingToolsEnabled: saved, configuration } : { keys: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    renderControl();
+    expect(await screen.findByText(/Read-only access/)).toBeTruthy();
+    expect(screen.queryByText("Mutation gate")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /server settings/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /advanced settings/i }));
+    const gate = screen.queryByLabelText("Enable the global mutation gate");
+    expect(Boolean(gate)).toBe(saved);
+    if (gate) fireEvent.click(gate);
+    fireEvent.click(screen.getByRole("button", { name: "Apply configuration" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body ?? "").includes('"mutatingToolsEnabled":false'))).toBe(true));
+  });
+
+  it("accepts text and switches in the server settings, one change after the other", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => response(String(input) === "/api/v1/mcp/status" ? STATUS : { keys: [] })));
+    renderControl();
+    fireEvent.click(await screen.findByRole("button", { name: /server settings/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /advanced settings/i }));
+    for (const [label, texts] of [["Client endpoint", ["h", "ht", "http"]], ["Bind address", ["0", "0.", "0.0"]]] as const) {
+      const field = screen.getByLabelText(label) as HTMLInputElement;
+      for (const value of texts) fireEvent.change(field, { target: { value } });
+      expect(field.value).toBe(texts.at(-1));
+    }
+    for (const label of ["Enable Streamable HTTP", "Traffic uses a trusted reverse proxy with TLS"]) {
+      const field = screen.getByLabelText(label) as HTMLInputElement;
+      const before = field.checked;
+      fireEvent.click(field);
+      expect(field.checked).toBe(!before);
+    }
   });
 });

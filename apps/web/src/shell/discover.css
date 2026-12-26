@@ -1,0 +1,160 @@
+.tantalar-discover-results { display: grid; gap: calc(var(--tantalar-space-unit, 4px) * 2); max-width: 64rem; margin: 0; padding: 0; list-style: none; }
+
+.tantalar-discover-result {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr) auto;
+  gap: calc(var(--tantalar-space-unit, 4px) * 4);
+  align-items: start;
+  padding: calc(var(--tantalar-space-unit, 4px) * 3);
+  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface, #191c27);
+  transition: border-color 150ms ease;
+}
+.tantalar-discover-result:hover,
+.tantalar-discover-result:focus-within { border-color: color-mix(in srgb, var(--tantalar-color-text-dimmed, #9aa0b4) 55%, var(--tantalar-color-border, #2c3143)); }
+
+.tantalar-discover-result__poster { display: block; padding: 0; border: 0; background: none; cursor: pointer; }
+/* Inner radius = card radius minus its padding, never below 4px. */
+.tantalar-discover-result .tantalar-movie-artwork { border-radius: 4px; }
+
+.tantalar-discover-result__body { min-width: 0; display: flex; flex-direction: column; gap: calc(var(--tantalar-space-unit, 4px) * 1.5); }
+.tantalar-discover-result__body p { margin: 0; }
+.tantalar-discover-result__title { margin: 0; font-size: 1.0625rem; font-weight: 600; line-height: 1.35; }
+.tantalar-discover-result__title button {
+  padding: 0; border: 0; background: none; color: var(--tantalar-color-text, #eef0f6);
+  font: inherit; text-align: start; cursor: pointer; overflow-wrap: anywhere;
+}
+.tantalar-discover-result__title button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.tantalar-discover-result__title button:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 2px; border-radius: 2px; }
+.tantalar-discover-result__facts,
+.tantalar-discover-result__genres { color: var(--tantalar-color-text-dimmed, #9aa0b4); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+.tantalar-discover-result__tags { display: flex; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit, 4px) * 2); padding-block: calc(var(--tantalar-space-unit, 4px) * 0.5); }
+.tantalar-discover-result__overview {
+  max-width: 65ch; font-size: 0.875rem; line-height: 1.5;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.tantalar-discover-result__actions { display: flex; flex-direction: column; align-items: stretch; gap: calc(var(--tantalar-space-unit, 4px) * 2); min-width: 9.5rem; }
+
+/* Pane: facts first, then the decision. */
+.tantalar-discover-pane__summary { display: flex; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
+.tantalar-discover-pane__plan { margin: 0; color: var(--tantalar-color-text-dimmed, #9aa0b4); font-size: 0.875rem; max-width: 65ch; }
+.tantalar-discover-pane__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
+
+@media (max-width: 47.99em) {
+  .tantalar-discover-result { grid-template-columns: 4.5rem minmax(0, 1fr); gap: calc(var(--tantalar-space-unit, 4px) * 3); }
+  .tantalar-discover-result__actions { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; min-width: 0; }
+  .tantalar-discover-result__actions > * { flex: 1 1 auto; min-height: 44px; }
+  .tantalar-discover-pane__actions > * { flex: 1 1 100%; min-height: 44px; }
+}
+
+.tantalar-discover-shelf { container-type: inline-size; }
+.tantalar-discover-shelf ul {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 1.25rem 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tantalar-discover-shelf li { position: relative; }
+.tantalar-discover-shelf__open {
+  display: grid;
+  gap: .25rem;
+  width: 100%;
+  border: none;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  border-radius: var(--tantalar-radius-md);
+}
+.tantalar-discover-shelf .tantalar-movie-artwork {
+  width: 100%;
+  max-width: none;
+  margin-bottom: .5rem;
+  outline: 1px solid color-mix(in srgb, var(--tantalar-color-text) 10%, transparent);
+  outline-offset: -1px;
+}
+.tantalar-discover-shelf strong {
+  font-size: 1rem;
+  line-height: 1.35;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.tantalar-discover-shelf__open > span {
+  color: var(--tantalar-color-text-dimmed);
+  font-size: .8125rem;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.tantalar-discover-shelf__open > .tantalar-discover-shelf__reason { color: var(--tantalar-color-text); }
+.tantalar-discover-shelf__note { max-width: 65ch; margin: .25rem 0 0; color: var(--tantalar-color-text-dimmed); font-size: .875rem; line-height: 1.5; text-wrap: pretty; }
+/* A 44px target around a 32px disc, over any poster. */
+.tantalar-discover-shelf__dismiss {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.tantalar-discover-shelf__dismiss > span {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / .72);
+  color: #fff;
+  transition: background-color 150ms ease;
+}
+.tantalar-discover-shelf__dismiss svg { width: 12px; height: 12px; fill: currentColor; }
+.tantalar-discover-shelf__dismiss:disabled { cursor: progress; }
+.tantalar-discover-shelf .tantalar-discover-shelf__dismiss:focus-visible { outline: none; }
+.tantalar-discover-shelf__dismiss:focus-visible > span { outline: 2px solid #fff; outline-offset: -4px; }
+.tantalar-discover-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.tantalar-discover-toolbar p { margin: 0; font-size: .875rem; }
+/* Same shape as a poster, so the shelf does not move. */
+.tantalar-discover-shelf__hidden {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: .75rem;
+  aspect-ratio: 2 / 3;
+  padding: .75rem;
+  border: 1px solid var(--tantalar-color-border);
+  border-radius: var(--tantalar-radius-md);
+  text-align: center;
+}
+.tantalar-discover-shelf__hidden p { margin: 0; color: var(--tantalar-color-text-dimmed); font-size: .875rem; line-height: 1.4; overflow-wrap: anywhere; }
+.tantalar-discover-toolbar p:focus { outline: none; }
+.tantalar-discover-shelf button:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+@media (hover: hover) {
+  .tantalar-discover-shelf__open:hover strong { text-decoration: underline; text-underline-offset: .2em; }
+  .tantalar-discover-shelf__dismiss:hover > span { background: #000; }
+}
+/* Quiet posters where a mouse can reveal the control. Phones and tablets always show it. */
+@media (hover: hover) and (pointer: fine) and (min-width: 48em) {
+  .tantalar-discover-shelf__dismiss { opacity: 0; transition: opacity 150ms ease; }
+  .tantalar-discover-shelf li:hover .tantalar-discover-shelf__dismiss,
+  .tantalar-discover-shelf li:focus-within .tantalar-discover-shelf__dismiss { opacity: 1; }
+}
+@container (max-width: 54rem) {
+  .tantalar-discover-shelf ul { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (max-width: 26rem) {
+  .tantalar-discover-shelf ul { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem .75rem; }
+}
+@media (max-width: 47.99em), (pointer: coarse) {
+  .tantalar-discover-toolbar button,
+  .tantalar-discover-shelf__hidden button { min-height: 44px; }
+}

@@ -1,12 +1,84 @@
 import { describe, expect, it, vi } from "vitest";
+import { LibraryRepository, MediaCatalogRepository, DownloadJobStore, openDatabase, migrate } from "@tantalar/db";
+import { VersionProfiles } from "../apps/server/src/version-profiles.js";
+import { defaultQualityConfiguration } from "../apps/server/src/quality-settings.js";
 import { createRequire } from "node:module";
 import { ServiceContainer } from "../apps/server/src/container.js";
 import { createMovieMetadataService } from "../apps/server/src/movie-metadata.js";
 import { registerServingRoutes } from "../apps/server/src/serving.js";
+import { ManagedArtworkStore, normalizeManagedArtwork } from "../apps/server/src/managed-artwork.js";
 import { episodesFromSeason, seriesSnapshot } from "../plugins/metadata-tmdb-tvdb/src/tmdb.js";
 const Fastify = createRequire(new URL("../apps/server/package.json", import.meta.url))("fastify");
 
 describe("movie presentation", () => {
+  it("derives viewer badges only from visible entries and loads names once per browse", async () => {
+    const db = await openDatabase({ dialect: "sqlite", sqlitePath: ":memory:" });
+    await migrate(db);
+    try {
+      const profile = await new VersionProfiles(db).save({ name: "Private 4K", qualityProfile: defaultQualityConfiguration().profiles[2]! });
+      const library = await new LibraryRepository(db).create({ name: "Hidden", kind: "movie", rootPath: "/hidden" });
+      await new MediaCatalogRepository(db).put({ libraryId: library.id, itemKey: "movie", versionId: profile.id,
+        path: "/hidden/movie.mkv", quality: "2160p", method: "existing", sourceHash: "hidden" });
+      await new DownloadJobStore(db).create({ itemKey: "movie", versionId: profile.id, title: "Private 4K", source: "torrent",
+        providerPluginId: "fixture", providerJobId: "hidden", sourceRef: `sha256:${"a".repeat(64)}` });
+      const container = new ServiceContainer();
+      const getMovie = vi.fn(async () => ({ title: "Movie", wantedVersionProfileIds: ["default", profile.id] }));
+      container.register({ pluginId: "movies", capability: "dev.tantalar.capability.automation.movies", invoke: getMovie });
+      const service = createMovieMetadataService(container, db);
+      const queries = vi.spyOn(db, "selectFrom");
+      const visible = [{ fileId: "visible", itemKey: "movie", kind: "movie", versionId: "default" }];
+      expect(await service.enrichItems(visible)).toMatchObject([{ versionName: "Default", showVersionBadge: false }]);
+      // Version names and custom artwork keys: one read each per browse, not per item.
+      expect(queries.mock.calls.map(call => call[0])).toEqual(["plugin_documents", "plugin_documents"]);
+      queries.mockClear(); getMovie.mockClear();
+      const withCustom = await service.enrichItems([...visible, { ...visible[0]!, fileId: "custom", versionId: profile.id }]);
+      expect(withCustom).toMatchObject([{ versionName: "Default", showVersionBadge: true }, { versionName: "Private 4K", showVersionBadge: true }]);
+      expect(queries.mock.calls.map(call => call[0])).toEqual(["plugin_documents", "plugin_documents"]);
+      expect(getMovie).toHaveBeenCalledTimes(1);
+      queries.mockRestore();
+    } finally { await db.destroy(); }
+  });
+
+  it("serves custom artwork before provider artwork in Media and keeps episode stills", async () => {
+    const db = await openDatabase({ dialect: "sqlite", sqlitePath: ":memory:" });
+    await migrate(db);
+    try {
+      const container = new ServiceContainer();
+      container.register({ pluginId: "movies", capability: "dev.tantalar.capability.automation.movies", invoke: async () => ({ title: "Movie" }) });
+      container.register({ pluginId: "series", capability: "dev.tantalar.capability.automation.series", invoke: async () => ({
+        name: "Series", provider: "tmdb", episodes: [{ episodeKey: "S01E01", stillPath: "/still.jpg" }],
+      }) });
+      const service = createMovieMetadataService(container, db);
+      const store = new ManagedArtworkStore(db);
+      const plain = await service.enrichItems([{ fileId: "file-1", itemKey: "movie-1" }]);
+      expect(plain[0]).not.toHaveProperty("artworkUrl");
+      await store.write("movie", "movie-1", "poster", Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+      await store.write("series", "series-1", "backdrop", Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+      const [movie, episode] = await service.enrichItems([{ fileId: "file-1", itemKey: "movie-1" }, { fileId: "file-2", itemKey: "series-1:S01E01" }]);
+      expect(movie?.artworkUrl).toMatch(/^\/api\/v1\/library\/file-1\/artwork\/poster\?v=[a-f0-9]{12}$/);
+      expect(episode?.backdropUrl).toBe("/api/v1/library/file-2/artwork/backdrop");
+      const poster = await service.itemArtwork("movie-1", "poster");
+      expect(poster).toEqual({ body: Buffer.from([0xff, 0xd8, 0xff, 0xd9]), contentType: "image/jpeg", etag: expect.stringMatching(/^"[a-f0-9]{32}"$/) });
+      expect(await service.itemArtwork("series-1", "backdrop")).toMatchObject({ body: Buffer.from([0xff, 0xd8, 0xff, 0xd9]), contentType: "image/jpeg" });
+      // The browser already holds this image. A new upload has another tag, so it is sent.
+      expect(await service.itemArtwork("movie-1", "poster", poster.etag)).toEqual({ etag: poster.etag });
+      await store.write("movie", "movie-1", "poster", Buffer.from([0xff, 0xd8, 0x00, 0xff, 0xd9]));
+      expect(await service.itemArtwork("movie-1", "poster", poster.etag)).toMatchObject({ body: Buffer.from([0xff, 0xd8, 0x00, 0xff, 0xd9]) });
+      await store.remove("movie", "movie-1");
+      await expect(service.itemArtwork("movie-1", "poster")).rejects.toThrow("artwork unavailable");
+    } finally { await db.destroy(); }
+  });
+
+  it("re-encodes uploads as bounded JPEG and rejects other formats", async () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVQImWMwTptpnDaTAUIBAB/uBMm6iK1UAAAAAElFTkSuQmCC";
+    const jpeg = await normalizeManagedArtwork(png, "poster");
+    expect([...jpeg.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
+    await expect(normalizeManagedArtwork(Buffer.from("<svg/>").toString("base64"), "poster")).rejects.toThrow("Choose a JPEG, PNG or WebP image.");
+    await expect(normalizeManagedArtwork("not base64!", "poster")).rejects.toThrow("The image data is not valid.");
+    await expect(normalizeManagedArtwork(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]).toString("base64"), "backdrop")).rejects.toThrow("could not read this image");
+    await expect(normalizeManagedArtwork(Buffer.alloc(8 * 1024 * 1024 + 3).toString("base64"), "poster")).rejects.toThrow("smaller than 8 MB");
+  });
+
   it("normalizes episode facts without inventing runtimes or accepting remote still URLs", () => {
     const episodes = episodesFromSeason({ episodes: [
       { id: 123, season_number: 1, episode_number: 2, name: "Episode title", air_date: "2026-01-02", runtime: 47, still_path: "/still.jpg", overview: "Summary" },
@@ -52,7 +124,7 @@ describe("movie presentation", () => {
     container.register({ pluginId: "metadata", capability: "dev.tantalar.capability.metadata-provider", invoke: async () => ({
       found: true, metadata: {
         kind: "movie", provider: "tmdb", externalId: "tmdb-1", name: "Provider title", overview: "Provider overview", year: 2026,
-        runtimeMinutes: 101, posterPath: "/poster.jpg", backdropPath: "/backdrop.jpg", genres: ["Drama"],
+        runtimeMinutes: 101, posterPath: "/poster.jpg", backdropPath: "/backdrop.jpg", logoPath: "/logo.png", genres: ["Drama"],
         locale: "en-GB", fetchedAt: "2026-09-05T00:00:00Z", source: "hosted",
       },
     }) });
@@ -67,6 +139,8 @@ describe("movie presentation", () => {
     const snapshot = await metadata.resolveMovieSnapshot(record);
     expect(metadata.artworkSource({}, snapshot, "poster")).toBe("https://image.tmdb.org/t/p/w342/poster.jpg");
     expect(metadata.artworkSource({}, snapshot, "backdrop")).toBe("https://image.tmdb.org/t/p/w780/backdrop.jpg");
+    expect(metadata.artworkSource({}, snapshot, "logo")).toBe("https://image.tmdb.org/t/p/w500/logo.png");
+    expect(metadata.artworkSource({}, { ...snapshot!, logoPath: null }, "logo")).toBeNull();
     expect(metadata.safeArtworkSource("https://evil.invalid/a.jpg")).toBeNull();
     expect(await createMovieMetadataService(new ServiceContainer()).enrichItems(items)).toEqual(items);
   });
@@ -74,7 +148,9 @@ describe("movie presentation", () => {
   it("checks library access before artwork and after grant revocation", async () => {
     const app = Fastify();
     let permitted = true;
-    const artwork = vi.fn(async () => ({ body: Buffer.from("fixture"), contentType: "image/jpeg" }));
+    const artwork = vi.fn(async (_fileId: string, _variant: string, held?: string) => held === '"fixture"'
+      ? { etag: '"fixture"' }
+      : { body: Buffer.from("fixture"), contentType: "image/jpeg", etag: '"fixture"' });
     const enrichItems = vi.fn(async <T extends { fileId: string; itemKey: string }>(items: T[]) => items);
     registerServingRoutes(app, {
       requireAuth: async (_request, _reply, scope) => {
@@ -93,10 +169,16 @@ describe("movie presentation", () => {
       expect(enrichItems).toHaveBeenLastCalledWith([{ fileId: "visible", itemKey: "movie-1", kind: "movie" }]);
       const image = await app.inject("/api/v1/library/visible/artwork/poster");
       expect(image.statusCode).toBe(200);
-      expect(image.headers["cache-control"]).toBe("private, no-store");
+      expect(image.headers["cache-control"]).toBe("private, no-cache");
+      expect(image.headers.etag).toBe('"fixture"');
+      const again = { url: "/api/v1/library/visible/artwork/poster", headers: { "if-none-match": '"fixture"' } };
+      const kept = await app.inject(again);
+      expect([kept.statusCode, kept.rawPayload.length, kept.headers.etag, kept.headers["cache-control"]]).toEqual([304, 0, '"fixture"', "private, no-cache"]);
       permitted = false;
       expect((await app.inject("/api/v1/library/visible/artwork/poster")).statusCode).toBe(403);
-      expect(artwork).toHaveBeenCalledTimes(1);
+      // A browser that holds the image gets no permission to show it.
+      expect((await app.inject(again)).statusCode).toBe(403);
+      expect(artwork).toHaveBeenCalledTimes(2);
       await app.inject("/api/v1/library");
       expect(enrichItems).toHaveBeenLastCalledWith([]);
       expect((await app.inject("/api/v1/library/visible/artwork/original")).statusCode).toBe(400);

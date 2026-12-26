@@ -1,18 +1,20 @@
 /**
- * Docker entrypoint durability (TAN-007, wave 1).
+ * Docker entrypoint durability.
  *
  * Proves the starter-config contract by executing the real entrypoint
  * script with sh in a sandboxed temp root:
  *   - first `server` invocation writes the starter config;
  *   - a second invocation PRESERVES operator edits (no overwrite);
  *   - TANTALAR_RESET_CONFIG=1 regenerates deliberately;
- *   - default port constant is 8790; TANTALAR_PORT overrides.
+ *   - default port constant is 8790; TANTALAR_PORT overrides;
+ *   - container installs start without fixture modules and stay ready.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { loadConfig } from "@tantalar/config";
 
 const ENTRYPOINT = resolve("docker/entrypoint.sh");
 let dir: string;
@@ -41,6 +43,7 @@ function runServer(extraEnv: Record<string, string> = {}): void {
       PATH: `${bin}:${process.env["PATH"]}`,
       TANTALAR_CONFIG_FILE: join(dir, "tantalar.yaml"),
       TANTALAR_DATA_DIR: join(dir, "data"),
+      TANTALAR_LEGACY_DATA_DIRS: join(dir, "legacy"),
       ...extraEnv,
     },
   });
@@ -54,6 +57,22 @@ describe("entrypoint starter-config durability", () => {
     const text = readFileSync(configPath(), "utf8");
     expect(text).toContain("port: 8790");
     expect(text).toContain("dialect: sqlite");
+  });
+
+  it("disables the fixture modules and requires only real-provider capabilities", () => {
+    const { config, warnings } = loadConfig({ hostFile: configPath() });
+    const plugins = config.plugins as { set: Record<string, { enabled: boolean; manifestPath?: string }>; requiredCapabilities: string[] };
+    for (const fixture of ["fixture-indexer", "fixture-tracker", "fixture-download-client"]) {
+      expect(plugins.set[`dev.tantalar.plugin.${fixture}`]?.enabled).toBe(false);
+    }
+    // Real modules keep their defaults; Acquisition setup still checks real indexers.
+    expect(plugins.set["dev.tantalar.plugin.library"]?.enabled).toBe(true);
+    expect(plugins.set["dev.tantalar.plugin.metadata-tmdb-tvdb"]?.enabled).toBe(true);
+    expect(plugins.requiredCapabilities).toEqual([
+      "dev.tantalar.capability.importer",
+      "dev.tantalar.capability.metadata-provider",
+    ]);
+    expect(warnings).toEqual([]);
   });
 
   it("does NOT overwrite an existing config across restarts (operator edits survive)", () => {

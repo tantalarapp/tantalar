@@ -1,0 +1,101 @@
+name: Website
+
+# The last step of a release. It publishes tantalar.app with the notes of the
+# newest release. Then it fetches each download as a visitor does, and compares
+# the checksums. To publish a change of the website between two releases, run it
+# by hand on the tag of the newest release.
+#
+# The secrets WEBSITE_REPOSITORY and WEBSITE_DEPLOY_KEY give access to the source
+# of the website. While WEBSITE_REPOSITORY does not exist, the website does not
+# change, and only the downloads on GitHub are checked.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  website:
+    if: github.repository == 'tantalarapp/tantalar' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment: docs-production
+    concurrency:
+      group: website-production
+      cancel-in-progress: false
+    env:
+      LIVE: ${{ secrets.WEBSITE_REPOSITORY != '' }}
+      RELEASES: https://github.com/tantalarapp/tantalar/releases
+      SITE: https://tantalar.app
+    steps:
+      # A visitor gets the newest release, so an older tag has nothing to publish.
+      - name: Check that this is the newest release
+        run: |
+          for i in $(seq 1 10); do
+            newest="$(curl -fsSL -o /dev/null -w '%{url_effective}' "$RELEASES/latest" || true)"
+            if [ "$newest" = "$RELEASES/tag/$GITHUB_REF_NAME" ]; then exit 0; fi
+            sleep 6
+          done
+          echo "The newest release is $newest, not $GITHUB_REF_NAME" >&2
+          exit 1
+      - uses: actions/checkout@v4
+        if: env.LIVE == 'true'
+        with:
+          repository: ${{ secrets.WEBSITE_REPOSITORY }}
+          ref: main
+          ssh-key: ${{ secrets.WEBSITE_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        if: env.LIVE == 'true'
+      - uses: actions/setup-node@v4
+        if: env.LIVE == 'true'
+        with:
+          node-version-file: .nvmrc
+      - name: Build the website
+        if: env.LIVE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }} # Only for the higher limit of the GitHub API.
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Publish the website
+        if: env.LIVE == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm exec wrangler deploy
+      - name: Check that the changelog names this release
+        if: env.LIVE == 'true'
+        run: |
+          for i in $(seq 1 10); do
+            if curl -fsS "$SITE/changelog/?check=$i" | grep -qF "$RELEASES/tag/$GITHUB_REF_NAME"; then exit 0; fi
+            sleep 6
+          done
+          echo "$SITE/changelog/ does not name $GITHUB_REF_NAME" >&2
+          exit 1
+
+      - name: Fetch each download and compare its checksum
+        shell: bash # with pipefail
+        run: |
+          fetch() { curl -fsSL --retry 5 --retry-all-errors "$1"; }
+          fetch "$RELEASES/latest/download/SHA256SUMS" > "$RUNNER_TEMP/sums"
+          test "$(wc -l < "$RUNNER_TEMP/sums")" -ge 7
+          while read -r sum file; do
+            url="$RELEASES/latest/download/$file"
+            if [ "$LIVE" = true ]; then
+              case "$file" in
+                Tantalar-mac.dmg) url="$SITE/download/mac" ;;
+                Tantalar-windows.exe) url="$SITE/download/windows" ;;
+                install.*) url="$SITE/$file" ;;
+              esac
+            fi
+            found="$(fetch "$url" < /dev/null | sha256sum | cut -d' ' -f1)"
+            if [ "$found" != "$sum" ]; then echo "$url is not the released $file" >&2; exit 1; fi
+            echo "- $url" | tee -a "$GITHUB_STEP_SUMMARY"
+          done < "$RUNNER_TEMP/sums"
+          # Installed copies read this file to find the new version.
+          fetch "$RELEASES/latest/download/update.json" | jq -e --arg tag "$GITHUB_REF_NAME" '"v" + (.release | fromjson | .version) == $tag'
+      - name: Check that Docker users get this version
+        run: |
+          digest() { docker buildx imagetools inspect "ghcr.io/tantalarapp/tantalar:$1" --format '{{.Manifest.Digest}}'; }
+          test "$(digest latest)" = "$(digest "${GITHUB_REF_NAME#v}")"

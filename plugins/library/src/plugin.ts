@@ -1,5 +1,5 @@
 /**
- * Library / import post-processor plugin (phase 4, stories 10–12).
+ * Library / import post-processor plugin.
  *
  * Provides `dev.tantalar.capability.importer`: safe configurable rename
  * schemes, hardlink-first import with cross-device copy fallback, atomic
@@ -14,12 +14,29 @@
  *  - resolved destinations must stay inside the library root (no path
  *    traversal or symlink escape);
  *  - every accepted operation is event-traced with correlationId and is
- *    idempotent on (itemKey + source hash).
+ *    idempotent on (itemKey + versionId + source hash). The source hash is the
+ *    sha256 of the bytes, or the inode identity of a new hardlink.
  */
 import { runPlugin, definePlugin, type PluginContext, type PluginDefinition } from "@tantalar/plugin-sdk";
-import { preserveReplacedFile, recycleEntries, cleanupRecycleBin } from "./recycle-bin.js";
+import { preserveReplacedFile, recycleEntries, cleanupRecycleBin, recycleFile } from "./recycle-bin.js";
+import {
+  HashCache,
+  ProgressTracker,
+  copyWithHash,
+  ensureFreeSpace,
+  hashFile,
+  hashWithCache,
+  linkUnsupported,
+  pathExists,
+  publishNoClobber,
+  removeQuietly,
+  tryHardlink,
+  type ReportProgress,
+} from "./import-io.js";
 import {
   PROTOCOL_VERSION,
+  renderMediaName,
+  sanitizeMediaName as sanitizeName,
   validateManifest,
   EventTypes,
   ImportError,
@@ -30,21 +47,23 @@ import {
 } from "@tantalar/contracts";
 
 import {
+  accessSync,
+  constants,
   realpathSync,
   lstatSync,
   statSync,
   mkdirSync,
-  createReadStream,
   linkSync,
   renameSync,
+  rmdirSync,
   unlinkSync,
   existsSync,
+  readdirSync,
   readFileSync,
   truncateSync,
   writeFileSync,
 } from "node:fs";
-import { copyFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join, dirname, resolve as pathResolve, basename, extname, relative, sep } from "node:path";
 
 const IMPORTER_CAPABILITY = "dev.tantalar.capability.importer";
@@ -78,7 +97,13 @@ function defaultSchemes(): Map<string, CompiledScheme> {
   return out;
 }
 
-const PLACEHOLDER_RE = /\{(series|season|episode|title|year|quality|seasonPad2|episodePad2|codec|language|group|edition)\}/g;
+function ledgerKey(itemKey: string, versionId: string, hash: string): string {
+  // Preserve legacy default keys when restoring old ledgers.
+  return versionId === "default" ? `${itemKey}:${hash}` : JSON.stringify([itemKey, versionId, hash]);
+}
+function latestVersion(records: LibraryFileRecord[]): LibraryFileRecord[] {
+  return [...new Map(records.map(record => [record.versionId, record])).values()];
+}
 
 function renderTemplate(
   template: string,
@@ -86,20 +111,15 @@ function renderTemplate(
 ): string {
   const cleaned = template.split(/[\\/]/).filter((p) => p.length > 0 && p !== "." && p !== "..");
   return cleaned
-    .map((segment) =>
-      segment.replace(PLACEHOLDER_RE, (_m, key: string) => {
-        const v = values[key];
-        if (v === undefined) throw new ImportError("invalid_template", `missing value for {${key}}`);
-        // Sanitize each substituted value: no separators, no traversal.
-        return v.replace(/[\\/:*?"<>|.]/g, " ").trim() || "unknown";
-      }),
-    )
+    // Each substituted value is sanitized: no separators, no traversal.
+    .map((segment) => renderMediaName(segment, values))
     .join("/");
 }
 
 // ---- In-process state -----------------------------------------------------------
 
 interface LibraryFileRecord {
+  readonly versionId: string;
   readonly itemKey: string;
   readonly destinationPath: string;
   readonly method: ImportMethod;
@@ -126,18 +146,40 @@ const sourceRoots: string[] = []; // configured download/completed dirs
 const schemes = defaultSchemes();
 /** itemKey -> current file record (history kept per import below). */
 const libraryItems = new Map<string, LibraryFileRecord[]>();
-/** Idempotency ledger: `${itemKey}:${sourceHash}` -> result. */
+/** Idempotency ledger per item, version and source hash. Default keys retain the legacy format. */
 const importLedger = new Map<string, ImportOutcome>();
 // Keep staging names and the idempotency ledger serial while file I/O yields to health pings.
 let importWork = Promise.resolve();
+let pendingFileWork = 0;
+function queueFileWork<T>(operation: () => T | Promise<T>): Promise<T> {
+  pendingFileWork++;
+  const work = importWork.then(operation);
+  importWork = work.then(() => undefined, () => undefined);
+  return work.finally(() => { pendingFileWork--; });
+}
+// Recovery must not sit behind a long import beyond the 10-second IPC deadline.
+async function waitForFileWork(deadlineAt: number): Promise<boolean> {
+  while (pendingFileWork && performance.now() < deadlineAt) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(50, deadlineAt - performance.now())));
+  }
+  return performance.now() < deadlineAt;
+}
+/** Callers cannot extend recovery past the server's IPC deadline. Invalid budgets give 0, which reports busy. */
+const MAX_RECOVERY_WAIT_MS = 2000;
+function recoveryWaitMs(value: unknown): number {
+  const ms = Number(value);
+  return Number.isFinite(ms) ? Math.min(Math.max(ms, 0), MAX_RECOVERY_WAIT_MS) : 0;
+}
 const calendarEntries = new Map<string, CalendarEntry>();
+/** Hashes of unchanged files by identity, so a retried import reads neither file again. */
+const hashCache = new HashCache();
 
-/** Wave 3 (TAN-013): durable storage bridge; null when storage is unavailable. */
+/** Durable storage bridge; null when storage is unavailable. */
 let store: PluginContext["storage"] | null = null;
 const DOC_KEY = "state";
 
 /** Snapshot library items + calendar into the durable document store. */
-async function persist(): Promise<void> {
+async function persist(required = false): Promise<void> {
   if (!store) return;
   try {
     await store.put(DOC_KEY, {
@@ -145,31 +187,49 @@ async function persist(): Promise<void> {
       ledger: [...importLedger.entries()].map(([k, v]) => ({ k, v })),
       calendar: [...calendarEntries.values()],
       schemes: [...schemes.values()],
+      hashes: hashCache.entries(),
     });
-  } catch {
+  } catch (error) {
+    if (required) throw error;
     /* durability resumes on the next mutation */
   }
 }
 
+/** Apply each saved record. A damaged one is left out and logged, so that the next save keeps the others. */
+function restoreEach<T>(kind: string, records: readonly T[] | undefined, apply: (record: T) => void, log: PluginContext["log"]): void {
+  let damaged = 0;
+  for (const record of records ?? []) {
+    try { apply(record); } catch { damaged++; }
+  }
+  if (damaged) log("error", `${damaged} damaged saved ${kind} left out`);
+}
+
 /** Restore from the durable document store at mount (crash/restart recovery). */
-async function restore(): Promise<void> {
+async function restore(log: PluginContext["log"]): Promise<void> {
   if (!store) return;
-  try {
-    const hit = await store.get(DOC_KEY);
-    const doc = hit?.doc as
-      | {
-          items?: Array<{ key: string; list: LibraryFileRecord[] }>;
-          ledger?: Array<{ k: string; v: ImportOutcome }>;
-          calendar?: CalendarEntry[];
-          schemes?: CompiledScheme[];
-        }
-      | undefined;
-    for (const it of doc?.items ?? []) libraryItems.set(it.key, [...it.list]);
-    for (const l of doc?.ledger ?? []) importLedger.set(l.k, l.v);
-    for (const c of doc?.calendar ?? []) calendarEntries.set(c.itemKey, c);
-    for (const s of doc?.schemes ?? []) if (!schemes.has(s.name)) schemes.set(s.name, s);
-  } catch {
-    /* corrupt snapshot: start clean rather than fail the mount */
+  // A failed read must stop the start: an empty start would replace the saved document at the next save.
+  const hit = await store.get(DOC_KEY);
+  const doc = hit?.doc as
+    | {
+        items?: Array<{ key: string; list: LibraryFileRecord[] }>;
+        ledger?: Array<{ k: string; v: ImportOutcome }>;
+        calendar?: CalendarEntry[];
+        schemes?: CompiledScheme[];
+        hashes?: unknown;
+      }
+    | undefined;
+  restoreEach("library items", doc?.items, (it) => libraryItems.set(it.key, it.list.map(record => ({ ...record, versionId: record.versionId ?? "default" }))), log);
+  restoreEach("imports", doc?.ledger, (l) => importLedger.set(l.k, { ...l.v, versionId: l.v.versionId ?? "default" }), log);
+  restoreEach("calendar entries", doc?.calendar, (c) => calendarEntries.set(c.itemKey, c), log);
+  // The built-in default is a fallback. An administrator can edit it like any other scheme.
+  for (const s of doc?.schemes ?? []) {
+    try {
+      schemes.set(s.name, { name: s.name, episodeTemplate: validateRenameTemplate(s.episodeTemplate),
+        movieTemplate: validateRenameTemplate(s.movieTemplate) });
+    } catch { /* Ignore a corrupt saved scheme without dropping the remaining ones. */ }
+  }
+  if (Array.isArray(doc?.hashes)) for (const entry of doc.hashes) {
+    if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string") hashCache.set(entry[0], entry[1]);
   }
 }
 
@@ -178,25 +238,25 @@ async function restore(): Promise<void> {
  * fires once at the matching point in the import path. Production runs
  * never set it, so behavior is unchanged.
  */
-function injectFault(name: string): void {
+function injectFault(name: string, stagingPath = ""): void {
   const cfg = process.env.TANTALAR_FAULT;
   if (cfg !== name) return;
   delete process.env.TANTALAR_FAULT;
+  // The import passes its own unique staging path; the armed path is a fallback.
+  const target = stagingPath || process.env.TANTALAR_FAULT_PATH || "";
   switch (name) {
     case "short-copy": {
       // Simulate a truncated staged copy: shrink it after the copy step.
-      const stagingPath = process.env.TANTALAR_FAULT_PATH ?? "";
-      if (stagingPath && existsSync(stagingPath)) truncateSync(stagingPath, 1);
+      if (target && existsSync(target)) truncateSync(target, 1);
       break;
     }
     case "corrupt-copy": {
       // Same size as the source but different bytes: defeats size checks,
       // forcing the staged-hash verification to catch it.
-      const p = process.env.TANTALAR_FAULT_PATH ?? "";
-      if (p && existsSync(p)) {
-        const buf = readFileSync(p);
+      if (target && existsSync(target)) {
+        const buf = readFileSync(target);
         buf[0] = buf[0] === 0x58 ? 0x59 : 0x58; // flip one byte, keep length
-        writeFileSync(p, buf);
+        writeFileSync(target, buf);
       }
       break;
     }
@@ -209,6 +269,7 @@ function injectFault(name: string): void {
 }
 
 interface ImportOutcome {
+  readonly versionId: string;
   readonly itemKey: string;
   readonly destinationPath: string;
   readonly method: ImportMethod;
@@ -223,12 +284,6 @@ interface PlannedImport {
   readonly existing?: LibraryFileRecord;
   readonly deduplicatedOutcome?: ImportOutcome;
   readonly persistDeduplication: boolean;
-}
-
-async function sha256File(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
 }
 
 /** True when `child` resolves inside `root` (both already realpaths). */
@@ -326,12 +381,78 @@ function plannedDestinationPath(root: string, candidate: string): string {
   return destination;
 }
 
-async function planImport(payload: Record<string, unknown>): Promise<PlannedImport> {
+/** dev:ino of a path, or null when it cannot be stated. */
+function inodeOf(path: string): string | null {
+  try {
+    const info = lstatSync(path, { bigint: true });
+    return info.isFile() ? `${info.dev}:${info.ino}` : null;
+  } catch { return null; }
+}
+
+async function hashExisting(path: string, reportProgress?: ReportProgress): Promise<string> {
+  const progress = new ProgressTracker(reportProgress);
+  if (!hashCache.lookup(path)) progress.start("hashing", statSync(path).size);
+  return hashWithCache(path, hashCache, progress);
+}
+
+/** Source facts that detect a change while the import reads the file. */
+interface SourceState { readonly dev: bigint; readonly ino: bigint; readonly size: bigint; readonly mtimeNs: bigint }
+
+function sourceState(path: string): SourceState {
+  const info = statSync(path, { bigint: true });
+  return { dev: info.dev, ino: info.ino, size: info.size, mtimeNs: info.mtimeNs };
+}
+
+/**
+ * Import identity of a new hardlink, in place of a hash of its bytes. Both names
+ * share the bytes, so reading them proves nothing. Without ctime, which link(2) changes.
+ */
+function hardlinkIdentity(source: SourceState): string {
+  return createHash("sha256").update(`hardlink:${source.dev}:${source.ino}:${source.size}:${source.mtimeNs}`).digest("hex");
+}
+
+function sharesInode(path: string, source: SourceState): boolean {
+  try {
+    const info = lstatSync(path, { bigint: true });
+    return info.dev === source.dev && info.ino === source.ino;
+  } catch { return false; }
+}
+
+function assertSourceUnchanged(path: string, before: SourceState): void {
+  const now = sourceState(path);
+  if (now.dev !== before.dev || now.ino !== before.ino || now.size !== before.size || now.mtimeNs !== before.mtimeNs) {
+    throw new ImportError("io_error", "Source file changed during import.");
+  }
+}
+
+/** Request facts that need no content reads. */
+interface PreparedImport {
+  readonly payload: Record<string, unknown>;
+  readonly itemKey: string;
+  readonly versionId: string;
+  readonly quality: string;
+  readonly title: string;
+  readonly mode: ImportMode;
+  readonly scheme: string;
+  readonly sourcePath: string;
+  readonly source: SourceState;
+  readonly root: string;
+  readonly renderedPath: string;
+  readonly target: string;
+  readonly catalogAuthoritative: boolean;
+  readonly existingPath: unknown;
+  /** Epoch ms before this attempt reads any content. Hashes read later are cached only for settled files. */
+  readonly readStartedAt: number;
+}
+
+function prepareImport(payload: Record<string, unknown>): PreparedImport {
   if (importRoots.length === 0) throw new ImportError("outside_root", "no import roots configured");
+  const readStartedAt = Date.now();
   const sourceInput = String(payload.sourcePath ?? "");
   if (!sourceInput) throw new ImportError("io_error", "sourcePath required");
   const itemKey = String(payload.itemKey ?? "");
   if (!itemKey) throw new ImportError("io_error", "itemKey required");
+  const versionId = String(payload.versionId ?? "default");
   const quality = String(payload.quality ?? "unknown");
   const title = String(payload.title ?? "");
   if (!title) throw new ImportError("io_error", "title required");
@@ -341,7 +462,7 @@ async function planImport(payload: Record<string, unknown>): Promise<PlannedImpo
   rejectSymlink(sourcePath);
   const sourceStat = statSync(sourcePath);
   if (!sourceStat.isFile()) throw new ImportError("io_error", "source must be a regular file");
-  const sourceHash = await sha256File(sourcePath);
+  const source = sourceState(sourcePath);
 
   const scheme = String(payload.scheme ?? "default");
   const compiledScheme = schemes.get(scheme);
@@ -350,20 +471,116 @@ async function planImport(payload: Record<string, unknown>): Promise<PlannedImpo
   if (!importRoots.includes(requestedRoot)) {
     throw new ImportError("outside_root", "destinationRoot is not a configured import root");
   }
-  const renderedPath = join(requestedRoot, renderFor(payload, compiledScheme)) + extname(sourcePath);
-  const prior = importLedger.get(`${itemKey}:${sourceHash}`);
+  const versionName = versionId === "default" ? "" : sanitizeName(String(payload.versionName ?? versionId));
+  const renderedPath = join(requestedRoot, renderFor(payload, compiledScheme))
+    + (versionName ? ` - ${versionName}` : "") + extname(sourcePath);
+  // Check new destinations before reading a potentially multi-gigabyte source.
+  // Existing files can still satisfy an idempotent retry without a write.
+  const target = plannedDestinationPath(requestedRoot, renderedPath);
+  if (!existsSync(target) || lstatSync(target).size !== sourceStat.size) {
+    let parent = dirname(target);
+    while (!existsSync(parent) && parent !== dirname(parent)) parent = dirname(parent);
+    try { accessSync(parent, constants.W_OK | constants.X_OK); }
+    catch { throw new ImportError("io_error", `Import destination is not writable: ${parent}`); }
+  }
+  // Kernel imports name the installed catalog file, or null when this version is empty.
+  const catalogAuthoritative = Object.hasOwn(payload, "existingPath");
+  const existingPath = typeof payload.existingPath === "string" && !existsSync(payload.existingPath) ? null : payload.existingPath;
+  return {
+    payload, itemKey, versionId, quality, title, mode, scheme, sourcePath, source,
+    root: requestedRoot, renderedPath, target, catalogAuthoritative, existingPath, readStartedAt,
+  };
+}
+
+/**
+ * A fresh import has no destination file, no installed file and no ledger
+ * entry that could redirect it, so it can hash while it copies.
+ */
+function isFreshImport(prep: PreparedImport): boolean {
+  if (pathExists(prep.target)) return false;
+  if (prep.catalogAuthoritative) return typeof prep.existingPath !== "string";
+  if (libraryItems.get(prep.itemKey)?.some(record => record.versionId === prep.versionId)) return false;
+  for (const outcome of importLedger.values()) {
+    if (outcome.itemKey === prep.itemKey && outcome.versionId === prep.versionId) return false;
+  }
+  return true;
+}
+
+function assertNotOtherVersion(destinationPath: string, itemKey: string, versionId: string): void {
+  // The history keeps the path of a deleted file. Only a file that exists can block its path.
+  if (!pathExists(destinationPath)) return;
+  for (const records of libraryItems.values()) for (const record of latestVersion(records)) {
+    if (record.destinationPath === destinationPath && (record.itemKey !== itemKey || record.versionId !== versionId)) {
+      throw new ImportError("collision", "destination belongs to another media version");
+    }
+  }
+}
+
+/**
+ * Hash the source and, when needed, the destination. Reviews always hash an
+ * occupied destination. Execution reads it only when the sizes are equal:
+ * a different size already proves different content.
+ */
+async function planImport(prep: PreparedImport, progress: ProgressTracker, needDestinationHash: boolean): Promise<PlannedImport> {
+  const { payload, itemKey, versionId, quality, title, mode, scheme, sourcePath, renderedPath, catalogAuthoritative, existingPath } = prep;
+  const requestedRoot = prep.root;
+  const hashesDestination = (path: string): boolean => {
+    try {
+      const info = lstatSync(path);
+      return info.isFile() && (needDestinationHash || BigInt(info.size) === prep.source.size);
+    } catch { return false; }
+  };
+  // One hashing phase with a fixed total. The destination depends on the
+  // source hash, so count the largest candidate; only one is read.
+  let destinationBytes = 0;
+  for (const outcome of [{ destinationPath: renderedPath }, ...importLedger.values()]) {
+    const candidate = outcome.destinationPath;
+    const own = candidate === renderedPath || ("itemKey" in outcome && outcome.itemKey === itemKey && outcome.versionId === versionId
+      && (!catalogAuthoritative || candidate === existingPath));
+    if (own && hashesDestination(candidate) && !hashCache.lookup(candidate)) destinationBytes = Math.max(destinationBytes, lstatSync(candidate).size);
+  }
+  // A retry of a hardlink import finds its own link at the destination and needs no read. Both names share the
+  // bytes, so the result keeps its first hash, also when a download client gave the file another time.
+  const linked = [...importLedger.values()].findLast(outcome => outcome.itemKey === itemKey && outcome.versionId === versionId
+    && sharesInode(!catalogAuthoritative || outcome.destinationPath === existingPath ? outcome.destinationPath : renderedPath, prep.source));
+  const sourceBytes = linked || hashCache.lookup(sourcePath) ? 0 : Number(prep.source.size);
+  if (sourceBytes + destinationBytes > 0) progress.start("hashing", sourceBytes + destinationBytes);
+  const sourceHash = linked ? linked.sourceHash : await hashWithCache(sourcePath, hashCache, progress);
+  const recorded = importLedger.get(ledgerKey(itemKey, versionId, sourceHash));
+  const prior = !catalogAuthoritative || recorded?.destinationPath === existingPath ? recorded : undefined;
   const destinationPath = plannedDestinationPath(requestedRoot, prior?.destinationPath ?? renderedPath);
   let destinationHash: string | null = null;
-  if (existsSync(destinationPath)) {
+  let destinationDiffers = false;
+  if (pathExists(destinationPath)) {
     rejectSymlink(destinationPath);
-    if (!statSync(destinationPath).isFile()) throw new ImportError("collision", "destination is not a regular file");
-    destinationHash = await sha256File(destinationPath);
+    const destinationStat = statSync(destinationPath);
+    if (!destinationStat.isFile()) throw new ImportError("collision", "destination is not a regular file");
+    if (hashesDestination(destinationPath)) {
+      // A hardlinked import shares the source inode, whose bytes were just hashed.
+      const sourceNow = statSync(sourcePath);
+      const sameInode = destinationStat.dev === sourceNow.dev && destinationStat.ino === sourceNow.ino;
+      destinationHash = sameInode ? sourceHash : await hashWithCache(destinationPath, hashCache, progress);
+    } else {
+      destinationDiffers = true;
+    }
   }
 
-  const existing = libraryItems.get(itemKey)?.at(-1);
+  const records = libraryItems.get(itemKey)?.filter(record => record.versionId === versionId);
+  const existing = catalogAuthoritative
+    ? records?.findLast(record => record.destinationPath === existingPath)
+    : records?.at(-1);
+  if (typeof existingPath === "string" && !existing) {
+    throw new ImportError("io_error", "The catalog's existing file was not registered.");
+  }
+  assertNotOtherVersion(destinationPath, itemKey, versionId);
+  const occupiedByOther = destinationDiffers || (destinationHash !== null && destinationHash !== sourceHash);
+  if (occupiedByOther && (!existing || existing.destinationPath !== destinationPath)) {
+    throw new ImportError("collision", "destination is occupied by another file");
+  }
   const deduplicatedOutcome = prior ?? (destinationHash === sourceHash
     ? {
         itemKey,
+        versionId,
         destinationPath,
         method: existing?.method ?? "copy",
         sourceHash,
@@ -383,6 +600,7 @@ async function planImport(payload: Record<string, unknown>): Promise<PlannedImpo
   const action: ImportPlan["action"] = deduplicatedOutcome ? "deduplicate" : existing ? "upgrade" : "import";
   const publicPlan: Omit<ImportPlan, "fingerprint"> = {
     itemKey,
+    versionId,
     sourcePath,
     destinationPath,
     sourceHash,
@@ -401,6 +619,7 @@ async function planImport(payload: Record<string, unknown>): Promise<PlannedImpo
     mode,
     action,
   };
+  // Only reviews and reviewed imports compare fingerprints; both always hash an occupied destination.
   const fingerprint = createHash("sha256").update(JSON.stringify({
     plan: publicPlan,
     destinationHash,
@@ -419,104 +638,109 @@ async function planImport(payload: Record<string, unknown>): Promise<PlannedImpo
   };
 }
 
-/** Atomic placement: write to temp name in dest dir, then fsync-rename in. */
-async function placeAtomically(src: string, dest: string, preferHardlink: boolean): Promise<ImportMethod> {
-  mkdirSync(dirname(dest), { recursive: true });
-  const tmp = join(dirname(dest), `.tantalar-${basename(dest)}.tmp-${process.pid}`);
-  try {
-    unlinkSync(tmp);
-  } catch {
-    /* absent is fine */
-  }
-  let method: ImportMethod = "copy";
-  if (preferHardlink) {
-    try {
-      linkSync(src, tmp);
-      method = "hardlink";
-    } catch {
-      // EXDEV / cross-device / unsupported → copy fallback.
-      method = "copy";
+/**
+ * Put the source bytes at `staging`: a hardlink when automatic mode allows
+ * it, else one streamed pass that copies and hashes. `knownHash` comes from
+ * a plan that already read the source; a copy must reproduce it. A new hardlink
+ * is not read, unless strict verification asks for it.
+ */
+async function stageSource(
+  src: string,
+  staging: string,
+  mode: ImportMode,
+  before: SourceState,
+  progress: ProgressTracker,
+  onCreated: () => void,
+  strict: boolean,
+  knownHash?: string,
+): Promise<{ method: ImportMethod; hash: string }> {
+  const size = Number(before.size);
+  if (mode === "automatic") {
+    // Look up before linking: link(2) changes the inode ctime.
+    const cached = knownHash ?? (strict ? hashCache.lookup(src) : undefined);
+    if (tryHardlink(src, staging)) {
+      onCreated();
+      let hash = cached;
+      if (!hash && strict) {
+        progress.start("hashing", size);
+        hash = await hashFile(staging, progress);
+      }
+      if (!hash) {
+        // A name for bytes that this process cannot read must not reach the library.
+        accessSync(staging, constants.R_OK);
+        hash = hardlinkIdentity(before);
+      }
+      assertSourceUnchanged(src, before);
+      return { method: "hardlink", hash };
     }
   }
-  if (method === "copy") await copyFile(src, tmp);
-  // Partial-copy guard: byte length must match before the rename lands.
-  if (statSync(tmp).size !== statSync(src).size)
-    throw new ImportError("io_error", "partial copy detected (size mismatch)");
-  renameSync(tmp, dest); // same-directory rename is atomic
-  return method;
+  ensureFreeSpace(dirname(staging), size);
+  progress.start("copying", size);
+  const copied = await copyWithHash(src, staging, progress, onCreated);
+  assertSourceUnchanged(src, before);
+  if (copied.bytes !== size) throw new ImportError("io_error", "partial copy detected (size mismatch)");
+  if (knownHash && copied.hash !== knownHash) throw new ImportError("io_error", "staged copy verification failed");
+  return { method: "copy", hash: copied.hash };
 }
 
-async function doImport(payload: Record<string, unknown>): Promise<ImportOutcome & { deduplicated: boolean }> {
-  const planned = await planImport(payload);
-  const { review, root, existing, deduplicatedOutcome, persistDeduplication } = planned;
-  const suppliedFingerprint = payload.reviewFingerprint;
-  if (suppliedFingerprint !== undefined && suppliedFingerprint !== review.fingerprint) {
-    throw new ImportError("review_stale", "import review changed; review again");
-  }
+function correlation(payload: Record<string, unknown>): { correlationId: string } | undefined {
+  return typeof payload.correlationId === "string" ? { correlationId: payload.correlationId } : undefined;
+}
 
-  const { itemKey, sourcePath: src, destinationPath: dest, sourceHash: hash, quality, mode } = review;
-  const ledgerKey = `${itemKey}:${hash}`;
-  if (deduplicatedOutcome) {
-    if (persistDeduplication) {
-      importLedger.set(ledgerKey, deduplicatedOutcome);
-      await persist();
+/**
+ * Stage, verify and publish one file. The destination appears only as a
+ * complete, verified file: new files through a no-clobber link or rename,
+ * upgrades through an atomic rename after the old bytes are preserved.
+ */
+async function placeImport(
+  prep: PreparedImport,
+  root: string,
+  dest: string,
+  progress: ProgressTracker,
+  existing?: LibraryFileRecord,
+  knownHash?: string,
+): Promise<ImportOutcome & { deduplicated: boolean }> {
+  const { payload, itemKey, versionId, quality, mode, sourcePath: src } = prep;
+  const corr = correlation(payload);
+  await emitFn?.(EventTypes.ImportStarted, { itemKey, sourcePath: src, quality }, corr);
+
+  // Upgrade safety: the only good copy is never deleted before replacement verification.
+  // A unique staging name per attempt: cleanup removes only the file this attempt created.
+  const staging = join(dirname(dest), `.tantalar-import-${randomUUID()}.${existing ? "upgrade-staging" : "partial"}`);
+  // dev:ino of the staging file this attempt created. Rollback removes the name only while it still holds that inode.
+  let created: string | null = null;
+  let published = false;
+  let preserved: Awaited<ReturnType<typeof preserveReplacedFile>> | undefined;
+  let firstCreated: string | undefined;
+  try {
+    // Create the destination directory tree first, then verify containment
+    // against real paths so a symlinked segment cannot escape.
+    firstCreated = mkdirSync(dirname(dest), { recursive: true });
+    if (plannedDestinationPath(root, dest) !== dest) {
+      throw new ImportError("path_escape", "resolved destination changed after review");
     }
-    return { ...deduplicatedOutcome, sourceHash: deduplicatedOutcome.sourceHash ?? hash, deduplicated: true };
-  }
-
-  const st = statSync(src);
-
-  await emitFn?.(
-    EventTypes.ImportStarted,
-    { itemKey, sourcePath: src, quality },
-    typeof payload.correlationId === "string" ? { correlationId: payload.correlationId } : undefined,
-  );
-
-  // Create the destination directory tree first, then verify containment
-  // against real paths so a symlinked segment cannot escape.
-  mkdirSync(dirname(dest), { recursive: true });
-  if (plannedDestinationPath(root, dest) !== dest) {
-    throw new ImportError("path_escape", "resolved destination changed after review");
-  }
-
-  // Upgrade safety: place the NEW file first under a temp sibling, verify
-  // it, then remove the old copy — the only good copy is never deleted
-  // before replacement verification.
-  const staging = dest + ".upgrade-staging";
-  let method: ImportMethod;
-  try {
-    unlinkSync(staging);
-  } catch {
-    /* absent ok */
-  }
-  try {
+    const { method, hash } = await stageSource(src, staging, mode, prep.source, progress, () => { created = inodeOf(staging); }, payload.strictVerification === true, knownHash);
+    injectFault("short-copy", staging);
+    injectFault("corrupt-copy", staging);
+    if (statSync(staging).size !== Number(prep.source.size)) {
+      throw new ImportError("io_error", existing ? "partial staged copy (size mismatch)" : "partial copy detected (size mismatch)");
+    }
+    // Upgrades always read the staged bytes back before they replace a file.
+    // New copies do so on request. A hardlink shares the source inode.
+    if (existing || (method === "copy" && payload.strictVerification === true)) {
+      progress.start("verifying", Number(prep.source.size));
+      if (await hashFile(staging, progress) !== hash) throw new ImportError("io_error", "staged copy verification failed");
+    }
+    injectFault("swap-fail");
     if (existing) {
-      // Stage via hardlink-or-copy to a staging name first.
-      if (mode === "copy") {
-        await copyFile(src, staging);
-        method = "copy";
-      } else {
-        try {
-          linkSync(src, staging);
-          method = "hardlink";
-        } catch {
-          await copyFile(src, staging);
-          method = "copy";
-        }
-      }
-      injectFault("short-copy");
-      injectFault("corrupt-copy");
-      if (statSync(staging).size !== st.size)
-        throw new ImportError("io_error", "partial staged copy (size mismatch)");
-      // Verify staged bytes match source before touching the old file.
-      if (await sha256File(staging) !== hash)
-        throw new ImportError("io_error", "staged copy verification failed");
       const replacedPath = existing.destinationPath;
-      injectFault("swap-fail");
-      preserveReplacedFile(root, replacedPath);
-      renameSync(staging, dest); // atomic swap-in of verified new bytes
+      preserved = await preserveReplacedFile(root, replacedPath, progress);
+      if (replacedPath === dest && !preserved.moved) renameSync(staging, dest); // atomic swap-in of verified new bytes
+      else publishNoClobber(staging, dest);
+      published = true;
       // Only now remove superseded copies that are NOT this destination.
-      if (replacedPath !== dest) {
+      // A moved file is already gone, and its old name can be an alias of the new one.
+      if (replacedPath !== dest && !preserved.moved) {
         try {
           unlinkSync(replacedPath);
         } catch {
@@ -524,33 +748,51 @@ async function doImport(payload: Record<string, unknown>): Promise<ImportOutcome
         }
       }
     } else {
-      method = await placeAtomically(src, dest, mode === "automatic");
+      publishNoClobber(staging, dest);
+      published = true;
     }
 
     const rec: LibraryFileRecord = {
       itemKey,
+      versionId,
       destinationPath: dest,
       method,
       quality,
       sourceHash: hash,
       importedAt: new Date().toISOString(),
     };
+    // Another title recorded this path before its file was deleted. The path now belongs to this item.
+    for (const [key, records] of libraryItems) {
+      const kept = records.filter(record => record.destinationPath !== dest || (record.itemKey === itemKey && record.versionId === versionId));
+      if (kept.length === records.length) continue;
+      if (kept.length) libraryItems.set(key, kept); else libraryItems.delete(key);
+    }
+    for (const [key, recorded] of [...importLedger]) {
+      if (recorded.destinationPath === dest && (recorded.itemKey !== itemKey || recorded.versionId !== versionId)) importLedger.delete(key);
+    }
     const list = libraryItems.get(itemKey) ?? [];
     list.push(rec);
     libraryItems.set(itemKey, list);
 
     const outcome: ImportOutcome = {
       itemKey,
+      versionId,
       destinationPath: dest,
       method,
       sourceHash: hash,
       upgraded: Boolean(existing),
       ...(existing ? { replacedPath: existing.destinationPath } : {}),
     };
-    importLedger.set(ledgerKey, outcome);
+    importLedger.set(ledgerKey(itemKey, versionId, hash), outcome);
+    // A retry of this import then needs no reads of a settled source or of
+    // the copy this attempt wrote. A hardlink shares the source inode, and
+    // link(2) just changed its ctime, so neither name is cached for it.
+    if (method === "copy") {
+      hashCache.remember(src, hash, prep.readStartedAt);
+      hashCache.rememberPublished(dest, hash);
+    }
     await persist();
 
-    const corr = typeof payload.correlationId === "string" ? { correlationId: payload.correlationId } : undefined;
     if (existing) {
       await emitFn?.(
         EventTypes.UpgradeReplaced,
@@ -560,25 +802,53 @@ async function doImport(payload: Record<string, unknown>): Promise<ImportOutcome
     }
     await emitFn?.(
       EventTypes.ImportCompleted,
-      { itemKey, destinationPath: dest, method, upgraded: outcome.upgraded },
+      {
+        itemKey, destinationPath: dest, method, upgraded: outcome.upgraded,
+        title: payload.title, quality, libraryId: payload.libraryId, libraryName: payload.libraryName,
+      },
       corr,
     );
     return { ...outcome, deduplicated: false };
   } catch (err) {
-    // Rollback: remove any staged leftovers; the original file was never
-    // removed before this point, so nothing else to restore.
-    try {
-      unlinkSync(staging);
-    } catch {
-      /* ok */
+    // Rollback: put the original file back when it is in the recycle bin,
+    // then remove staged leftovers.
+    if (!published) {
+      try { preserved?.undo(); } catch { /* The recycle bin keeps the original file. */ }
+      if (created !== null && inodeOf(staging) === created) removeQuietly(staging);
+      // Remove only the empty directories this attempt created; rmdir refuses non-empty ones.
+      for (let path = dirname(dest); firstCreated && isInside(firstCreated, path); path = dirname(path)) {
+        try { rmdirSync(path); } catch { break; }
+        if (path === firstCreated) break;
+      }
     }
-    await emitFn?.(
-      EventTypes.ImportFailed,
-      { itemKey, sourcePath: src, error: (err as Error).message },
-      typeof payload.correlationId === "string" ? { correlationId: payload.correlationId } : undefined,
-    );
+    await emitFn?.(EventTypes.ImportFailed, { itemKey, sourcePath: src, error: (err as Error).message }, corr);
     throw err;
   }
+}
+
+async function doImport(payload: Record<string, unknown>, progress: ProgressTracker): Promise<ImportOutcome & { deduplicated: boolean }> {
+  const prep = prepareImport(payload);
+  const suppliedFingerprint = payload.reviewFingerprint;
+  // Reviewed imports revalidate the full plan before any mutation.
+  if (suppliedFingerprint === undefined && isFreshImport(prep)) {
+    assertNotOtherVersion(prep.target, prep.itemKey, prep.versionId);
+    return placeImport(prep, prep.root, prep.target, progress);
+  }
+  const planned = await planImport(prep, progress, suppliedFingerprint !== undefined);
+  const { review, root, existing, deduplicatedOutcome, persistDeduplication } = planned;
+  if (suppliedFingerprint !== undefined && suppliedFingerprint !== review.fingerprint) {
+    throw new ImportError("review_stale", "import review changed; review again");
+  }
+
+  const { itemKey, versionId, destinationPath: dest, sourceHash: hash } = review;
+  if (deduplicatedOutcome) {
+    if (persistDeduplication) {
+      importLedger.set(ledgerKey(itemKey, versionId, hash), deduplicatedOutcome);
+      await persist();
+    }
+    return { ...deduplicatedOutcome, sourceHash: deduplicatedOutcome.sourceHash ?? hash, deduplicated: true };
+  }
+  return placeImport(prep, root, dest, progress, existing, hash);
 }
 
 const plugin: PluginDefinition = definePlugin({
@@ -587,7 +857,7 @@ const plugin: PluginDefinition = definePlugin({
     emitFn = async (type, payload, opts) => ctx.emit(type, payload, opts);
     store = ctx.storage ?? null;
     ensureRoots(ctx.config);
-    await restore();
+    await restore(ctx.log);
     ctx.log("info", "library importer mounted");
   },
   unmount(ctx) {
@@ -596,7 +866,8 @@ const plugin: PluginDefinition = definePlugin({
     ctx.log("info", "library importer unmounted");
   },
   handlers: {
-    [IMPORTER_CAPABILITY]: async (operation, payload) => {
+    // reportProgress is the agreed optional third argument; older SDKs omit it.
+    [IMPORTER_CAPABILITY]: async (operation: string, payload: Record<string, unknown>, reportProgress?: ReportProgress) => {
       switch (operation) {
         case "configure-roots":
           ensureRoots(payload);
@@ -613,7 +884,7 @@ const plugin: PluginDefinition = definePlugin({
         case "list-schemes":
           return { schemes: [...schemes.values()], roots: [...importRoots] };
         case "preview-rename": {
-          // TAN-022: live preview of the output path for a candidate scheme
+          // Live preview of the output path for a candidate scheme
           // and item without touching disk. Throws on an invalid template so
           // invalid schemes can never be saved by the caller.
           const kind = payload.kind === "movie" ? "movie" : "series";
@@ -630,10 +901,13 @@ const plugin: PluginDefinition = definePlugin({
           const ext = typeof payload.ext === "string" && payload.ext ? payload.ext : ".mkv";
           const root = typeof payload.destinationRoot === "string" ? realpathSync(payload.destinationRoot) : importRoots[0] ?? "(no import root configured)";
           if (payload.destinationRoot && !importRoots.includes(root)) throw new Error("Unknown library root.");
-          return { path: `${root}/${rel}${ext}`, scheme: schemeName, kind };
+          const versionName = kind === "movie" && String(payload.versionId ?? "default") !== "default"
+            ? sanitizeName(String(payload.versionName ?? payload.versionId)) : "";
+          const relativePath = `${rel}${versionName ? ` - ${versionName}` : ""}${ext}`;
+          return { path: `${root}/${relativePath}`, relativePath, scheme: schemeName, kind };
         }
         case "rename-plan": {
-          // TAN-022: bulk review — re-render every imported item under a
+          // Bulk review — re-render every imported item under a
           // candidate scheme and report which destinations would change.
           // Nothing moves; the result is reviewable before any bulk change.
           const schemeName = String(payload.scheme ?? "default");
@@ -641,19 +915,35 @@ const plugin: PluginDefinition = definePlugin({
           if (!scheme) throw new ImportError("invalid_template", `unknown scheme ${schemeName}`);
           const root = importRoots[0];
           if (!root) throw new ImportError("invalid_template", "no import root configured");
-          const plan: Array<{ itemKey: string; currentPath: string; newPath: string; changes: boolean }> = [];
+          const plan: Array<{ itemKey: string; versionId: string; currentPath: string; newPath: string; changes: boolean; error?: string }> = [];
+          const versionNames = payload.versionNames as Record<string, string> | undefined;
           for (const [itemKey, records] of libraryItems) {
-            const last = records.at(-1)!;
-            const kind = itemKey.startsWith("movie") ? "movie" : "series";
-            const title = itemKey.split(":").slice(1).join(":") || itemKey;
-            let newPath: string;
-            try {
-              const rel = renderFor({ kind, title, series: title, quality: last.quality }, scheme);
-              newPath = join(root, rel) + extname(last.destinationPath);
-            } catch (err) {
-              newPath = `(invalid under this scheme: ${(err as Error).message})`;
+            for (const last of latestVersion(records)) {
+              if (!existsSync(last.destinationPath)) continue;
+              const kind = itemKey.startsWith("movie") ? "movie" : "series";
+              const title = itemKey.split(":").slice(1).join(":") || itemKey;
+              let newPath = last.destinationPath, error: string | undefined;
+              try {
+                const rel = renderFor({ kind, title, series: title, quality: last.quality }, scheme);
+                const currentRoot = [...importRoots].sort((a, b) => b.length - a.length).find(value => last.destinationPath.startsWith(value + sep));
+                if (!currentRoot) throw new Error("File is outside the configured library roots.");
+                const versionName = kind === "movie" && last.versionId !== "default" ? versionNames?.[last.versionId] : "";
+                if (kind === "movie" && last.versionId !== "default" && !versionName) throw new Error("Version profile is unavailable. Restore the profile, then rename the file in Media > Matching > Rename.");
+                newPath = join(currentRoot, rel) + (versionName ? ` - ${sanitizeName(versionName)}` : "") + extname(last.destinationPath);
+              } catch (err) {
+                error = (err as Error).message;
+              }
+              plan.push({ itemKey, versionId: last.versionId, currentPath: last.destinationPath, newPath, changes: !error && newPath !== last.destinationPath, ...(error ? { error } : {}) });
             }
-            plan.push({ itemKey, currentPath: last.destinationPath, newPath, changes: newPath !== last.destinationPath });
+          }
+          const destinations = new Map<string, typeof plan>();
+          for (const item of plan) {
+            if (item.error) continue;
+            const group = destinations.get(item.newPath) ?? [];
+            group.push(item); destinations.set(item.newPath, group);
+          }
+          for (const group of destinations.values()) if (group.length > 1) {
+            for (const item of group) { item.error = "Two files map to the same destination."; item.changes = false; }
           }
           plan.sort((a, b) => a.itemKey.localeCompare(b.itemKey));
           return { scheme: schemeName, total: plan.length, changed: plan.filter((p) => p.changes).length, plan };
@@ -663,20 +953,67 @@ const plugin: PluginDefinition = definePlugin({
           if (payload.root && roots.length !== 1) throw new Error("Unknown library root.");
           return { entries: recycleEntries(roots, Number(payload.days ?? 7)).map(({ directory: _directory, ...entry }) => entry) };
         }
+        case "file-work-status": return { busy: pendingFileWork > 0 };
+        case "set-file-version": {
+          const deadlineAt = performance.now() + recoveryWaitMs(payload.waitMs);
+          if (payload.recovery) {
+            if (!Number.isFinite(deadlineAt) || !await waitForFileWork(deadlineAt)) return { busy: true };
+          } else if (pendingFileWork) return { busy: true };
+          return queueFileWork(async () => {
+            if (payload.recovery && performance.now() >= deadlineAt) return { busy: true };
+            const path = String(payload.path ?? "");
+            const versionId = String(payload.versionId ?? "");
+            if (!path || !versionId) throw new Error("File path and version are required.");
+            const previousItems = new Map(libraryItems);
+            const previousLedger = new Map(importLedger);
+            let updated = 0;
+            try {
+              for (const [key, records] of libraryItems) {
+                libraryItems.set(key, records.map(record => {
+                  if (record.destinationPath !== path) return record;
+                  updated++;
+                  return { ...record, versionId };
+                }));
+              }
+              for (const [key, outcome] of [...importLedger]) {
+                if (outcome.destinationPath !== path) continue;
+                importLedger.delete(key);
+                importLedger.set(ledgerKey(outcome.itemKey, versionId, outcome.sourceHash), { ...outcome, versionId });
+              }
+              await persist(true);
+              return { updated };
+            } catch (error) {
+              libraryItems.clear();
+              for (const [key, records] of previousItems) libraryItems.set(key, records);
+              importLedger.clear();
+              for (const [key, outcome] of previousLedger) importLedger.set(key, outcome);
+              throw error;
+            }
+          });
+        }
         case "register-existing": {
-          const itemKey = String(payload.itemKey ?? "");
-          if (!itemKey) throw new Error("Missing media identity.");
-          if (libraryItems.has(itemKey)) return { registered: false };
-          const path = assertInsideRoot(String(payload.path), importRoots, "existing file");
-          rejectSymlink(path);
-          if (!statSync(path).isFile()) throw new Error("Existing media is not a file.");
-          const record: LibraryFileRecord = { itemKey, destinationPath: path, quality: String(payload.quality ?? "unknown"), method: "copy", sourceHash: await sha256File(path), importedAt: new Date().toISOString() };
-          libraryItems.set(itemKey, [record]);
-          await persist();
-          return { registered: true };
+          return queueFileWork(async () => {
+            const itemKey = String(payload.itemKey ?? "");
+            if (!itemKey) throw new Error("Missing media identity.");
+            const versionId = String(payload.versionId ?? "default");
+            if (!existsSync(String(payload.path))) return { registered: false };
+            const path = assertInsideRoot(String(payload.path), importRoots, "existing file");
+            if (libraryItems.get(itemKey)?.filter(record => record.versionId === versionId).at(-1)?.destinationPath === path) return { registered: false };
+            rejectSymlink(path);
+            if (!statSync(path).isFile()) throw new Error("Existing media is not a file.");
+            const record: LibraryFileRecord = { itemKey, versionId, destinationPath: path, quality: String(payload.quality ?? "unknown"), method: "copy", sourceHash: await hashExisting(path, reportProgress), importedAt: new Date().toISOString() };
+            libraryItems.set(itemKey, [...(libraryItems.get(itemKey) ?? []), record]);
+            await persist();
+            return { registered: true };
+          });
         }
         case "rename-file": {
-          const work = importWork.then(async () => {
+          const deadlineAt = performance.now() + recoveryWaitMs(payload.waitMs);
+          if (payload.recovery) {
+            if (!Number.isFinite(deadlineAt) || !await waitForFileWork(deadlineAt)) return { busy: true };
+          } else if (payload.refuseBusy && pendingFileWork) return { busy: true };
+          return queueFileWork(async () => {
+            if (payload.recovery && performance.now() >= deadlineAt) return { busy: true };
             const root = realpathSync(String(payload.root));
             if (!importRoots.includes(root)) throw new Error("Unknown library root.");
             const source = assertInsideRoot(String(payload.source), [root], "rename source");
@@ -687,47 +1024,104 @@ const plugin: PluginDefinition = definePlugin({
             const info = statSync(path);
             const fingerprint = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`;
             if (!info.isFile() || fingerprint !== payload.fingerprint) throw new Error("File changed since preview. Create a new rename preview.");
+            const createdDirectories: Array<{ path: string; fingerprint: string }> = [];
+            if (payload.recovery && performance.now() >= deadlineAt) return { busy: true };
             if (source !== destination && existsSync(source)) {
-              mkdirSync(dirname(destination), { recursive: true });
+              let moved = false;
+              const firstCreated = mkdirSync(dirname(destination), { recursive: true });
+              if (firstCreated) {
+                for (let path = dirname(destination); ; path = dirname(path)) {
+                  const directory = lstatSync(path);
+                  createdDirectories.push({ path, fingerprint: `${directory.dev}:${directory.ino}` });
+                  if (path === firstCreated) break;
+                }
+              }
               if (plannedDestinationPath(root, destination) !== destination) throw new Error("Rename destination changed.");
               // link is atomic and refuses an occupied destination. Retry can recover between link and unlink.
               if (existsSync(destination)) {
                 rejectSymlink(destination);
                 const target = statSync(destination);
                 if (target.dev !== info.dev || target.ino !== info.ino) throw new Error("Rename destination already exists.");
-              } else linkSync(source, destination);
-              unlinkSync(source);
+                // Recovery requires two distinct directory entries. A case or folder
+                // alias can resolve to the source even when other hard links exist.
+                const from = statSync(dirname(source), { bigint: true });
+                const to = statSync(dirname(destination), { bigint: true });
+                if (from.dev === to.dev && from.ino === to.ino) {
+                  const entries = readdirSync(dirname(destination));
+                  if (basename(source) === basename(destination) || !entries.includes(basename(source)) || !entries.includes(basename(destination))) {
+                    throw new Error("Both paths refer to the same directory entry. The file was left in place.");
+                  }
+                }
+              } else {
+                try { linkSync(source, destination); }
+                catch (error) {
+                  if (!linkUnsupported(error)) throw error;
+                  // Without hard links, use a rename after a final check. A rename replaces an occupied destination.
+                  if (pathExists(destination)) throw new Error("Rename destination already exists.");
+                  renameSync(source, destination);
+                  moved = true;
+                }
+              }
+              if (!moved) unlinkSync(source);
             }
             for (const records of libraryItems.values()) for (let i = 0; i < records.length; i++) if (records[i]!.destinationPath === source) records[i] = { ...records[i]!, destinationPath: destination };
             for (const [key, outcome] of importLedger) if (outcome.destinationPath === source) importLedger.set(key, { ...outcome, destinationPath: destination });
             await persist();
-            return { destination };
+            return { destination, createdDirectories };
           });
-          importWork = work.then(() => undefined, () => undefined);
-          return work;
+        }
+        case "recycle-file": {
+          // A reviewed duplicate goes to the recycle bin, never to a permanent delete.
+          if (pendingFileWork) return { busy: true };
+          return queueFileWork(async () => {
+            const root = realpathSync(String(payload.root));
+            if (!importRoots.includes(root)) throw new Error("Unknown library root.");
+            const path = String(payload.path ?? "");
+            const previousItems = new Map(libraryItems);
+            const previousLedger = new Map(importLedger);
+            const recycled = await recycleFile(root, path, String(payload.fingerprint ?? ""), { path: String(payload.keepPath ?? ""), fingerprint: String(payload.keepFingerprint ?? "") }, new ProgressTracker(reportProgress));
+            let saved = false;
+            try {
+              // A ledger entry for a recycled path must not satisfy a later import.
+              for (const [key, records] of libraryItems) {
+                const kept = records.filter(record => record.destinationPath !== path);
+                if (kept.length === records.length) continue;
+                if (kept.length) libraryItems.set(key, kept); else libraryItems.delete(key);
+              }
+              for (const [key, outcome] of [...importLedger]) if (outcome.destinationPath === path) importLedger.delete(key);
+              await persist(true);
+              saved = true;
+              recycled.finish();
+            } catch (error) {
+              libraryItems.clear();
+              for (const [key, records] of previousItems) libraryItems.set(key, records);
+              importLedger.clear();
+              for (const [key, outcome] of previousLedger) importLedger.set(key, outcome);
+              recycled.restore();
+              if (saved) await persist();
+              throw error;
+            }
+            return { recycled: true, entryId: recycled.id };
+          });
         }
         case "recycle-cleanup": {
-          const work = importWork.then(() => {
+          return queueFileWork(() => {
             const roots = payload.root ? importRoots.filter(root => root === payload.root) : importRoots;
             if (payload.root && roots.length !== 1) throw new Error("Unknown library root.");
             return cleanupRecycleBin(roots, Number(payload.days ?? 7), Array.isArray(payload.entries) ? payload.entries : undefined);
           });
-          importWork = work.then(() => undefined, () => undefined);
-          return work;
         }
         case "review-import":
-          return (await planImport(payload)).review;
+          return (await planImport(prepareImport(payload), new ProgressTracker(reportProgress), true)).review;
         case "import": {
-          const work = importWork.then(() => doImport(payload));
-          importWork = work.then(() => undefined, () => undefined);
-          return work;
+          return queueFileWork(() => doImport(payload, new ProgressTracker(reportProgress)));
         }
         case "library": {
-          const out: Array<{ itemKey: string; path: string; quality: string; method: string; importedAt: string }> = [];
+          const out: Array<{ itemKey: string; versionId: string; path: string; quality: string; method: string; importedAt: string }> = [];
           for (const [key, records] of libraryItems) {
-            const last = records.at(-1)!;
-            out.push({
+            for (const last of latestVersion(records)) out.push({
               itemKey: key,
+              versionId: last.versionId,
               path: last.destinationPath,
               quality: last.quality,
               method: last.method,
@@ -741,6 +1135,7 @@ const plugin: PluginDefinition = definePlugin({
           const recs = libraryItems.get(key) ?? [];
           return {
             history: recs.map((r) => ({
+              versionId: r.versionId,
               path: r.destinationPath,
               quality: r.quality,
               method: r.method,
@@ -751,7 +1146,9 @@ const plugin: PluginDefinition = definePlugin({
         case "calendar": {
           // Calendar data derived from monitored media: callers register
           // monitored items via `register-monitored`; entries with dates.
-          const now = new Date().toISOString().slice(0, 10);
+          // The day where the server is (`TZ`), as in the series plugin.
+          const at = new Date();
+          const now = [at.getFullYear(), at.getMonth() + 1, at.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
           const all = [...calendarEntries.values()].sort((a, b) => a.date.localeCompare(b.date));
           const upcoming = payload.includePast ? all : all.filter((c) => c.date >= now);
           return { upcoming };

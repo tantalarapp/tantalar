@@ -1,0 +1,6 @@
+.tantalar-row-actions .mantine-Button-root { flex: 0 0 auto; }
+.tantalar-row-actions .mantine-Button-section[data-position="right"] { margin-inline-start: 6px; }
+@media (pointer: coarse) {
+  .tantalar-row-actions { gap: calc(var(--tantalar-space-unit, 4px) * 2); }
+  .tantalar-row-actions .mantine-Button-root { min-height: 44px; }
+}

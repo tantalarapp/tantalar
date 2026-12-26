@@ -23,3 +23,24 @@ it("notifies once per action, including identical repeated failures, with explic
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(show).toHaveBeenCalledTimes(2);
 });
+
+it("shows errors and warnings beside the action, and sends success to the log only", () => {
+  const view = render(<ActionNotice message="The indexer did not answer." title="Indexer test" severity="error" />);
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toContain("Indexer test");
+  expect(alert.textContent).toContain("The indexer did not answer.");
+  expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ severity: "error", inline: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss Indexer test" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  view.rerender(<ActionNotice message="The indexer did not answer." title="Indexer test" severity="error" revision={1} />);
+  expect(screen.getByRole("alert")).toBeTruthy();
+
+  view.rerender(<ActionNotice message="Saved." title="Indexer test" severity="success" revision={2} />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(show).toHaveBeenLastCalledWith(expect.not.objectContaining({ inline: true }));
+
+  view.rerender(<ActionNotice message="Sign out failed." title="Account" severity="error" revision={3} inline={false} />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(show).toHaveBeenLastCalledWith(expect.not.objectContaining({ inline: true }));
+});

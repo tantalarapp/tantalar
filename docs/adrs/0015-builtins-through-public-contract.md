@@ -1,7 +1,8 @@
 # ADR-0015 — Built-ins use the public plugin contract
 
-Status: Accepted · 2026-08-22 · Phase 0
-Locked decision from the Tantalar implementation graph.
+Status: Accepted · 2026-08-22
+
+Implementation: core contains logic for specific services today, for example for qBittorrent, SABnzbd, TMDB, Trakt and Simkl.
 
 ## Context
 
@@ -13,4 +14,4 @@ Core contains no tracker-specific, downloader-specific, media-provider-specific,
 
 ## Consequences
 
-Builders implement against this contract without inventing alternatives. Changing this decision requires a superseding ADR.
+Changing this decision requires a superseding ADR.

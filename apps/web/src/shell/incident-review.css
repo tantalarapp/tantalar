@@ -1,0 +1,76 @@
+/* Incident dismissal controls for Overview and System Health. */
+
+.incident-dismiss,
+.health-section-action {
+  min-height: 2rem;
+  padding: 0 0.25rem;
+  border: 0;
+  border-radius: calc(var(--tantalar-radius-md, 8px) - 4px);
+  background: transparent;
+  color: var(--tantalar-color-text-dimmed);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: color 150ms ease, transform 150ms ease;
+}
+
+.incident-dismiss:hover,
+.health-section-action:hover { color: var(--tantalar-color-text); }
+.incident-dismiss:active,
+.health-section-action:active { transform: scale(0.96); }
+
+.incident-dismiss:focus-visible,
+.health-section-action:focus-visible {
+  outline: 2px solid var(--tantalar-color-primary, #4d8df6);
+  outline-offset: 2px;
+}
+
+/* Overview: Dismiss all sits inside the row, before the chevron, so chevrons stay in one column. */
+.desk-rows__item--aside { position: relative; }
+.desk-rows__item--aside .desk-row__body { margin-inline-end: 5.5rem; }
+.desk-rows__item--aside .incident-dismiss {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: 1.25rem;
+  translate: 0 -50%;
+}
+
+/* Headings that take focus after a dismissal are not controls. */
+:is(#overview-heading, #overview-problems-heading, #health-problems-heading, #health-recent-incidents):focus { outline: none; }
+
+/* Dialog: Dismiss under each incident. */
+.incident-list .incident-dismiss { justify-self: start; margin-inline-start: -0.25rem; }
+
+/* System Health: the action column holds View details and Dismiss. */
+.health-table:has(.health-incident-row) .health-table__header,
+.health-table__row.health-incident-row {
+  grid-template-columns: minmax(8rem, 1fr) minmax(10rem, 1.4fr) minmax(7rem, 0.8fr) 10rem;
+}
+.health-incident-row .health-table__action { gap: 1rem; white-space: nowrap; }
+.health-incident-row .health-table__detail { display: grid; gap: 0.125rem; }
+.health-incident-row__subject { color: var(--tantalar-color-text); }
+
+.health-table-section__heading .health-section-action { margin-inline-start: auto; align-self: baseline; min-height: 1.5rem; color: var(--tantalar-color-primary, #4d8df6); }
+.health-table-section__heading .health-section-action:hover { color: var(--tantalar-color-text); }
+.health-table-section__heading:has(.health-section-action) p { margin-inline-start: auto; }
+.health-table-section__heading:has(.health-section-action) .health-section-action { margin-inline-start: 0; }
+
+.incident-dismiss-error { color: var(--tantalar-color-danger, #e5484d); }
+
+@media (max-width: 48rem) {
+  .health-table__row.health-incident-row { grid-template-columns: minmax(0, 1fr) auto; }
+  /* Actions take their own line, so the time and title keep the width. */
+  .health-incident-row .health-table__detail { grid-column: 1 / -1; }
+  .health-incident-row .health-table__action { grid-column: 1 / -1; grid-row: 3; justify-content: flex-start; }
+  .health-incident-row .health-table__action button { min-height: 2.5rem; }
+  .health-table-section__heading:has(.health-section-action) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 1rem; }
+  .health-table-section__heading:has(.health-section-action) p { grid-column: 1; grid-row: 2; margin-inline-start: 0; }
+  .health-table-section__heading:has(.health-section-action) .health-section-action { grid-column: 2; grid-row: 1 / span 2; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .incident-dismiss, .health-section-action { transition: none; }
+  .incident-dismiss:active, .health-section-action:active { transform: none; }
+}

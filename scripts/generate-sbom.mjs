@@ -88,6 +88,8 @@ const bom = {
 
 mkdirSync("artifacts", { recursive: true });
 writeFileSync("artifacts/sbom.json", `${JSON.stringify(bom, null, 2)}\n`);
+// A release file holds no folder of the machine that built it.
+for (const packages of Object.values(licenseGroups)) for (const pkg of packages) delete pkg.paths;
 writeFileSync("artifacts/licenses.json", `${JSON.stringify(licenseGroups, null, 2)}\n`);
 const summary = Object.entries(licenseGroups)
   .map(([license, packages]) => `${license}: ${packages.length}`)

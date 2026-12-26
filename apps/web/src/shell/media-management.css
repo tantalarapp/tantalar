@@ -1,4 +1,4 @@
-.release-page { width: min(100%, 72rem); min-width: 0; }
+.release-page { width: min(100%, 72rem); min-width: 0; margin-inline: auto; }
 .media-back { color: var(--tantalar-color-text-dimmed); font-size: 0.8rem; text-decoration: none; width: fit-content; }
 .media-back:hover { color: var(--tantalar-color-text); text-decoration: underline; }
 .release-heading { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: 1.25rem; align-items: start; max-width: 54rem; }
@@ -19,12 +19,189 @@
 .media-tags summary:focus-visible, .release-row summary:focus-visible { outline: 2px solid var(--tantalar-color-primary); outline-offset: 3px; }
 .media-tags ul { list-style: none; padding: 0; margin-block: 0.5rem; }
 .media-tags li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--tantalar-color-border); padding-block: 0.25rem; }
-.local-files { max-width: 60rem; min-width: 0; }
+/* The Files grid fills the wide Control column, like the page heading above it. */
+.local-files { display: grid; gap: calc(var(--tantalar-space-unit, 4px) * 2); min-width: 0; }
+.local-files__views { justify-self: start; }
+@media (max-width: 40em) { .local-files__views { justify-self: stretch; } }
+.local-files .tantalar-explorer[data-view="list"] .tantalar-explorer__field[data-action] { margin-inline-start: 0; }
+/* An older saved layout can put Match beyond the right edge of the table. */
+.local-files .tantalar-grid-table [data-action] {
+  position: sticky !important;
+  inset-inline-end: 0;
+  background: var(--tantalar-color-surface);
+  z-index: 1;
+}
+/* Counts come from the whole catalog. A wanted title without a file is not an unmatched file. */
+.library-match {
+  --match-u: var(--tantalar-space-unit, 4px);
+  display: grid; gap: calc(var(--match-u) * 3); max-width: 44rem; margin-block-end: calc(var(--match-u) * 3);
+  font-size: 0.875rem; color: var(--tantalar-color-text-dimmed, #9aa0b4); font-variant-numeric: tabular-nums;
+}
+.library-match__rate { margin: 0; }
+.library-match strong { color: var(--tantalar-color-text, #eef0f6); font-weight: 600; }
+.library-match__retry { display: grid; gap: calc(var(--match-u) * 2); }
+.library-match__scope { max-width: 65ch; }
+.library-match__progress { display: grid; gap: calc(var(--match-u) * 2); color: var(--tantalar-color-text, #eef0f6); }
+.library-match__current {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: var(--match-u) calc(var(--match-u) * 2);
+  align-items: center;
+}
+@media (max-width: 40em) {
+  .library-match__current { grid-template-columns: auto minmax(0, 1fr); }
+  .library-match__current [translate="no"] { grid-column: 2; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .library-match__current .mantine-Loader-root::after { animation: none; }
+}
+/* File cells: the readable name first, the full path below it. */
+.local-file-name { display: grid; gap: var(--tantalar-space-unit, 4px); min-width: 0; }
+.local-file-name__title { display: flex; flex-wrap: wrap; align-items: baseline; gap: calc(var(--tantalar-space-unit, 4px) * 2); color: var(--tantalar-color-text); font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+.local-file-name__episode { color: var(--tantalar-color-text-dimmed); font-weight: 400; font-variant-numeric: tabular-nums; }
+.local-file-name__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8rem; font-weight: 400; color: var(--tantalar-color-text-dimmed); }
+/* List and card views have room to show the whole path. */
+.tantalar-explorer__item .local-file-name__path { white-space: normal; overflow-wrap: anywhere; }
 .local-file-row { border-top: 1px solid var(--tantalar-color-border); padding-block: 0.8rem; }
 .local-file-path { overflow-wrap: anywhere; font-size: 0.8rem; color: var(--tantalar-color-text-dimmed); }
-.local-file-identify { padding-block: 1rem; max-width: 48rem; }
+.local-file-identify { max-width: 48rem; }
+.local-file-identify__details { flex: 1; min-width: 0; }
+.local-file-identify__search { flex: 1 1 16rem; }
+.local-file-identify__error { color: var(--tantalar-color-danger); }
+.local-file-identify__conflict {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--tantalar-color-warning, #f5a524) 45%, transparent);
+  border-radius: var(--mantine-radius-md);
+}
+/* The local title of one file: a quiet last resort under the search results. */
+.local-title { padding-top: 0.75rem; border-top: 1px solid var(--mantine-color-default-border); }
+.local-title--open { display: grid; gap: 0.75rem; }
+.local-title__name { flex: 1 1 14rem; }
+.local-title__year { flex: 0 0 8rem; }
+.local-title__existing { display: grid; gap: 0.5rem; padding: 0.75rem; border: 1px solid color-mix(in srgb, var(--tantalar-color-warning, #f5a524) 45%, transparent); border-radius: var(--mantine-radius-md); scroll-margin-block: 1rem 6rem; }
+.local-file-identify__files { display: grid; gap: 0.25rem; margin: 0; font-size: var(--mantine-font-size-sm); }
+.local-file-identify__files > div { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: 0.75rem; }
+.local-file-identify__files dt { color: var(--mantine-color-dimmed); }
+.local-file-identify__files dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 40em) {
+  .local-file-identify__files > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}
 @media (max-width: 40em) {
   .release-heading { grid-template-columns: 4.5rem minmax(0, 1fr); gap: 0.75rem; }
   .release-heading h1 { font-size: 1.35rem; }
   .release-row { gap: 0.75rem; }
+}
+
+.release-heading__copy { min-width: 0; }
+.release-heading__facts { font-variant-numeric: tabular-nums; }
+.release-heading__tags { display: flex; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit, 4px) * 2); margin-top: calc(var(--tantalar-space-unit, 4px) * 3); }
+.release-heading__tags:empty { display: none; }
+
+/* One line above the results: the copy on disk, the target and the next step. File facts open below it. */
+.release-current {
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 3);
+  min-height: calc(var(--tantalar-space-unit, 4px) * 12);
+  padding: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 3);
+  border: 1px solid var(--tantalar-color-border, #2c3143); border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface, #191c27); font-size: 0.875rem;
+}
+.release-current__state { color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.release-current__action, .release-current__details > .tantalar-disclosure__toggle { margin-inline-start: auto; }
+/* The toggle stays in the summary line; its content takes the full width below. */
+.release-current__details { display: contents; }
+.release-current__details > .tantalar-disclosure__content { flex-basis: 100%; min-width: 0; }
+.release-current__files { display: grid; gap: calc(var(--tantalar-space-unit, 4px) * 2); margin: 0; padding: 0; list-style: none; }
+.release-current__files li {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline;
+  gap: calc(var(--tantalar-space-unit, 4px) * 1) calc(var(--tantalar-space-unit, 4px) * 3);
+}
+.release-current__name { min-width: 0; overflow-wrap: anywhere; }
+.release-current__library { color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.release-current__note { margin: calc(var(--tantalar-space-unit, 4px) * 2) 0 0; max-width: 65ch; color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+
+.release-eligibility {
+  display: flex; flex-wrap: wrap; align-items: baseline; min-width: 0; white-space: normal;
+  gap: calc(var(--tantalar-space-unit, 4px) * 1) calc(var(--tantalar-space-unit, 4px) * 2);
+}
+/* As with quality tags, the border and fill carry the colour and the text keeps the theme colour. */
+.release-eligibility__state { white-space: nowrap; }
+.release-eligibility__state[data-accepted="true"] {
+  border-color: color-mix(in srgb, var(--tantalar-color-success, #46a758) 60%, var(--tantalar-color-border, #2c3143));
+  background: color-mix(in srgb, var(--tantalar-color-success, #46a758) 14%, var(--tantalar-color-surface-raised, #222634));
+}
+.release-eligibility__state[data-accepted="false"] {
+  border-color: color-mix(in srgb, var(--tantalar-color-danger, #e5484d) 60%, var(--tantalar-color-border, #2c3143));
+  background: color-mix(in srgb, var(--tantalar-color-danger, #e5484d) 14%, var(--tantalar-color-surface-raised, #222634));
+}
+.release-eligibility ul { flex: 1 1 9rem; min-width: 0; margin: 0; padding: 0; list-style: none; color: var(--tantalar-color-text-dimmed, #9aa0b4); font-size: 0.8125rem; line-height: 1.4; }
+.release-eligibility li { display: inline; }
+.release-eligibility li + li::before { content: " · "; }
+.release-page .tantalar-explorer[data-view="list"] .tantalar-explorer__field:has(.release-eligibility) { flex: 1 1 16rem; }
+
+.release-override { display: grid; gap: calc(var(--tantalar-space-unit, 4px) * 3); font-size: 0.875rem; line-height: 1.45; }
+.release-override p { margin: 0; text-wrap: pretty; }
+.release-override ul { margin: calc(var(--tantalar-space-unit, 4px) * 1) 0 0; padding-inline-start: calc(var(--tantalar-space-unit, 4px) * 5); }
+.release-override__name { font-weight: 600; overflow-wrap: anywhere; }
+.release-override__facts { color: var(--tantalar-color-text-dimmed, #9aa0b4); font-variant-numeric: tabular-nums; }
+.media-tags { display: grid; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
+
+@media (max-width: 40em) {
+  .release-current__files li { grid-template-columns: auto minmax(0, 1fr); }
+  .release-current__library { grid-column: 2; }
+}
+/* Managed titles: the rate and one link to Matching on one line, wrapping on a phone. */
+.library-match.library-match__summary {
+  display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: var(--match-u) calc(var(--match-u) * 4); margin-block: 0;
+}
+
+/* Suspected duplicates: a quiet warning tag on the file name, and a two-sided comparison before any removal. */
+.local-file-name__duplicate {
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.5;
+  padding: 0 calc(var(--tantalar-space-unit, 4px) * 1.5);
+  border: 1px solid color-mix(in srgb, var(--tantalar-color-warning) 40%, var(--tantalar-color-border));
+  border-radius: var(--tantalar-radius-sm, 4px);
+  color: var(--tantalar-color-warning);
+}
+.local-file-actions { display: flex; flex-wrap: wrap; gap: var(--tantalar-space-unit, 4px); }
+/* The comparison sits in a side pane or inside one search result, so it follows its own width, not the screen. */
+.duplicate-compare { --dup-u: var(--tantalar-space-unit, 4px); min-width: 0; container-type: inline-size; }
+.duplicate-compare__folder, .duplicate-compare__confirm { overflow-wrap: anywhere; }
+.duplicate-compare__files { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(var(--dup-u) * 2); }
+.duplicate-compare__file {
+  display: grid; align-content: start; gap: var(--dup-u); min-width: 0;
+  padding: calc(var(--dup-u) * 3);
+  border: 1px solid var(--tantalar-color-border);
+  border-radius: var(--mantine-radius-md);
+}
+.duplicate-compare__file[data-role="remove"] { border-color: color-mix(in srgb, var(--tantalar-color-danger) 45%, var(--tantalar-color-border)); }
+/* The whole card is the choice of the file to keep. The radio stays in the accessibility tree and the tab order. */
+.duplicate-compare__file { position: relative; cursor: pointer; transition: border-color 150ms ease-out, transform 120ms ease-out; -webkit-tap-highlight-color: transparent; }
+/* A press on the other card answers at once, also on a phone without hover. */
+.duplicate-compare__file[data-role="remove"]:active { transform: scale(0.99); }
+.duplicate-compare__file[data-role="keep"] { cursor: default; }
+.duplicate-compare__choice { position: absolute; inset-block-start: 0; inset-inline-start: 0; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
+.duplicate-compare__file:has(.duplicate-compare__choice:focus-visible) { outline: 2px solid var(--tantalar-color-primary, #c4f000); outline-offset: 2px; }
+@media (hover: hover) {
+  .duplicate-compare__file[data-role="remove"]:hover { border-color: color-mix(in srgb, var(--tantalar-color-danger) 75%, var(--tantalar-color-border)); }
+}
+@media (prefers-reduced-motion: reduce) { .duplicate-compare__file { transition: none; } .duplicate-compare__file[data-role="remove"]:active { transform: none; } }
+.duplicate-compare__name { overflow-wrap: anywhere; }
+.duplicate-compare__facts { display: grid; gap: var(--dup-u); margin: 0; font-size: var(--mantine-font-size-sm); font-variant-numeric: tabular-nums; }
+.duplicate-compare__facts > span { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); gap: calc(var(--dup-u) * 2); color: var(--tantalar-color-text-dimmed); overflow-wrap: anywhere; }
+/* A long folder takes the whole width of its card. */
+.duplicate-compare__facts > [data-stacked] { grid-template-columns: minmax(0, 1fr); gap: 0; }
+/* A value that differs from the other file takes the primary text colour. */
+.duplicate-compare__facts [data-changed] > :last-child { color: var(--tantalar-color-text); font-weight: 600; }
+.duplicate-compare__error, .duplicate-compare__result { display: grid; gap: calc(var(--tantalar-space-unit, 4px) * 2); overflow-wrap: anywhere; }
+.local-file-identify__error, .local-file-identify__conflict, .duplicate-compare, .duplicate-compare__error, .duplicate-compare__result { scroll-margin-block: 1rem 6rem; }
+.duplicate-compare__warnings { margin: 0; padding-inline-start: 1rem; font-size: var(--mantine-font-size-sm); color: var(--tantalar-color-warning); }
+@container (max-width: 28rem) {
+  .duplicate-compare__files { grid-template-columns: minmax(0, 1fr); }
 }

@@ -1,5 +1,5 @@
 /**
- * Correlation-chain assembly for the Activity/Trajectory view (story 25).
+ * Correlation-chain assembly for the Activity/Trajectory view.
  * Pure functions over event envelopes: group a replayed slice of the log
  * into per-correlationId chains and derive a human-readable decision
  * narrative ("why did it grab this release?").

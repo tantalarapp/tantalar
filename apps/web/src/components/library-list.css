@@ -1,0 +1,135 @@
+/* Compact library list for Setup. Hairlines between rows only; spacing on the 4px token unit. */
+.tantalar-library-list {
+  --library-list-unit: var(--tantalar-space-unit, 4px);
+  container-type: inline-size;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+}
+
+.tantalar-library-list__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: calc(var(--library-list-unit) * 4);
+  row-gap: calc(var(--library-list-unit) * 3);
+  align-items: center;
+  padding-block: calc(var(--library-list-unit) * 3);
+}
+
+.tantalar-library-list__row + .tantalar-library-list__row {
+  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+}
+
+.tantalar-library-list__main {
+  display: grid;
+  gap: var(--library-list-unit);
+  min-width: 0;
+}
+
+.tantalar-library-list__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: calc(var(--library-list-unit) * 2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tantalar-library-list__path {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--tantalar-color-text, #eef0f6);
+  overflow-wrap: anywhere;
+}
+
+.tantalar-library-list__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: calc(var(--library-list-unit) * 4);
+  row-gap: var(--library-list-unit);
+}
+
+.tantalar-library-list__access {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--library-list-unit) * 1.5);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+}
+
+.tantalar-library-list__access svg {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+
+.tantalar-library-list__access[data-tone="success"] svg {
+  color: light-dark(var(--mantine-color-green-8), var(--mantine-color-green-4));
+}
+
+/* Yellow text fails contrast on a light surface, so only the icon carries the warning colour. */
+.tantalar-library-list__access[data-tone="warning"] {
+  color: var(--tantalar-color-text, #eef0f6);
+}
+
+.tantalar-library-list__access[data-tone="warning"] svg {
+  color: light-dark(var(--mantine-color-yellow-8), var(--mantine-color-yellow-4));
+}
+
+.tantalar-library-list__access[data-tone="error"] {
+  color: light-dark(var(--mantine-color-red-9), var(--mantine-color-red-4));
+}
+
+.tantalar-library-list__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--library-list-unit);
+}
+
+/* Quiet row actions use the primary text colour, so they keep 4.5:1 contrast in light mode. */
+.tantalar-library-list__actions .tantalar-library-list__action:not(:disabled, [data-disabled]) {
+  color: var(--tantalar-color-text, #eef0f6);
+}
+
+.tantalar-library-list__actions .tantalar-library-list__remove:not(:disabled, [data-disabled]) {
+  color: light-dark(var(--mantine-color-red-9), var(--mantine-color-red-3));
+}
+
+/* A disabled text button stays text, without a filled box. */
+.tantalar-library-list__actions .mantine-Button-root:is(:disabled, [data-disabled]) {
+  background: transparent;
+}
+
+.tantalar-library-list__detail {
+  grid-column: 1 / -1;
+}
+
+.tantalar-library-list__filter {
+  max-width: 24rem;
+}
+
+/* Narrow panels: actions move under the row text and keep their order. */
+@container (max-width: 36rem) {
+  .tantalar-library-list__row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--library-list-unit);
+  }
+
+  .tantalar-library-list__actions {
+    justify-content: flex-start;
+    gap: 0;
+    margin-inline-start: calc(var(--library-list-unit) * -2);
+  }
+
+  /* Phones: a 44px hit area for each row action. */
+  .tantalar-library-list__status .mantine-Button-root,
+  .tantalar-library-list__actions .mantine-Button-root {
+    min-height: 44px;
+  }
+}

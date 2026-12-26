@@ -1,5 +1,5 @@
 /**
- * TMDB wire adapter (TAN-016). Pure functions: build query URLs and parse
+ * TMDB wire adapter. Pure functions: build query URLs and parse
  * trimmed TMDB API responses into the neutral MediaMetadata contract.
  * No network here; the plugin owns fetching through an injectable transport.
  * An optional direct-provider API key never appears in parsed output or errors.
@@ -16,7 +16,7 @@ export interface TmdbSearchMovie {
 }
 
 interface TmdbMovieDetails extends TmdbSearchMovie {
-  credits?: { cast?: Array<{ name?: string }>; crew?: Array<{ name?: string; job?: string }> };
+  credits?: { cast?: Array<{ name?: string; profile_path?: string | null }>; crew?: Array<{ name?: string; job?: string }> };
   original_title?: string;
   tagline?: string;
   runtime?: number | null;
@@ -26,6 +26,7 @@ interface TmdbMovieDetails extends TmdbSearchMovie {
   vote_average?: number;
   vote_count?: number;
   backdrop_path?: string | null;
+  images?: { logos?: Array<{ file_path?: string | null; iso_639_1?: string | null }> };
   imdb_id?: string | null;
   external_ids?: {
     imdb_id?: string | null;
@@ -48,6 +49,7 @@ export interface TmdbSearchShow {
   overview?: string;
   first_air_date?: string;
   poster_path?: string | null;
+  origin_country?: string[];
 }
 
 export interface TmdbEpisode {
@@ -78,6 +80,12 @@ function finishUrl(url: URL, apiKey: string, locale?: string): string {
   return url.toString();
 }
 
+export function popularUrls(baseUrl: string, apiKey: string, kind: "movie" | "series", locale: string) {
+  const section = kind === "movie" ? "movie" : "tv";
+  const url = (path: string) => finishUrl(new URL(`${baseUrl.replace(/\/$/, "")}/${path}`), apiKey, locale);
+  return [url(`${section}/popular`), url(`genre/${section}/list`)] as const;
+}
+
 export function movieSearchUrl(baseUrl: string, apiKey: string, query: string, year?: number, locale?: string): string {
   const u = new URL(`${baseUrl.replace(/\/$/, "")}/search/movie`);
   u.searchParams.set("query", query);
@@ -85,20 +93,32 @@ export function movieSearchUrl(baseUrl: string, apiKey: string, query: string, y
   return finishUrl(u, apiKey, locale);
 }
 
-export function showSearchUrl(baseUrl: string, apiKey: string, query: string, locale?: string): string {
+export function showSearchUrl(baseUrl: string, apiKey: string, query: string, locale?: string, year?: number): string {
   const u = new URL(`${baseUrl.replace(/\/$/, "")}/search/tv`);
   u.searchParams.set("query", query);
+  if (year !== undefined) u.searchParams.set("first_air_date_year", String(year));
   return finishUrl(u, apiKey, locale);
 }
 
-export function showDetailsUrl(baseUrl: string, apiKey: string, tmdbId: number, locale?: string): string {
+/** Adds the title logos in the language of the locale and in English to a details request. */
+function appendLogos(u: URL, append: string, locale?: string): void {
+  u.searchParams.set("append_to_response", `${append},images`);
+  u.searchParams.set("include_image_language", [...new Set([locale?.slice(0, 2) || "en", "en"])].join(","));
+}
+
+/** With `credits`, the series cast comes in the same response (TMDB `credits.cast`, the current billed cast). */
+export function showDetailsUrl(baseUrl: string, apiKey: string, tmdbId: number, locale?: string, credits = false, logos = false): string {
   const u = new URL(`${baseUrl.replace(/\/$/, "")}/tv/${encodeURIComponent(String(tmdbId))}`);
+  if (logos) appendLogos(u, "credits", locale);
+  else if (credits) u.searchParams.set("append_to_response", "credits");
   return finishUrl(u, apiKey, locale);
 }
 
-export function movieDetailsUrl(baseUrl: string, apiKey: string, tmdbId: number, locale?: string): string {
+export function movieDetailsUrl(baseUrl: string, apiKey: string, tmdbId: number, locale?: string, logos = false): string {
   const u = new URL(`${baseUrl.replace(/\/$/, "")}/movie/${encodeURIComponent(String(tmdbId))}`);
-  u.searchParams.set("append_to_response", "external_ids,release_dates,credits");
+  const append = "external_ids,release_dates,credits";
+  if (logos) appendLogos(u, append, locale);
+  else u.searchParams.set("append_to_response", append);
   return finishUrl(u, apiKey, locale);
 }
 
@@ -112,6 +132,30 @@ function date(value: unknown): string | null {
 
 function path(value: unknown): string | null {
   return typeof value === "string" && /^\/[A-Za-z0-9_./-]+$/.test(value) ? value : null;
+}
+
+/** The first logo in the language of the locale, else the first English one. TMDB lists the best rated first. Only PNG: apps cannot show SVG. */
+function logoPath(images: TmdbMovieDetails["images"], locale: string): string | null {
+  const logos = (Array.isArray(images?.logos) ? images.logos : []).filter((logo) => path(logo?.file_path)?.endsWith(".png"));
+  const logo = logos.find((item) => item.iso_639_1 === locale.slice(0, 2)) ?? logos.find((item) => item.iso_639_1 === "en");
+  return path(logo?.file_path);
+}
+
+/** Billed order, one entry per name, with the provider's headshot path when it has one. */
+/** The same limit as `actors`, so every listed actor can have a portrait. */
+export const CAST_LIMIT = 100;
+function castMembers(cast: unknown): Array<{ name: string; profilePath: string | null }> {
+  if (!Array.isArray(cast)) return [];
+  const seen = new Set<string>();
+  const members: Array<{ name: string; profilePath: string | null }> = [];
+  for (const person of cast as Array<{ name?: unknown; profile_path?: unknown }>) {
+    const name = text(person?.name);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    members.push({ name, profilePath: path(person?.profile_path) });
+    if (members.length >= CAST_LIMIT) break;
+  }
+  return members;
 }
 
 function movieCertification(movie: TmdbMovieDetails, locale: string): string | null {
@@ -161,6 +205,7 @@ export function movieSnapshot(
     runtimeMinutes: typeof movie.runtime === "number" && Number.isFinite(movie.runtime) && movie.runtime > 0 ? Math.trunc(movie.runtime) : null,
     genres: [...new Set((movie.genres ?? []).map((genre) => text(genre.name)).filter((name): name is string => name !== null))],
     actors: Array.isArray(movie.credits?.cast) ? [...new Set(movie.credits.cast.map(person => text(person?.name)).filter((name): name is string => name !== null))].slice(0, 100) : [],
+    cast: castMembers(movie.credits?.cast),
     directors: Array.isArray(movie.credits?.crew) ? [...new Set(movie.credits.crew.filter(person => person?.job === "Director").map(person => text(person.name)).filter((name): name is string => name !== null))].slice(0, 20) : [],
     certification: movieCertification(movie, options.locale),
     status: text(movie.status),
@@ -169,6 +214,8 @@ export function movieSnapshot(
     voteCount: typeof movie.vote_count === "number" && Number.isFinite(movie.vote_count) && movie.vote_count > 0 ? Math.trunc(movie.vote_count) : 0,
     posterPath,
     backdropPath,
+    // Absent when the provider did not send images, so an unknown logo differs from no logo.
+    ...(movie.images ? { logoPath: logoPath(movie.images, options.locale) } : {}),
     ...(posterPath ? { artworkUrl: imageUrl(posterPath) } : {}),
     externalIds,
     provider: "tmdb",
@@ -190,7 +237,11 @@ export function seriesSnapshot(payload: unknown, options: Parameters<typeof movi
     ...show, title: show.name, original_title: show.original_name, release_date: show.first_air_date,
     runtime: Array.isArray(show.episode_run_time) ? show.episode_run_time.find(value => Number.isInteger(value) && value > 0 && value <= 10_000) : null,
   }, options);
-  return snapshot ? { ...snapshot, kind: "series", lastAirDate: date(show.last_air_date) } : null;
+  return snapshot ? { ...snapshot, kind: "series", lastAirDate: date(show.last_air_date), ...originCountry(show) } : null;
+}
+
+function originCountry(show: TmdbSearchShow): { originCountry?: string[] } {
+  return Array.isArray(show.origin_country) ? { originCountry: show.origin_country.filter(code => typeof code === "string" && /^[A-Z]{2}$/.test(code)) } : {};
 }
 
 export interface TmdbSearchHit {
@@ -200,6 +251,8 @@ export interface TmdbSearchHit {
   year: number | null;
   airDate?: string;
   artworkUrl?: string;
+  /** ISO 3166-1 codes of a show's origin, e.g. ["US"]. Shows only. */
+  originCountry?: string[];
 }
 
 export function movieHits(payload: unknown): TmdbSearchHit[] {
@@ -233,6 +286,7 @@ export function showHits(payload: unknown): TmdbSearchHit[] {
           year: hit.first_air_date ? Number(hit.first_air_date.slice(0, 4)) : null,
           ...(hit.first_air_date ? { airDate: hit.first_air_date } : {}),
           ...(imageUrl(hit.poster_path) ? { artworkUrl: imageUrl(hit.poster_path) } : {}),
+          ...originCountry(hit),
         }]
       : [],
   );

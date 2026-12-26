@@ -15,14 +15,24 @@ vi.mock("../src/api", () => ({
     bootstrapStatus: vi.fn().mockResolvedValue({ required: false }),
     onboarding: vi.fn().mockResolvedValue({ steps: {}, complete: true }),
     diagnostics: vi.fn(),
+    uiPreferences: vi.fn(),
+    saveUiPreferences: vi.fn().mockResolvedValue({ saved: true }),
+    managedMediaPage: vi.fn().mockResolvedValue({ items: [], total: 0, tags: [] }),
+    catalogPage: vi.fn().mockResolvedValue({ items: [], page: 1, pageSize: 40, total: 0, totalPages: 1 }),
+    searchMedia: vi.fn().mockResolvedValue({ candidates: [] }),
+    managedIdentities: vi.fn().mockResolvedValue({ items: [] }),
+    metadataStatus: vi.fn().mockResolvedValue({ provider: "tmdb", state: "ready", mode: "hosted", configured: true, directKeyConfigured: false }),
+    profileAlbum: vi.fn().mockResolvedValue({ canManage: false, pictures: [], hiddenDefaults: [] }),
   },
 }));
 
 vi.mock("../src/theme/engine", () => ({
+  useTheme: () => ({ saved: null, preview: null, scheme: "dark", activeThemeId: null, setScheme: vi.fn() }),
   ThemeEngineProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
 
 vi.mock("../src/pages/ProductPages", () => ({
+  clearCatalogQueries: vi.fn(),
   HomePage: () => <div data-testid="home-page">Media home</div>,
   CalendarPage: () => <div data-testid="calendar-page">Upcoming</div>,
   CatalogPage: ({ heading }: { heading: string }) => <div>{heading}</div>,
@@ -36,10 +46,12 @@ vi.mock("../src/pages/MediaActivityPage", () => ({
   ),
 }));
 
-vi.mock("../src/pages/PlayerPage", () => ({ PlayerPage: () => <div>Player</div> }));
+vi.mock("../src/pages/PlayerPage", () => ({ PlayerPage: ({ back }: { back?: { label: string; onBack: () => void } }) => <div>Player{back ? <button type="button" onClick={back.onBack}>{back.label}</button> : null}</div> }));
 vi.mock("../src/shell/OperationsViews", () => ({
   AcquisitionControl: ({ activeSection }: { activeSection?: string }) => <div>Acquisition view: {activeSection}</div>,
-  DiscoveryView: () => <div data-testid="discover-page">Discover titles</div>,
+  DiscoveryView: ({ discoverRequest }: { discoverRequest?: { query?: string } }) => (
+    <div data-testid="discover-page">Discover titles{discoverRequest?.query ? ` for ${discoverRequest.query}` : ""}</div>
+  ),
   ManagedTitlesControl: () => <div>Managed titles view</div>,
   MetadataControl: () => <div>Metadata control</div>,
   PlaybackControl: () => <div>Playback control</div>,
@@ -60,7 +72,7 @@ vi.mock("../src/admin/views", () => ({
   QueueView: () => <div>Queue view</div>,
   WantedView: () => <div>Wanted view</div>,
   HistoryView: () => <div>History view</div>,
-  PluginsView: () => <div>Extensions view</div>,
+  PluginsView: () => <div>Plugins view</div>,
   UsersView: () => <div>Users view</div>,
   AuditView: () => <div>Audit view</div>,
   ActivityView: () => <div>Automation view</div>,
@@ -70,6 +82,10 @@ vi.mock("../src/admin/views", () => ({
 }));
 
 import { App, hashFor, parseHash } from "../src/App";
+// The app loads these pages on demand. Load them before the tests, not inside a timed wait.
+import "../src/shell/ControlSurface";
+import "../src/pages/ProfilePage";
+import { clearCatalogQueries } from "../src/pages/ProductPages";
 import { api } from "../src/api";
 import { ErrorBoundary } from "../src/shell/ErrorBoundary";
 import { diagnosticsFixture } from "./diagnostics-fixture";
@@ -105,6 +121,9 @@ beforeAll(() => {
 beforeEach(() => {
   desktopViewport = false;
   navigationStorage.clear();
+  vi.mocked(api.uiPreferences).mockReset().mockResolvedValue({ preferences: {} });
+  // The Media header switch is a SegmentedControl, which measures itself.
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => navigationStorage.get(key) ?? null,
     setItem: (key: string, value: string) => navigationStorage.set(key, value),
@@ -127,8 +146,52 @@ afterEach(() => {
 });
 
 describe("Media and Control shell", () => {
+  it("opens Control for administrators and saves a personal start page without leaving Control", async () => {
+    renderApp();
+    await screen.findByTestId("control-page-overview");
+    fireEvent.click(screen.getByRole("button", { name: "Edit profile for admin" }));
+    const select = await screen.findByLabelText("Start page");
+    expect((select as HTMLSelectElement).value).toBe("control");
+    fireEvent.change(select, { target: { value: "media" } });
+    await waitFor(() => expect(api.saveUiPreferences).toHaveBeenCalledWith("admin-1", { startPage: "media" }));
+    await waitFor(() => expect((select as HTMLSelectElement).value).toBe("media"));
+    expect(window.location.hash).toBe("#/admin/account");
+    expect(screen.getByRole("navigation", { name: "Control navigation" })).toBeTruthy();
+  });
+
+  it("honours Media at the root and preserves explicit Control links", async () => {
+    vi.mocked(api.uiPreferences).mockResolvedValue({ preferences: { startPage: "media" } });
+    renderApp();
+    await screen.findByTestId("home-page");
+    cleanup();
+    window.location.hash = "#/admin/media/discover";
+    renderApp();
+    await screen.findByTestId("discover-page");
+  });
+
+  it("keeps Control as the start page if Media is disabled", async () => {
+    vi.mocked(api.uiPreferences).mockResolvedValue({ preferences: { startPage: "media" } });
+    vi.mocked(api.onboarding).mockResolvedValue({ steps: {}, complete: true, mediaEnabled: false });
+    renderApp();
+    await screen.findByTestId("control-page-overview");
+    expect(screen.queryByTestId("home-page")).toBeNull();
+  });
+
+  it("always starts viewers in Media and hides the administrator choice", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    vi.mocked(api.me).mockResolvedValue({ user: { id: "viewer-1", username: "viewer", role: "viewer" } });
+    renderApp();
+    await screen.findByTestId("home-page");
+    fireEvent.click(screen.getByRole("button", { name: "Edit profile for viewer" }));
+    await screen.findByTestId("profile-page");
+    expect(window.location.hash).toBe("#/profile");
+    expect(screen.getByRole("heading", { level: 1, name: "Your account" })).toBeTruthy();
+    expect(screen.queryByLabelText("Start page")).toBeNull();
+  });
+
   it("keeps account actions beside compact notifications in the navigation footer", async () => {
     desktopViewport = true;
+    window.location.hash = "#/home";
     renderApp();
     await screen.findByTestId("home-page");
     const brand = within(screen.getByRole("banner")).getByRole("link", { name: "Tantalar home" });
@@ -148,15 +211,41 @@ describe("Media and Control shell", () => {
     fireEvent.click(within(await screen.findByRole("dialog", { name: "Sign out of Tantalar?" })).getByRole("button", { name: "Sign out", exact: true }));
     await waitFor(() => expect(api.logout).toHaveBeenCalled());
     expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(clearCatalogQueries).toHaveBeenCalled();
   });
   it("maps stable media and nested Control hash routes", () => {
+    expect(parseHash("#/library")).toEqual({ name: "movies" });
     expect(parseHash("#/home")).toEqual({ name: "home" });
+    for (const hash of ["/admin/acquisition/downloads?tab=wanted", "/admin/jobs?tab=recycle", "/admin/jobs?tab=runs"]) {
+      expect(hashFor(parseHash(`#${hash}`))).toEqual(hash);
+    }
+    // Renames moved from Jobs to Matching. Old File maintenance links open Rename and keep a library.
+    expect(parseHash("#/admin/jobs?tab=files")).toEqual({ name: "admin", area: "media", child: "matching", matching: { tab: "rename" } });
+    expect(hashFor(parseHash("#/admin/jobs?tab=files&libraryId=tv%2Barchive"))).toBe("/admin/media/matching?tab=rename&libraryId=tv%2Barchive");
     expect(parseHash("#/discover")).toEqual({ name: "admin", area: "media", child: "discover" });
     expect(parseHash("#/admin/media/discover")).toEqual({ name: "admin", area: "media", child: "discover" });
     expect(parseHash("#/admin/media/managed")).toEqual({ name: "admin", area: "media", child: "managed" });
+    // Edit on a managed title opens its own page. The link keeps a section and survives a reload.
+    expect(parseHash("#/admin/media/managed/movie/movie-tmdb%2F9001?section=artwork")).toEqual({ name: "admin", area: "media", child: "managed", manage: { kind: "movie", id: "movie-tmdb/9001", section: "artwork" } });
+    expect(parseHash("#/admin/media/managed/series/series-1?section=nonsense")).toEqual({ name: "admin", area: "media", child: "managed", manage: { kind: "series", id: "series-1" } });
+    expect(parseHash("#/admin/media/managed/movie/%E0%A4%A")).toEqual({ name: "admin", area: "media", child: "managed" });
+    expect(hashFor({ name: "admin", area: "media", child: "managed", manage: { kind: "movie", id: "movie-tmdb/9001", section: "files" } })).toBe("/admin/media/managed/movie/movie-tmdb%2F9001?section=files");
+    // Matching: tabs, the Files filter, one file's match pane and the Rename library survive a reload.
+    expect(parseHash("#/admin/media/matching")).toEqual({ name: "admin", area: "media", child: "matching" });
+    expect(parseHash("#/admin/media/matching?tab=files")).toEqual({ name: "admin", area: "media", child: "matching" });
+    expect(parseHash("#/admin/media/matching?tab=issues")).toEqual({ name: "admin", area: "media", child: "matching", matching: { tab: "issues" } });
+    expect(parseHash("#/admin/media/matching?tab=nonsense&match=maybe")).toEqual({ name: "admin", area: "media", child: "matching" });
+    expect(parseHash("#/admin/media/matching?file=existing%3Aab%2Fc")).toEqual({ name: "admin", area: "media", child: "matching", matching: { fileId: "existing:ab/c" } });
+    for (const hash of ["/admin/media/matching", "/admin/media/matching?match=unmatched", "/admin/media/matching?tab=issues",
+      "/admin/media/matching?tab=rename&libraryId=tv-1", "/admin/media/matching?file=existing%3Aab"]) {
+      expect(hashFor(parseHash(`#${hash}`))).toEqual(hash);
+    }
+    expect(hashFor({ name: "admin", area: "media", child: "matching", matching: { tab: "rename", libraryId: "lib 1" } })).toBe("/admin/media/matching?tab=rename&libraryId=lib+1");
     expect(parseHash("#/admin/acquisition")).toEqual({ name: "admin", area: "acquisition" });
     expect(parseHash("#/admin/acquisition/torrent")).toEqual({ name: "admin", area: "acquisition", child: "torrent" });
     expect(parseHash("#/admin/system/appearance")).toEqual({ name: "admin", area: "system", child: "appearance" });
+    // The Media switch moved into Playback; the old link still opens it.
+    expect(parseHash("#/admin/system/frontend")).toEqual({ name: "admin", area: "playback" });
     expect(parseHash("#/admin/audit")).toEqual({ name: "admin", area: "audit" });
     expect(parseHash("#/admin/audit/trajectories")).toEqual({ name: "admin", area: "audit", child: "trace" });
     expect(parseHash("#/admin/acquisition/not-real")).toEqual({ name: "admin", area: "acquisition" });
@@ -167,7 +256,66 @@ describe("Media and Control shell", () => {
     expect(hashFor({ name: "admin", area: "audit", child: "trace" })).toBe("/admin/audit/trace");
   });
 
+  it("carries a Discover search in the hash", () => {
+    expect(parseHash("#/admin/media/discover?q=The%20Odyssey%20%26%20more")).toEqual({ name: "admin", area: "media", child: "discover", query: "The Odyssey & more" });
+    expect(parseHash("#/admin/media/discover?q=")).toEqual({ name: "admin", area: "media", child: "discover" });
+    expect(parseHash("#/admin/media/managed?q=Ignored")).toEqual({ name: "admin", area: "media", child: "managed" });
+    expect(hashFor({ name: "admin", area: "media", child: "discover", query: "The Odyssey & more" })).toBe("/admin/media/discover?q=The%20Odyssey%20%26%20more");
+    expect(parseHash(`#${hashFor({ name: "admin", area: "media", child: "discover", query: "Amélie / 2001?" })}`))
+      .toEqual({ name: "admin", area: "media", child: "discover", query: "Amélie / 2001?" });
+  });
+
+  it("searches from the Control header and opens Discover with the text", async () => {
+    desktopViewport = true;
+    window.location.hash = "#/admin";
+    renderApp();
+    await screen.findByTestId("control-page-overview");
+    const search = screen.getByRole("combobox", { name: "Search titles and settings" });
+    fireEvent.change(search, { target: { value: "The Odyssey" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(await screen.findByText("Discover titles for The Odyssey")).toBeTruthy();
+    expect(window.location.hash).toBe("#/admin/media/discover?q=The%20Odyssey");
+  });
+
+  it("keeps the header search out of Media", async () => {
+    window.location.hash = "#/home";
+    renderApp();
+    await screen.findByTestId("home-page");
+    expect(screen.queryByRole("combobox", { name: "Search titles and settings" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Search titles and settings" })).toBeNull();
+  });
+
+  it("maps favourites, playlists and playlist playback routes", () => {
+    expect(parseHash("#/favourites")).toEqual({ name: "favourites" });
+    expect(parseHash("#/playlists")).toEqual({ name: "playlists" });
+    expect(parseHash("#/playlists/pl_a%2Fb")).toEqual({ name: "playlist", playlistId: "pl_a/b" });
+    expect(parseHash("#/watch/f1?playlist=pl_1")).toEqual({ name: "player", fileId: "f1", playlistId: "pl_1" });
+    expect(parseHash("#/watch/f1")).toEqual({ name: "player", fileId: "f1" });
+    expect(hashFor({ name: "playlist", playlistId: "pl_a/b" })).toBe("/playlists/pl_a%2Fb");
+    expect(hashFor({ name: "player", fileId: "f 1", playlistId: "pl_1" })).toBe("/watch/f%201?playlist=pl_1");
+    expect(hashFor({ name: "player", fileId: "f1" })).toBe("/watch/f1");
+  });
+
+  it("opens mobile groups without navigating until the user picks a page", async () => {
+    window.location.hash = "#/admin";
+    renderApp();
+    const menu = await screen.findByRole("button", { name: "Navigation menu" });
+    fireEvent.click(menu);
+    const media = screen.getByTestId("control-nav-media");
+    fireEvent.click(media);
+    expect(window.location.hash).toBe("#/admin");
+    expect(media.getAttribute("aria-expanded")).toBe("true");
+    expect(menu.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByTestId("control-nav-acquisition"));
+    expect(media.getAttribute("aria-expanded")).toBe("false");
+    expect(menu.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByTestId("control-nav-acquisition-indexers"));
+    expect(window.location.hash).toBe("#/admin/acquisition/indexers");
+    expect(menu.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("keeps personal activity in Media and administration in Control", async () => {
+    desktopViewport = true;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith("/api/v1/onboarding")) {
@@ -179,12 +327,13 @@ describe("Media and Control shell", () => {
       return new Response(null, { status: 404 });
     }));
 
+    window.location.hash = "#/home";
     renderApp();
     await screen.findByTestId("home-page");
 
     expect(screen.queryByTestId("nav-settings")).toBeNull();
     expect(screen.queryByTestId("nav-discover")).toBeNull();
-    expect(screen.getByTestId("nav-admin").textContent).toContain("Control");
+    expect(screen.queryByTestId("nav-admin")).toBeNull();
     await screen.findByText("0.0.1 Alpha");
 
     fireEvent.click(screen.getByTestId("nav-activity"));
@@ -195,15 +344,25 @@ describe("Media and Control shell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Resume fixture" }));
     await screen.findByText("Player");
+    // The player fills the window: no header, navigation or account footer.
+    expect(screen.queryByRole("navigation", { name: "Media navigation" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Edit profile for/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back to My activity" }));
+    await screen.findByTestId("activity-page");
+    expect(window.location.hash).toBe("#/activity");
 
-    fireEvent.click(screen.getByTestId("nav-admin"));
+    fireEvent.click(await screen.findByRole("button", { name: /Edit profile for/ }));
+    fireEvent.click(await screen.findByTestId("nav-admin"));
     await screen.findByTestId("control-page-overview");
     expect(screen.getByRole("navigation", { name: "Control navigation" })).toBeTruthy();
     for (const area of ["overview", "media", "acquisition", "extensions", "people", "audit", "system"]) {
       expect(screen.getByTestId(`control-nav-${area}`)).toBeTruthy();
     }
 
+    // A group heading only opens its pages. The page opens from the list.
     fireEvent.click(screen.getByTestId("control-nav-media"));
+    expect(window.location.hash).toBe("#/admin");
+    fireEvent.click(screen.getByTestId("control-nav-media-discover"));
     await screen.findByTestId("discover-page");
     expect(window.location.hash).toBe("#/admin/media/discover");
     expect(screen.getByTestId("control-nav-media-discover")).toBeTruthy();
@@ -218,6 +377,8 @@ describe("Media and Control shell", () => {
     expect(window.location.hash).toBe("#/admin/media/metadata");
 
     fireEvent.click(screen.getByTestId("control-nav-acquisition"));
+    expect(window.location.hash).toBe("#/admin/media/metadata");
+    fireEvent.click(screen.getByTestId("control-nav-acquisition-indexers"));
     await screen.findByTestId("control-page-acquisition");
     expect(screen.getByText("Acquisition view: indexers")).toBeTruthy();
     expect(window.location.hash).toBe("#/admin/acquisition/indexers");
@@ -228,6 +389,7 @@ describe("Media and Control shell", () => {
     expect(window.location.hash).toBe("#/admin/acquisition/torrent");
 
     fireEvent.click(screen.getByTestId("control-nav-audit"));
+    fireEvent.click(screen.getByTestId("control-nav-audit-log"));
     await screen.findByTestId("control-page-audit");
     expect(screen.getByText("Audit view")).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Audit log" })).toBeTruthy();
@@ -268,6 +430,14 @@ describe("Media and Control shell", () => {
     await waitFor(() => expect(window.location.hash).toBe("#/admin/audit/trace"));
   });
 
+  it("redirects the old Media switch link to Playback", async () => {
+    window.location.hash = "#/admin/system/frontend";
+    renderApp();
+
+    expect(await screen.findByRole("switch", { name: "Enable Tantalar Media" })).toBeTruthy();
+    await waitFor(() => expect(window.location.hash).toBe("#/admin/playback"));
+  });
+
   it("resumes incomplete onboarding after an existing administrator signs in", async () => {
     vi.mocked(api.me)
       .mockReset()
@@ -292,8 +462,9 @@ describe("Media and Control shell", () => {
     expect(screen.queryByTestId("home-page")).toBeNull();
   });
 
-  it("persists the desktop icon rail and sends collapsed groups to their main route", async () => {
+  it("persists the desktop icon rail and opens a rail group's pages without a route change", async () => {
     desktopViewport = true;
+    window.location.hash = "#/home";
     renderApp();
     await screen.findByTestId("home-page");
 
@@ -309,11 +480,19 @@ describe("Media and Control shell", () => {
     expect(document.querySelector(".tantalar-nav-header")).toBe(navigationHeader);
     expect(screen.getByTestId("nav-home").textContent).toBe("");
 
-    fireEvent.click(screen.getByTestId("nav-admin"));
+    fireEvent.click(screen.getByRole("button", { name: /Edit profile for/ }));
+    fireEvent.click(await screen.findByTestId("nav-admin"));
     await screen.findByTestId("control-page-overview");
-    fireEvent.click(screen.getByTestId("control-nav-acquisition"));
-    expect(window.location.hash).toBe("#/admin/acquisition");
-    expect(screen.queryByTestId("control-nav-acquisition-torrent")).toBeNull();
+    const railGroup = screen.getByTestId("control-nav-acquisition");
+    fireEvent.click(railGroup);
+    expect(window.location.hash).toBe("#/admin");
+    expect(railGroup.getAttribute("aria-haspopup")).toBe("menu");
+    fireEvent.click(await waitFor(() => {
+      const item = document.querySelector<HTMLElement>('[data-testid="control-nav-acquisition-torrent"]');
+      if (!item) throw new Error("rail menu is not open");
+      return item;
+    }));
+    expect(window.location.hash).toBe("#/admin/acquisition/torrent");
 
     cleanup();
     renderApp();
@@ -329,6 +508,7 @@ describe("Media and Control shell", () => {
 
   it("keeps the mobile drawer expanded even when the desktop preference is collapsed", async () => {
     localStorage.setItem("tantalar.navigation.collapsed.admin-1", "true");
+    window.location.hash = "#/home";
     renderApp();
     await screen.findByTestId("home-page");
 

@@ -1,5 +1,6 @@
+import { TANTALAR_RELEASE } from "../apps/server/src/version.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, cleanupTempDirectories } from "./support/temp-directory.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrate, openDatabase, type Db } from "@tantalar/db";
@@ -52,8 +53,10 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await app.close();
-  await db.destroy();
+  try {
+    await app.close();
+    await db.destroy();
+  } finally { cleanupTempDirectories(); }
 });
 
 async function post(path: string, body?: unknown, headers: Record<string, string> = {}) {
@@ -70,7 +73,7 @@ describe("HTTP auth boundaries", () => {
     expect(health.status).toBe(200);
     expect(await health.json()).toMatchObject({
       ok: true,
-      version: { version: "0.0.1-alpha.1", label: "0.0.1 Alpha", channel: "alpha" },
+      version: TANTALAR_RELEASE,
     });
     const ready = await fetch(`${address}/readyz`);
     expect(ready.status).toBe(200);
@@ -78,7 +81,7 @@ describe("HTTP auth boundaries", () => {
 
     const version = await fetch(`${address}/api/v1/version`);
     expect(version.status).toBe(200);
-    expect(await version.json()).toMatchObject({ version: "0.0.1-alpha.1", label: "0.0.1 Alpha" });
+    expect(await version.json()).toMatchObject(TANTALAR_RELEASE);
   });
 
   it("login sets opaque session + CSRF cookies; wrong password rejected", async () => {
@@ -90,9 +93,62 @@ describe("HTTP auth boundaries", () => {
     const setCookie = res.headers.getSetCookie?.() ?? [];
     cookieRef.current = setCookie.map((c) => c.split(";")[0]).join("; ");
     const sessionCookie = setCookie.find((c) => c.startsWith("tantalar_session="));
+    const csrfCookie = setCookie.find((c) => c.startsWith("tantalar_csrf="));
     expect(sessionCookie).toMatch(/HttpOnly/i);
     expect(sessionCookie).toMatch(/SameSite=Lax/i);
+    expect(sessionCookie).not.toMatch(/Max-Age=/i);
+    expect(sessionCookie).not.toMatch(/Expires=/i);
+    expect(csrfCookie).not.toMatch(/Max-Age=/i);
+    expect(csrfCookie).not.toMatch(/Expires=/i);
     csrfTokenRef.current = ((await res.json()) as { csrfToken: string }).csrfToken;
+  });
+
+  it("login with rememberMe sets persistent session and CSRF cookies and logout clears them with Path=/", async () => {
+    const res = await post("/api/v1/auth/login", {
+      username: "admin",
+      password: "password-admin-1",
+      rememberMe: true,
+    });
+    expect(res.status).toBe(200);
+    const setCookie = res.headers.getSetCookie?.() ?? [];
+    const sessionCookie = setCookie.find((c) => c.startsWith("tantalar_session="));
+    const csrfCookie = setCookie.find((c) => c.startsWith("tantalar_csrf="));
+    expect(sessionCookie).toMatch(/HttpOnly/i);
+    expect(sessionCookie).toMatch(/SameSite=Lax/i);
+    expect(sessionCookie).toMatch(/Path=\//i);
+    expect(sessionCookie).toMatch(/Max-Age=2592000/i);
+    expect(sessionCookie).toMatch(/Expires=/i);
+    expect(csrfCookie).toMatch(/SameSite=Lax/i);
+    expect(csrfCookie).toMatch(/Path=\//i);
+    expect(csrfCookie).toMatch(/Max-Age=2592000/i);
+    expect(csrfCookie).toMatch(/Expires=/i);
+    expect(csrfCookie).not.toMatch(/HttpOnly/i);
+
+    const cookies = setCookie.map((c) => c.split(";")[0]).join("; ");
+    const { csrfToken } = (await res.json()) as { csrfToken: string };
+    expect((await fetch(`${address}/api/v1/events`, { headers: { cookie: cookies } })).status).toBe(200);
+
+    const logout = await fetch(`${address}/api/v1/auth/logout`, {
+      method: "POST",
+      headers: { cookie: cookies, "x-csrf-token": csrfToken },
+    });
+    expect(logout.status).toBe(200);
+    const clearCookies = logout.headers.getSetCookie?.() ?? [];
+    const clearedSession = clearCookies.find((c) => c.startsWith("tantalar_session="));
+    const clearedCsrf = clearCookies.find((c) => c.startsWith("tantalar_csrf="));
+    expect(clearedSession).toMatch(/Path=\//i);
+    expect(clearedCsrf).toMatch(/Path=\//i);
+    expect((await fetch(`${address}/api/v1/events`, { headers: { cookie: cookies } })).status).toBe(401);
+
+    const ephemeral = await post("/api/v1/auth/login", {
+      username: "admin",
+      password: "password-admin-1",
+      rememberMe: false,
+    });
+    expect(ephemeral.status).toBe(200);
+    const ephemeralCookies = ephemeral.headers.getSetCookie?.() ?? [];
+    expect(ephemeralCookies.find((c) => c.startsWith("tantalar_session="))).not.toMatch(/Max-Age=|Expires=/i);
+    expect(ephemeralCookies.find((c) => c.startsWith("tantalar_csrf="))).not.toMatch(/Max-Age=|Expires=/i);
   });
 
   it("protected routes reject unauthenticated requests", async () => {
@@ -198,6 +254,26 @@ describe("HTTP auth boundaries", () => {
     expect(eventsRes.status).toBe(403);
   });
 
+  it("refuses the event history, the live feed and the plugin list to a viewer", async () => {
+    const login = await post("/api/v1/auth/login", { username: "viewer", password: "password-viewer-1" });
+    const cookie = (login.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ");
+    for (const path of ["/api/v1/events", "/api/v1/plugins"]) {
+      expect((await fetch(`${address}${path}`, { headers: { cookie } })).status, path).toBe(403);
+    }
+
+    const { WebSocket } = await import("ws");
+    const received: unknown[] = [];
+    const code = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(`${address.replace("http", "ws")}/api/v1/events/feed`, { headers: { cookie } });
+      ws.on("message", (m) => received.push(m));
+      ws.on("close", resolve);
+      ws.on("error", reject);
+      setTimeout(() => reject(new Error("socket was not closed")), 3000).unref();
+    });
+    expect(code).toBe(4403);
+    expect(received).toHaveLength(0);
+  });
+
   it("WS feed closes with 4403 for a valid key lacking events.read and never streams events", async () => {
     const { WebSocket } = await import("ws");
     const port = (app.server.address() as { port: number }).port;
@@ -278,8 +354,8 @@ describe("events REST API", () => {
       paths: Record<string, unknown>;
     };
     expect(doc.openapi.startsWith("3.")).toBe(true);
-    expect(doc.info.version).toBe("0.0.1-alpha.1");
-    expect(doc.info["x-tantalar-release-label"]).toBe("0.0.1 Alpha");
+    expect(doc.info.version).toBe(TANTALAR_RELEASE.version);
+    expect(doc.info["x-tantalar-release-label"]).toBe(TANTALAR_RELEASE.label);
     expect(Object.keys(doc.paths)).toContain("/api/v1/auth/login");
     expect(Object.keys(doc.paths)).toContain("/api/v1/version");
   });

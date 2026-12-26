@@ -3,15 +3,26 @@ import type { FastifyInstance } from "fastify";
 import { collectionPage } from "./collection-page.js";
 import { safeJobError, type Scheduler } from "./scheduler.js";
 
-export function registerJobRoutes(app: FastifyInstance, scheduler: Scheduler, requireAdmin: (request: any, reply: any) => Promise<unknown>, audit?: (actor: any, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>) => Promise<void>) {
+export function registerJobRoutes(app: FastifyInstance, scheduler: Scheduler, requireAdmin: (request: any, reply: any) => Promise<unknown>, audit?: (actor: any, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>) => Promise<void>, acknowledged?: (userId: string) => Promise<ReadonlySet<string>>) {
   const params = Type.Object({ key: Type.String({ minLength: 1, maxLength: 300 }) });
   app.get("/api/v1/jobs", async (request, reply) => {
     if (!await requireAdmin(request, reply)) return;
-    const rows = (await scheduler.listJobs()).map(job => ({ ...job, state: !job.registered ? "unavailable" : job.lockedAt ? "running" : job.enabled ? "enabled" : "disabled" }));
-    return collectionPage(rows, request.query as Record<string, unknown>, {
+    const query = request.query as Record<string, unknown>;
+    const rows = (await scheduler.listJobs())
+      // A link to one job names its key.
+      .filter(job => typeof query.jobKey !== "string" || job.jobKey === query.jobKey)
+      .filter(job => query.excludeRename !== "1" || !/^core\.library\..+::(?:auto-)?rename$/.test(job.jobKey))
+      .map(job => ({ ...job, state: !job.registered ? "unavailable" : job.lockedAt ? "running" : job.enabled ? "enabled" : "disabled" }));
+    return collectionPage(rows, query, {
       name: j => j.name, scope: j => j.scope, state: j => j.state, schedule: j => j.schedule,
       lastRunAt: j => j.lastRunAt, nextRunAt: j => j.nextRunAt, outcome: j => j.latestRun?.outcome ?? j.latestRun?.error,
     });
+  });
+  // Polled by the Control navigation: the open issues of all jobs, and their counts without the acknowledged ones.
+  app.get("/api/v1/jobs/attention", async (request, reply) => {
+    const admin = await requireAdmin(request, reply) as { userId: string } | null | undefined;
+    if (!admin) return;
+    return scheduler.attention(await acknowledged?.(admin.userId));
   });
   app.get("/api/v1/jobs/runs", async (request, reply) => {
     if (!await requireAdmin(request, reply)) return;

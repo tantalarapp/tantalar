@@ -1,0 +1,70 @@
+# Loopback HTTP proxy for private playback in Jellyfin or Emby apps (docs/guides/private-playback.md).
+# It shares the network namespace of the Tailscale companion. Tailscale Serve
+# terminates HTTPS and forwards to 127.0.0.1:18096. Nothing else listens here.
+#
+# Settings come from the environment of the proxy container:
+#   TANTALAR_PLAYBACK_HOST      exact HTTPS host name, for example tantalar-play.example.org
+#   TANTALAR_PLAYBACK_UPSTREAM  Tantalar Jellyfin or Emby listener on the private bridge, <ip>:<port>
+{
+	# No administration endpoint and no certificates. TLS ends in Tailscale Serve.
+	admin off
+	auto_https off
+	# Errors only. Remove every request field that can hold a credential,
+	# an identity or a complete stream URL.
+	log default {
+		output stderr
+		level ERROR
+		format filter {
+			wrap json
+			fields {
+				request>uri delete
+				request>headers delete
+				request>remote_ip delete
+				request>remote_port delete
+				request>client_ip delete
+				request>tls delete
+			}
+		}
+	}
+}
+
+# Only the expected host name reaches Tantalar.
+http://{$TANTALAR_PLAYBACK_HOST}:18096 {
+	bind 127.0.0.1
+	reverse_proxy {$TANTALAR_PLAYBACK_UPSTREAM} {
+		# One canonical set of forwarding fields. Client information stays unknown.
+		header_up X-Forwarded-Proto https
+		header_up X-Forwarded-Host {$TANTALAR_PLAYBACK_HOST}
+		header_up -X-Forwarded-For
+		header_up -X-Forwarded-Port
+		header_up -X-Forwarded-Prefix
+		header_up -X-Forwarded-Server
+		header_up -X-Real-IP
+		header_up -Forwarded
+		header_up -Via
+		# Identity headers that Tailscale Serve adds.
+		header_up -Tailscale-User-Login
+		header_up -Tailscale-User-Name
+		header_up -Tailscale-User-Profile-Pic
+		header_up -Tailscale-Headers-Info
+		header_up -Tailscale-App-Capabilities
+		# Stream ranges and long responses without buffering.
+		flush_interval -1
+		transport http {
+			dial_timeout 5s
+		}
+	}
+	header {
+		# No shared cache may keep authenticated media. Keep the app value when it sets one.
+		?Cache-Control "private, no-store"
+		-Server
+	}
+}
+
+# Every other host name gets a refusal and never reaches Tantalar.
+http://:18096 {
+	bind 127.0.0.1
+	respond "Misdirected request" 421 {
+		close
+	}
+}

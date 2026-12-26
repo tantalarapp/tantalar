@@ -1,5 +1,5 @@
 /**
- * Fixture private-tracker rules plugin (phase 3b, story 8).
+ * Fixture private-tracker rules plugin.
  *
  * Owns ALL tracker-specific logic (ADR-0015): the announce-URL guard against
  * this tracker's DECLARED host patterns, and seed/ratio goals. Core asks

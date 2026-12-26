@@ -1,32 +1,59 @@
 import { expect, test } from "@playwright/test";
-import { signIn } from "./helpers";
+import { chooseScheme, signIn } from "./helpers";
 
-test("a live plugin event opens its Control route from the notice", async ({ page }) => {
+test("a live plugin event waits in the activity panel and opens its Control route", async ({ page }) => {
   await signIn(page);
   await expect(page.locator('[aria-label="Notifications"][data-live="live"]')).toBeAttached({ timeout: 15_000 });
 
   await page.evaluate(() => { window.location.hash = "/admin/extensions"; });
   const plugin = page.getByTestId("plugin-dev.tantalar.plugin.serving");
   await expect(plugin).toBeVisible({ timeout: 15_000 });
-  await plugin.getByRole("button", { name: "Restart" }).click();
+  await plugin.getByRole("button", { name: /^More actions for/ }).click();
+  await page.getByRole("menuitem", { name: "Restart" }).click();
 
-  const notice = page.getByRole("status").filter({ hasText: "Plugin started" });
-  await expect(notice).toBeVisible({ timeout: 15_000 });
-  await expect(notice.getByRole("button", { name: "Dismiss Plugin started" })).toBeVisible();
-  const activate = notice.getByRole("button", { name: "Open Extensions" });
-  const activateBox = await activate.boundingBox();
-  expect(activateBox).not.toBeNull();
-  expect(activateBox!.height).toBeGreaterThanOrEqual(40);
+  // Control never covers content with a pop-up. A static mark shows the new message.
+  const activity = page.getByTestId("activity-indicator");
+  await expect(page.getByTestId("activity-unread")).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator("article.tantalar-notice")).toHaveCount(0);
+  await expect(activity).toHaveAccessibleName(/new message/);
+  await page.evaluate(() => { window.location.hash = "/admin"; });
   await page.setViewportSize({ width: 360, height: 740 });
-  const box = await notice.boundingBox();
+  await activity.click();
+  const panel = page.getByTestId("activity-panel");
+  await expect(panel).toContainText("Plugin started");
+  await expect(page.getByTestId("activity-unread")).toHaveCount(0);
+  const box = await panel.boundingBox();
   expect(box).not.toBeNull();
   expect(box!.x).toBeGreaterThanOrEqual(0);
   expect(box!.x + box!.width).toBeLessThanOrEqual(360);
-  await page.getByTestId("back-to-media").click();
-  await activate.click();
+  await panel.getByRole("button", { name: "Open Plugins" }).first().click();
 
   await expect(page).toHaveURL(/#\/admin\/extensions$/);
   await expect(page.getByTestId("control-page-extensions")).toBeVisible();
+  await expect(panel).toBeHidden();
+
+  // Messages can be dismissed one at a time or all at once. Saved history keeps them.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(page.getByTestId("control-nav-extensions")).toHaveAccessibleName("Plugins");
+  await activity.click();
+  const dismiss = panel.getByRole("button", { name: /^Dismiss message: / });
+  await expect(panel.getByRole("button", { name: "Dismiss message: Plugin started" }).first()).toBeVisible();
+  const before = await dismiss.count();
+  expect(before).toBeGreaterThan(0);
+  await dismiss.first().focus();
+  await page.keyboard.press("Enter");
+  await expect(dismiss).toHaveCount(before - 1);
+  const heading = panel.getByRole("heading", { name: "Messages", exact: true });
+  if (before > 1) {
+    await expect(dismiss.first()).toBeFocused();
+    await panel.getByRole("button", { name: "Dismiss all messages" }).click();
+    await expect(dismiss).toHaveCount(0);
+  }
+  await expect(heading).toBeFocused();
+  await expect(panel).toContainText("Dismissed messages stay in history.");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => { window.location.hash = "/admin/system/notifications"; });
+  await expect(page.getByTestId("notification-history")).toContainText("Plugin started");
 });
 
 test("notification preferences remain usable in both themes at the narrow preset", async ({ page }) => {
@@ -34,8 +61,7 @@ test("notification preferences remain usable in both themes at the narrow preset
   await page.evaluate(() => { window.location.hash = "/admin/system/appearance"; });
   await expect(page.getByTestId("scheme-select")).toBeVisible();
 
-  const scheme = page.getByTestId("scheme-select");
-  await scheme.selectOption("light");
+  await chooseScheme(page, "light");
   const controlNavigation = page.getByRole("navigation", { name: "Control navigation" });
   const shortcut = page.getByTestId("nav-notifications");
   await expect(shortcut).toBeVisible();
@@ -56,7 +82,7 @@ test("notification preferences remain usable in both themes at the narrow preset
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.evaluate(() => { window.location.hash = "/admin/system/appearance"; });
   await expect(page.getByTestId("scheme-select")).toBeVisible();
-  await page.getByTestId("scheme-select").selectOption("dark");
+  await chooseScheme(page, "dark");
   await page.getByTestId("nav-notifications").click();
   await expect(page).toHaveURL(/#\/admin\/system\/notifications$/);
   await expect(page.getByRole("heading", { name: "Notifications" })).toBeVisible();

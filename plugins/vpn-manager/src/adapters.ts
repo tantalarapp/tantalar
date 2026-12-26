@@ -1,5 +1,5 @@
 /**
- * Real tunnel lifecycle adapters (Wave 6, TAN-044).
+ * Real tunnel lifecycle adapters.
  *
  * `PrivilegedRunner` is the ONLY seam that touches the host network: it runs
  * a short allow-listed command through a controlled local network namespace

@@ -1,7 +1,6 @@
 # ADR-0014 — Direct play bypasses ffmpeg; bounded HLS workers
 
-Status: Accepted · 2026-08-22 · Phase 0
-Locked decision from the Tantalar implementation graph.
+Status: Accepted · 2026-08-22
 
 ## Context
 
@@ -13,4 +12,4 @@ Direct play streams file bytes without ffmpeg. Transcoding uses per-session ffmp
 
 ## Consequences
 
-Builders implement against this contract without inventing alternatives. Changing this decision requires a superseding ADR.
+Changing this decision requires a superseding ADR.

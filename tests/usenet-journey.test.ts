@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, realpathSync, rmSync } from "node:fs";
 import { createServer as httpServer } from "node:http";
 import { createServer as tlsServer, type TLSSocket } from "node:tls";
 import { tmpdir } from "node:os";
@@ -14,10 +14,10 @@ import { postprocessTools } from "../plugins/usenet-native/src/postprocess.js";
 const importErrors = vi.hoisted(() => [] as string[]);
 vi.mock("../apps/server/src/download-manager.js", async original => {
   const module = await original<typeof import("../apps/server/src/download-manager.js")>();
-  return { syncDownloadJobs: (jobs: any, container: any, completed: any) => module.syncDownloadJobs(jobs, container, async (job, provider) => {
+  return { ...module, syncDownloadJobs: (jobs: any, container: any, completed: any, ...rest: any[]) => module.syncDownloadJobs(jobs, container, async (job, provider) => {
     try { return await completed(job, provider); }
     catch (error) { importErrors.push(String(error)); throw error; }
-  }) };
+  }, ...rest) };
 });
 
 it.each(["movie", "series"] as const)("searches, downloads, imports, manages, and plays a %s across restart", async (kind) => {
@@ -35,9 +35,14 @@ it.each(["movie", "series"] as const)("searches, downloads, imports, manages, an
     const videoPath = join(root, "Journey.mp4");
     execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", videoPath], { stdio: "pipe" });
     const video = readFileSync(videoPath);
-    execFileSync(postprocessTools.archive!, ["a", "Journey.zip", "Journey.mp4"], { cwd: root, stdio: "pipe" });
+    if (kind === "movie") {
+      writeFileSync(join(root, "english.srt"), "Fixture subtitle");
+      execFileSync(postprocessTools.archive!, ["a", "english.zip", "english.srt"], { cwd: root, stdio: "pipe" });
+    }
+    execFileSync(postprocessTools.archive!, ["a", "Journey.zip", "Journey.mp4", ...(kind === "movie" ? ["english.zip"] : [])], { cwd: root, stdio: "pipe" });
     const archive = readFileSync(join(root, "Journey.zip"));
     const article = encodeYenc(archive, "Journey.zip").split(/\r?\n/).map(line => line.startsWith(".") ? `.${line}` : line).join("\r\n");
+    let articleRequests = 0;
     nntp.on("secureConnection", socket => {
       sockets.add(socket);
       socket.on("close", () => sockets.delete(socket));
@@ -50,6 +55,7 @@ it.each(["movie", "series"] as const)("searches, downloads, imports, manages, an
         while ((end = buffer.indexOf("\r\n")) >= 0) {
           const command = buffer.slice(0, end);
           buffer = buffer.slice(end + 2);
+          if (command.startsWith("ARTICLE ")) articleRequests++;
           if (command === "AUTHINFO USER fixture") socket.write("381 password required\r\n");
           else if (command === "AUTHINFO PASS fixture-password") socket.write("281 accepted\r\n");
           else if (command === "ARTICLE <video@fixture.invalid>") socket.write(`220 article follows\r\n\r\n${article}\r\n.\r\n`, "latin1");
@@ -110,7 +116,38 @@ it.each(["movie", "series"] as const)("searches, downloads, imports, manages, an
     const itemKey = managed.data.item.id + (kind === "series" ? ":S01E01" : "");
     const releases = await request(`${path}/releases${kind === "series" ? "?episodeKey=S01E01" : ""}`);
     expect(releases.data.releases, JSON.stringify(releases.data)).toHaveLength(1);
+    // Exercise the real capability dispatch and saved settings across a restart.
+    const settingsPath = "/api/v1/downloads/settings";
+    const readLimits = async (engine: string) => {
+      const row = (await request(settingsPath)).data.engines.find((entry: { engine: string }) => entry.engine === engine);
+      expect(row.status).toBe("ready");
+      return row.settings;
+    };
+    const limits = { maxConcurrent: 3, minFreeBytes: 1_000_000, maxJobBytes: 0 };
+    const high = { ...limits, minFreeBytes: 8_000_000_000_000_000 };
+    const torrent = { ...limits, maxConcurrent: 4 };
+    if (kind === "movie") {
+      const expected = await readLimits("usenet");
+      await request(settingsPath + "/usenet", "PUT", { expected, settings: high });
+      await request(settingsPath + "/usenet", "PUT", { expected, settings: limits }, 409);
+      await request(settingsPath + "/torrent", "PUT", { expected: await readLimits("torrent"), settings: torrent });
+    }
     await request(`${path}/grab`, "POST", { releaseId: releases.data.releases[0].releaseId, ...(kind === "series" ? { episodeKey: "S01E01" } : {}) }, 202);
+    if (kind === "movie") {
+      const waitForSpace = () => vi.waitFor(async () => {
+        const queue = await request("/api/v1/queue?page=1&filter_state=waiting");
+        expect(queue.data.jobs).toMatchObject([{ spaceWait: expect.stringContaining("Waiting for free space"), retryCount: 0 }]);
+        return queue.data.jobs[0].jobId;
+      }, { timeout: 10_000, interval: 200 });
+      const jobId = await waitForSpace();
+      const actions = `/api/v1/queue/${jobId}/actions`;
+      await request(actions, "POST", { action: "pause", expectedState: "queued" });
+      expect((await request("/api/v1/queue")).data.jobs[0].state).toBe("paused");
+      await request(actions, "POST", { action: "resume", expectedState: "paused" });
+      expect(await waitForSpace()).toBe(jobId);
+      expect(articleRequests).toBe(0);
+      await request(settingsPath + "/usenet", "PUT", { expected: high, settings: limits });
+    }
     let row: any;
     const deadline = Date.now() + 30_000;
     do {
@@ -122,6 +159,14 @@ it.each(["movie", "series"] as const)("searches, downloads, imports, manages, an
     expect(nzbRequests).toBe(1);
     expect(row?.state).toBe("completed");
     expect(row?.importHandoffPath, importErrors.join("\n")).toBeTruthy();
+    await kernel.queueOwners.drain();
+    const staging = join(root, "downloads", "usenet", row.providerJobId);
+    if (kind === "movie") {
+      expect(readdirSync(staging)).toEqual(["english.zip"]);
+      expect(readFileSync(join(staging, "english.zip"))).toEqual(readFileSync(join(root, "english.zip")));
+    } else {
+      expect(existsSync(staging)).toBe(false);
+    }
     expect(readFileSync(row.importHandoffPath)).toEqual(video);
     const catalog = await kernel.db.selectFrom("media_catalog").selectAll().where("itemKey", "=", itemKey).executeTakeFirstOrThrow();
     const detail = await request(path);
@@ -169,6 +214,11 @@ it.each(["movie", "series"] as const)("searches, downloads, imports, manages, an
     await kernel.shutdown();
     kernel = await boot({ cliOverrides: { database: { dialect: "sqlite", sqlite: { path: join(root, "tantalar.db") } } } });
     address = await kernel.listen("127.0.0.1", 0);
+    if (kind === "movie") {
+      expect(articleRequests).toBe(2);
+      expect(await readLimits("usenet")).toEqual(limits);
+      expect(await readLimits("torrent")).toEqual(torrent);
+    }
     const resumed = await request(`/api/v1/negotiate/${catalog.fileId}`, "POST", { canPlayContainers: ["mp4"], canPlayVideo: ["h264"], canPlayAudio: ["aac"], canDirectSubtitles: [] });
     const restoredStream = await fetch(`${address}${resumed.data.decision.streamUrl}`, { headers: { cookie } });
     expect(restoredStream.status).toBe(200);

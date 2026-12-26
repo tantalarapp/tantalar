@@ -1,48 +1,183 @@
+/* Guided setup. Spacing uses the 4px token unit; colour uses the theme tokens only. */
 .tantalar-setup {
-  max-width: 76rem;
-  margin: calc(var(--tantalar-space-unit, 4px) * 8) auto;
-  padding: calc(var(--tantalar-space-unit, 4px) * 3);
+  --setup-unit: var(--tantalar-space-unit, 4px);
+  --setup-border: var(--tantalar-color-border, #2c3143);
+  --setup-dimmed: var(--tantalar-color-text-dimmed, #9aa0b4);
+  max-width: 68rem;
+  margin: 0 auto;
+  padding: calc(var(--setup-unit) * 6);
 }
-.tantalar-setup--account { max-width: 30rem; }
+.tantalar-setup .tantalar-logo { display: block; width: 9rem; }
+.tantalar-setup--narrow { max-width: 28rem; }
+.tantalar-setup__card { padding: calc(var(--setup-unit) * 6); margin-top: calc(var(--setup-unit) * 6); }
+.tantalar-setup .tantalar-setup__title { font-size: 1.5rem; font-weight: 600; line-height: 1.25; text-wrap: balance; margin-bottom: var(--setup-unit); }
+
 .tantalar-setup__layout {
   display: grid;
-  grid-template-columns: 14rem minmax(0, 1fr);
-  gap: calc(var(--tantalar-space-unit, 4px) * 4);
-  margin-top: calc(var(--tantalar-space-unit, 4px) * 6);
+  grid-template-columns: 12rem minmax(0, 1fr);
+  gap: calc(var(--setup-unit) * 8);
+  align-items: start;
+  margin-top: calc(var(--setup-unit) * 8);
 }
-.tantalar-setup__steps { list-style: none; padding: 0; margin: 0; }
-.tantalar-setup__steps button {
+.tantalar-setup__panel { padding: calc(var(--setup-unit) * 6); max-width: 44rem; min-width: 0; }
+.tantalar-setup__panel[data-step="libraries"],
+.tantalar-setup__panel[data-step="acquisition"] { max-width: none; }
+
+/* Step rail: the densest part of the page. */
+.tantalar-setup__rail { position: sticky; top: calc(var(--setup-unit) * 6); }
+.tantalar-setup__rail ol { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--setup-unit); }
+.tantalar-setup__rail button {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--tantalar-space-unit, 4px);
   justify-content: space-between;
   align-items: center;
+  gap: calc(var(--setup-unit) * 2);
   width: 100%;
-  padding: calc(var(--tantalar-space-unit, 4px) * 3);
-  text-align: left;
+  min-height: 36px;
+  padding: calc(var(--setup-unit) * 2) calc(var(--setup-unit) * 3);
   font: inherit;
+  text-align: left;
   color: var(--tantalar-color-text, #eef0f6);
   background: transparent;
-  border: 1px solid transparent;
+  border: 0;
+  border-radius: var(--tantalar-radius-md, 8px);
   cursor: pointer;
+  transition: background-color 150ms ease-out, color 150ms ease-out;
 }
-.tantalar-setup__steps button[aria-current="step"] {
-  background: var(--tantalar-color-surface, #191c27);
-  border-color: var(--tantalar-color-border, #2c3143);
+.tantalar-setup__rail button:hover:not(:disabled) { background: var(--tantalar-color-surface, #191c27); }
+.tantalar-setup__rail button[aria-current="step"] {
+  background: color-mix(in srgb, var(--tantalar-color-primary, #4d8df6) 16%, transparent);
+  color: var(--tantalar-color-primary, #4d8df6);
+  font-weight: 600;
+}
+.tantalar-setup__rail button:disabled { cursor: not-allowed; color: var(--setup-dimmed); }
+.tantalar-setup__rail button:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 2px; }
+.tantalar-setup__rail-label { min-width: 0; }
+.tantalar-setup__rail-note { font-size: 0.75rem; color: var(--setup-dimmed); }
+.tantalar-setup__progress { display: none; }
+
+/* Choice cards: the whole card is the hit area. */
+.tantalar-setup__choices { display: grid; gap: calc(var(--setup-unit) * 2); margin-top: calc(var(--setup-unit) * 2); }
+.tantalar-setup .tantalar-setup__choice {
+  align-content: start;
+  display: grid;
+  gap: var(--setup-unit);
+  padding: calc(var(--setup-unit) * 3) calc(var(--setup-unit) * 4);
+  border: 1px solid var(--setup-border);
+  border-radius: var(--tantalar-radius-md, 8px);
+  transition: border-color 150ms ease-out, background-color 150ms ease-out;
+}
+.tantalar-setup .tantalar-setup__choice:hover:not([data-checked]) { background: var(--tantalar-color-surface, #191c27); }
+.tantalar-setup .tantalar-setup__choice[data-checked] {
+  border-color: var(--tantalar-color-primary, #4d8df6);
+  background: color-mix(in srgb, var(--tantalar-color-primary, #4d8df6) 16%, transparent);
+}
+.tantalar-setup .tantalar-setup__choice[data-checked] .tantalar-setup__choice-label { color: var(--tantalar-color-primary, #4d8df6); }
+.tantalar-setup__choice:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 2px; }
+
+.tantalar-setup__section { padding-top: calc(var(--setup-unit) * 4); border-top: 1px solid var(--setup-border); }
+.tantalar-setup__section-title {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--setup-unit) * 2);
+  margin: 0;
+  font-size: 1rem;
+}
+.tantalar-setup__section-title svg { width: 1rem; height: 1rem; fill: var(--tantalar-color-primary); }
+.tantalar-setup__row { min-height: 32px; }
+.tantalar-setup__fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(var(--setup-unit) * 3); }
+
+/* Inline results: next to the control that caused them. */
+.tantalar-setup__result {
+  display: flex;
+  gap: calc(var(--setup-unit) * 2);
+  align-items: flex-start;
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+.tantalar-setup__result svg { flex: 0 0 auto; width: 14px; height: 14px; margin-top: 3px; fill: currentColor; }
+.tantalar-setup__result[data-tone="success"] svg { color: var(--tantalar-color-success, #46a758); }
+.tantalar-setup__result[data-tone="error"] { color: var(--tantalar-color-danger, #e5484d); }
+
+/* Review summary. */
+.tantalar-setup__blockers {
+  display: grid;
+  gap: calc(var(--setup-unit) * 2);
+  padding: calc(var(--setup-unit) * 4);
+  border: 1px solid var(--tantalar-color-danger, #e5484d);
   border-radius: var(--tantalar-radius-md, 8px);
 }
-.tantalar-setup__steps button:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); }
-.tantalar-setup__panel { min-width: 0; }
-.tantalar-setup__panel[data-step="experience"],
-.tantalar-setup__panel[data-step="administrator"],
-.tantalar-setup__panel[data-step="metadata"],
-.tantalar-setup__panel[data-step="final-health"] { max-width: 46rem; width: 100%; align-self: start; }
-.tantalar-setup__result, .tantalar-setup__actions {
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
-  padding-top: calc(var(--tantalar-space-unit, 4px) * 3);
+.tantalar-setup__summary { margin: 0; }
+.tantalar-setup__summary-row {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr) auto;
+  gap: calc(var(--setup-unit) * 4);
+  align-items: center;
+  padding: calc(var(--setup-unit) * 3) 0;
+  border-top: 1px solid var(--setup-border);
 }
+.tantalar-setup__summary-row dt { color: var(--setup-dimmed); font-size: 0.875rem; }
+.tantalar-setup__summary-row dd { margin: 0; min-width: 0; }
+.tantalar-setup__summary-row[data-status="failed"] dd > span:first-child { color: var(--tantalar-color-danger, #e5484d); }
+/* A row with a list under it reads from the top, like the text it holds. */
+.tantalar-setup__summary-row--top { align-items: start; }
+
+.tantalar-setup__account { padding: calc(var(--setup-unit) * 3) 0; }
+.tantalar-setup__account .tantalar-profile-picture { width: 48px; height: 48px; flex: 0 0 auto; }
+
+.tantalar-setup__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: calc(var(--setup-unit) * 2);
+  padding-top: calc(var(--setup-unit) * 4);
+  border-top: 1px solid var(--setup-border);
+}
+.tantalar-setup__actions-end { margin-left: auto; }
+.tantalar-setup__hint { flex-basis: 100%; text-align: right; }
+
+.tantalar-setup__downloads {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: calc(var(--setup-unit) * 4);
+  overflow-wrap: anywhere;
+}
+.tantalar-setup__destination { grid-column: 1 / -1; }
+@media (min-width: 64em) {
+  .tantalar-setup__choices[data-count="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .tantalar-setup__downloads { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); column-gap: calc(var(--setup-unit) * 6); }
+  .tantalar-setup__downloads > .tantalar-setup__section + .tantalar-setup__section {
+    position: relative;
+  }
+  .tantalar-setup__downloads > .tantalar-setup__section + .tantalar-setup__section::before {
+    content: "";
+    position: absolute;
+    inset-block: calc(var(--setup-unit) * 4) 0;
+    inset-inline-start: calc(var(--setup-unit) * -3);
+    border-inline-start: 1px solid var(--setup-border);
+  }
+  .tantalar-setup__indexer { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-setup__rail button, .tantalar-setup__choice { transition: none; }
+}
+
 @media (max-width: 47.99em) {
-  .tantalar-setup { margin-top: calc(var(--tantalar-space-unit, 4px) * 3); }
-  .tantalar-setup__layout { grid-template-columns: minmax(0, 1fr); }
-  .tantalar-setup__steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tantalar-setup { padding: calc(var(--setup-unit) * 6) calc(var(--setup-unit) * 4); }
+  .tantalar-setup__layout { grid-template-columns: minmax(0, 1fr); gap: calc(var(--setup-unit) * 3); margin-top: calc(var(--setup-unit) * 6); }
+  .tantalar-setup__rail { display: none; }
+  .tantalar-setup__progress { display: grid; gap: calc(var(--setup-unit) * 2); }
+  .tantalar-setup__panel, .tantalar-setup__card { padding: calc(var(--setup-unit) * 4); }
+  .tantalar-setup__fields { grid-template-columns: minmax(0, 1fr); }
+  .tantalar-setup__summary-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .tantalar-setup__summary-row dt { grid-column: 1 / -1; }
+  /* The button moves up beside the name, so the problem list gets the full width. */
+  .tantalar-setup__summary-row--top dt { grid-column: 1; }
+  .tantalar-setup__summary-row--top > button { grid-column: 2; grid-row: 1; }
+  .tantalar-setup__summary-row--top dd { grid-column: 1 / -1; }
+  .tantalar-setup__actions { flex-direction: column-reverse; align-items: stretch; }
+  .tantalar-setup .tantalar-setup__actions-end { flex-direction: column-reverse; align-items: stretch; margin-left: 0; }
+  .tantalar-setup__actions > span:empty { display: none; }
+  .tantalar-setup__hint { text-align: left; }
 }

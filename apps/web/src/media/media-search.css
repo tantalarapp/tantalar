@@ -1,0 +1,17 @@
+/* Media header search. The field and the result list come from global-search.css. */
+
+/* Posters and portraits share one width, so all names start on one line. */
+.tantalar-library-search .tantalar-global-search__thumb { width: 40px; height: 60px; }
+.tantalar-library-search .tantalar-person-avatar { --avatar-size: 40px; }
+.tantalar-library-search .tantalar-global-search__title { font-size: 0.9375rem; }
+.tantalar-library-search .tantalar-global-search__meta { font-size: 0.8125rem; }
+
+/* The field gives way first. The version stays on one line. */
+.tantalar-shell-header:has(.tantalar-library-search) .tantalar-version { white-space: nowrap; }
+.tantalar-shell-header:has(.tantalar-library-search) .mantine-Group-root:has(> .tantalar-brand) { flex-shrink: 0; }
+
+/* The Media header has a backdrop filter, so a fixed panel measures from the header, not from the window. */
+@media (max-width: 47.99em) {
+  .tantalar-library-search:not([data-overlay]) { margin-inline-start: auto; }
+  .tantalar-library-search .tantalar-global-search__panel { bottom: auto; height: calc(100dvh - 64px); }
+}

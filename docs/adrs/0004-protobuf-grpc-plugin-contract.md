@@ -1,7 +1,8 @@
 # ADR-0004 — Protobuf canonical contract over gRPC Unix sockets
 
-Status: Accepted · 2026-08-22 · Phase 0
-Locked decision from the Tantalar implementation graph.
+Status: Accepted · 2026-08-22
+
+Implementation: not built yet. The server and the SDK exchange JSON lines over the standard input and output of the plugin process. `packages/contracts/proto` holds the Protobuf file.
 
 ## Context
 
@@ -13,4 +14,4 @@ Protobuf IDL is canonical. gRPC over Unix domain sockets by default; loopback TC
 
 ## Consequences
 
-Builders implement against this contract without inventing alternatives. Changing this decision requires a superseding ADR.
+Changing this decision requires a superseding ADR.

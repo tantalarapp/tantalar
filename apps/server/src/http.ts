@@ -11,25 +11,35 @@ import fastifyStatic, { type FastifyStaticOptions } from "@fastify/static";
 import websocket from "@fastify/websocket";
 import { constants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type } from "@sinclair/typebox";
 import { userAvatar } from "./user-avatar.js";
 import { AuthService, API_KEY_PREFIX } from "./auth.js";
+import { compressAnswers } from "./compress-answers.js";
 import type { EventBus } from "./events.js";
 import type { Supervisor } from "./supervisor.js";
 import type { ServiceContainer } from "./container.js";
 import { registerServingRoutes, type ServingDeps } from "./serving.js";
-import { registerAdminRoutes, type AdminDeps } from "./admin.js";
+import { savedFavourites } from "./saved-favourites.js";
+import { catalogSeriesFiles } from "./series-groups.js";
+import { catalogImportedAt } from "./home-discovery.js";
+import { registerAdminRoutes, runStorageCheck, type AdminDeps, type StorageCheck } from "./admin.js";
 import { registerLibraryRoutes, type LibraryDeps } from "./library-routes.js";
 import { registerIndexerRoutes, type IndexerDeps } from "./indexer-routes.js";
-import { registerOpsRoutes, type OpsDeps } from "./ops-routes.js";
-import { createMovieMetadataService } from "./movie-metadata.js";
+import { getLibraryAccess, registerOpsRoutes, type OpsDeps } from "./ops-routes.js";
+import { catalogQuality, createMovieMetadataService } from "./movie-metadata.js";
+import { VersionProfiles } from "./version-profiles.js";
 import { registerNamingRoutes, type NamingDeps } from "./naming-routes.js";
+import { registerFlowRoutes } from "./flow-routes.js";
+import { FlowStore, SECURE_FLOWS_POLICY } from "./flows.js";
+import type { FlowEngine } from "./flow-engine.js";
+import type { FlowsPolicy } from "@tantalar/config";
 import type { IndexerSettingsService } from "./indexer-settings.js";
-import { OnboardingService, OnboardingError, ONBOARDING_STEPS } from "./onboarding.js";
-import { uuidv7, type OnboardingState, type OnboardingStepState } from "@tantalar/contracts";
+import { OnboardingService, OnboardingError, SETUP_FLOW } from "./onboarding.js";
+import { uuidv7, canOpenSetupStep, setupBlockers, setupFrontier, SETUP_STEP_NAMES, type OnboardingState, type OnboardingStepState, type SetupFlowStepId } from "@tantalar/contracts";
 import { getVersionMetadata, TANTALAR_RELEASE } from "./version.js";
+import type { RemoteAccess } from "./remote-access.js";
 import type { Kysely } from "kysely";
 import type { Db } from "@tantalar/db";
 
@@ -46,39 +56,60 @@ export interface ServerDeps {
     listening: boolean;
     missingCapabilities: string[];
   };
-  /** Phase 5A serving surface; absent until the serving plugin is configured. */
+  /** Serving surface; absent until the serving plugin is configured. */
   serving?: (invoke: (operation: string, payload: Record<string, unknown>) => Promise<unknown>) => ServingDeps;
   /** Test hook: omit the guided-onboarding routes. */
   onboardingDisabled?: boolean;
-  /** Wave 3 (TAN-020/021) library management surface; present with a DB handle. */
+  /** Library management surface; present with a DB handle. */
   library?: LibraryDeps["service"];
-  /** Wave 7 (TAN-014) indexer add/test/enable surface; present with a DB handle. */
+  /** Background library scans (scheduler-backed). */
+  libraryScans?: LibraryDeps["scans"];
+  /** Admin retry of automatic matching for unmatched catalog files. */
+  catalogRematch?: LibraryDeps["rematch"];
+  /** Indexer add/test/enable surface; present with a DB handle. */
   indexerSettings?: IndexerSettingsService;
-  /** Wave 9 (TAN-030–043) operations surface deps; present with a DB handle. */
+  /** Operations surface deps; present with a DB handle. */
   ops?: OpsDeps;
+  /** Visual Flows host policy from the `flows` config section; secure defaults when absent. */
+  flowsPolicy?: FlowsPolicy;
+  /** Visual Flows engine; the dry-run route answers 503 without it. */
+  flowEngine?: FlowEngine;
+  /**
+   * Database storage check. Called only by an administrator's explicit check
+   * and by the setup Review step, never by diagnostics polling. The result
+   * holds no paths, secrets or raw errors.
+   */
+  storageCheck?: StorageCheck;
+  /** Private remote access gate. Control refuses every registered proxy before any other handler. */
+  remote?: RemoteAccess;
 }
+
+/** Fixed text: the setup draft never stores the storage check's own words. */
+const STORAGE_BLOCKS_SETUP = "Database storage needs attention. Follow the steps under Database, then check again.";
 
 interface AuthContext {
   kind: "session" | "apiKey";
   scopes: string[];
   userId?: string;
   role?: string;
+  /** Set only for a session from the browser cookie: the key that AuthService.sessionByKey checks. */
+  browserSession?: string;
 }
 
-const LoginBody = Type.Object({ username: Type.String(), password: Type.String() });
+const LoginBody = Type.Object({
+  username: Type.String(),
+  password: Type.String(),
+  rememberMe: Type.Optional(Type.Boolean()),
+});
+const ChangePasswordBody = Type.Object({
+  currentPassword: Type.String({ minLength: 1 }),
+  newPassword: Type.String({ minLength: 8, maxLength: 128 }),
+}, { additionalProperties: false });
 const StepActionBody = Type.Object({ action: Type.Union([Type.Literal("complete"), Type.Literal("skip")]) });
 const SetupPreferencesBody = Type.Object({
-  currentStep: Type.Optional(Type.Union(ONBOARDING_STEPS.map(id => Type.Literal(id)))),
+  currentStep: Type.Optional(Type.Union(SETUP_FLOW.map(id => Type.Literal(id)))),
   mediaEnabled: Type.Optional(Type.Boolean()),
   acquisitionMode: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("usenet"), Type.Literal("torrent")])),
-  titleFileId: Type.Optional(Type.Union([Type.String({ minLength: 1, maxLength: 256 }), Type.Null()])),
-  metadataQuery: Type.Optional(Type.String({ maxLength: 120 })),
-  releaseTarget: Type.Optional(Type.Union([Type.Null(), Type.Object({
-    kind: Type.Union([Type.Literal("movie"), Type.Literal("series")]),
-    id: Type.String({ minLength: 1, maxLength: 256 }),
-    episodeKey: Type.Optional(Type.String({ pattern: "^S[0-9]{2,3}E[0-9]{2,4}$" })),
-  }, { additionalProperties: false })])),
-  downloadJobId: Type.Optional(Type.Union([Type.Null(), Type.String({ minLength: 1, maxLength: 256 })])),
 }, { additionalProperties: false });
 
 function bearerToken(header: unknown): string | undefined {
@@ -90,14 +121,19 @@ function bearerToken(header: unknown): string | undefined {
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const app: FastifyInstance = Fastify({ logger: false });
+  // First hook on the root instance: it runs before static files, bootstrap,
+  // onboarding, authentication, every route module and WebSocket upgrades.
+  deps.remote?.install(app, "control");
+  compressAnswers(app);
   const version = getVersionMetadata();
-  const movieMetadata = createMovieMetadataService(deps.container);
+  const movieMetadata = createMovieMetadataService(deps.container, deps.db);
   await app.register(cookie);
   await app.register(websocket);
 
   // Route scope requirements: API keys must hold the required scope (enforced
-  // in verifyApiKey); cookie sessions carry the admin role and satisfy any
-  // scope (ADR-0011, phase-1 doc: mutations authenticated under scope lists).
+  // in verifyApiKey); sessions satisfy any scope, also those of a viewer
+  // (ADR-0011: mutations authenticated under scope lists).
+  // A route with data that a viewer must not see also checks the role.
   const authenticate = async (
     request: any,
     requiredScope?: string,
@@ -114,7 +150,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     if (!sessionToken) return null;
     const session = await deps.auth.getSession(sessionToken);
     if (!session) return null;
-    return { kind: "session", scopes: [], userId: session.userId, role: session.role };
+    return {
+      kind: "session", scopes: [], userId: session.userId, role: session.role,
+      ...(token ? {} : { browserSession: AuthService.sessionKey(sessionToken) }),
+    };
   };
 
   // Standard auth guard: null → 401, "forbidden" (scope mismatch) → 403.
@@ -129,6 +168,16 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       return null;
     }
     if (!auth) await reply.code(401).send({ error: "unauthorized" });
+    return auth;
+  };
+
+  // Server-wide data: an administrator session, or an API key with the scope.
+  const requireAdminOrScope = async (reply: any, request: any, requiredScope: string): Promise<AuthContext | null> => {
+    const auth = await requireAuth(reply, request, requiredScope);
+    if (auth?.kind === "session" && auth.role !== "admin") {
+      await reply.code(403).send({ error: "administrator required" });
+      return null;
+    }
     return auth;
   };
 
@@ -159,7 +208,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
   app.get("/api/v1/version", async () => version);
 
-  // Secure one-time bootstrap (wave 2, TAN-002): when no user exists yet,
+  // Secure one-time bootstrap: when no user exists yet,
   // exactly one administrator may be created without a session. The check
   // and insert share a database transaction (AuthService.createInitialAdmin),
   // so concurrent requests cannot create two bootstrap administrators. Once
@@ -187,7 +236,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return { ok: true };
   });
 
-  // ---- Wave 2 guided onboarding (TAN-003): durable, resumable wizard ----
+  // ---- Guided onboarding: durable, resumable wizard ----
   if (deps.db && !deps.onboardingDisabled) {
     const onboarding = new OnboardingService(deps.db);
 
@@ -214,70 +263,83 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       const fail = (detail: string): OnboardingStepState => ({ status: "failed", detail });
       try {
         if (id === "libraries") {
-          const { results } = await call("/api/v1/libraries/validate");
+          // Root folders only: setup does not touch each media file.
+          const { results } = await call("/api/v1/libraries/validate?scope=root");
           const enabled = results.filter((row: any) => row.library.enabled);
-          if (!enabled.length || enabled.some((row: any) => !row.ok)) return fail("Add an enabled library and test its server path.");
-          return { status: "done", detail: `${enabled.length} library paths verified. Scan libraries to check their contents.` };
+          if (!enabled.length) return fail("Add a library, or skip this step.");
+          if (enabled.some((row: any) => !row.ok)) return fail("Tantalar cannot open a library folder. Check the folder paths.");
+          const reachable = `${enabled.length} ${enabled.length === 1 ? "library folder is" : "library folders are"} reachable.`;
+          // A read-only library is allowed: it still plays. Say that imports into it fail.
+          const readOnly = enabled.filter((row: any) => row.access?.write !== true).length;
+          if (!readOnly) return { status: "done", detail: reachable };
+          const which = enabled.length === 1 ? "It is" : readOnly === enabled.length ? "All are" : `${readOnly} of ${enabled.length} ${readOnly === 1 ? "is" : "are"}`;
+          return { status: "done", detail: `${reachable} ${which} read-only: playback works, but downloads cannot be imported there.` };
         }
         if (id === "acquisition") {
-          if (state.acquisitionMode === "none") return { status: "skipped", detail: "Acquisition left for later." };
-          const engine = await call(`/api/v1/acquisition/${state.acquisitionMode}`);
-          if (!engine.ready) return fail("Configure the selected download engine and its download paths, then retry.");
-          if (!engine.downloadRoots?.length) return fail("Configure a download root for the selected engine.");
-          for (const root of engine.downloadRoots) {
-            if (!(await stat(root)).isDirectory()) return fail("A download root is not a directory. Correct the engine settings.");
-            await access(root, constants.R_OK | constants.W_OK);
-          }
-          if (state.acquisitionMode === "usenet") {
-            if (!engine.servers?.length || !engine.downloadRoots?.length) return fail("Configure a Usenet server and download root.");
+          if (state.acquisitionMode === "none") return { status: "skipped", detail: "Downloads left for later." };
+          const usenet = state.acquisitionMode === "usenet";
+          if (usenet) {
+            const engine = await call("/api/v1/acquisition/usenet");
+            if (!engine.downloadRoots?.length) return fail("No Usenet download folder is set. Add one to the server configuration, then restart Tantalar.");
+            for (const root of engine.downloadRoots) {
+              if (!(await stat(root)).isDirectory()) return fail("The Usenet download folder is not a folder. Correct the server configuration.");
+              await access(root, constants.R_OK | constants.W_OK);
+            }
+            if (!engine.servers?.length) return fail("Add a news server.");
             for (const server of engine.servers) {
               const result = await call("/api/v1/acquisition/usenet/test", "POST", { server });
-              if (!result.ok) return fail("The Usenet connection test failed. Check the server settings.");
+              if (!result.ok) return fail("The news server did not connect. Check the host, port and sign-in details.");
             }
-          } else if (!engine.downloadRootsConfigured) return fail("Configure a torrent download root.");
-          const { indexers } = await call("/api/v1/indexers");
-          const selected = indexers.filter((row: any) => row.enabled && row.protocol === (state.acquisitionMode === "usenet" ? "newznab" : "torznab"));
-          if (!selected.length) return fail("Add an enabled indexer for the selected download engine.");
-          for (const indexer of selected) {
-            if (!(await call(`/api/v1/indexers/${encodeURIComponent(indexer.id)}/test`, "POST")).ok) return fail("An indexer test failed. Check its settings and retry.");
+            if (!engine.ready) return fail("Usenet is not ready. Check the news server settings.");
+          } else {
+            const engine = await call("/api/v1/acquisition/torrent");
+            if (!engine.downloadRoots?.length) return fail("Set a torrent download folder.");
+            for (const root of engine.downloadRoots) {
+              try {
+                if (!(await stat(root)).isDirectory()) return fail("Choose a folder for torrent downloads instead of a file.");
+                await access(root, constants.R_OK | constants.W_OK | constants.X_OK);
+              } catch {
+                return fail("Check that the torrent download folder exists and Tantalar can read and write to it.");
+              }
+            }
+            if (!engine.ready) return fail("The torrent engine is not ready. Open Control, then Downloads, to check it.");
           }
-          const { results } = await call("/api/v1/libraries/validate");
-          if (!results.some((row: any) => row.library.enabled && row.ok)) return fail("Add and verify an import destination in Libraries.");
-          return { status: "done", detail: "Engine configuration, indexer connections, download roots and library paths checked. Download and import are not yet verified." };
+          const { indexers } = await call("/api/v1/indexers");
+          const selected = indexers.filter((row: any) => row.enabled && (row.protocol === "newznab") === usenet);
+          if (!selected.length) return fail(`Add ${usenet ? "a Usenet" : "a torrent"} indexer.`);
+          for (const indexer of selected) {
+            if (!(await call(`/api/v1/indexers/${encodeURIComponent(indexer.id)}/test`, "POST")).ok) return fail("An indexer did not respond. Check its address and API key.");
+          }
+          const { results } = await call("/api/v1/libraries/validate?scope=root");
+          const usable = results.filter((row: any) => row.library.enabled && row.ok);
+          if (!usable.length) return fail("Add a library first. Downloads need a library to import into.");
+          if (!usable.some((row: any) => row.access?.write === true)) {
+            return fail("Every library folder is read-only, so downloads cannot be imported. Give Tantalar write access to a library folder, or choose “Not now”.");
+          }
+          return { status: "done", detail: `${usenet ? "News server" : "Torrent engine"} and indexer connections work. No download was started.` };
         }
         if (id === "metadata") {
-          if (state.metadataQuery.trim().length < 2) return fail("Enter a title with at least two characters and run a search.");
+          // Configuration only: this check contacts no provider and sends no search.
           const status = await call("/api/v1/acquisition/metadata");
-          if (status.mode === "fixture") return fail("Fixture metadata cannot verify a real search. Configure hosted or direct access.");
-          const result = await call(`/api/v1/acquisition/search?${new URLSearchParams({ query: state.metadataQuery, kind: "all" })}`);
-          if (!result.candidates?.length) return fail("No titles returned. Check the query or provider settings and retry.");
-          return { status: "done", detail: "A real metadata title search succeeded." };
-        }
-        if (id === "first-title") {
-          const { items } = await call("/api/v1/catalog");
-          const item = items.find((row: any) => row.fileId === state.titleFileId);
-          if (!item) return fail("Select a catalogued title. Scan a library or wait for the selected download to import.");
-          if (state.downloadJobId) {
-            const { jobs } = await call("/api/v1/queue?includeHistory=1");
-            const job = jobs.find((row: any) => row.jobId === state.downloadJobId);
-            if (!job || job.itemKey !== item.itemKey) return fail("Select the catalogued file for the chosen download.");
-            if (job.state !== "completed") return fail("The selected download has not completed. Check Downloads or leave it for later.");
-            if (item.method === "existing") return fail("This is an existing local file. Select the imported download to verify acquisition.");
-            return { status: "done", detail: "Selected download completed. Import and catalog entry verified separately. Playback remains a separate check." };
+          if (status.mode === "fixture") return { status: "configured", detail: "Test metadata is in use on this server." };
+          if (status.mode === "direct") {
+            if (status.state === "unavailable") return fail("TMDB did not accept the last request with your key. Save the key again, or use built-in metadata.");
+            return { status: "configured", detail: "Your TMDB key is in use." };
           }
-          return { status: "done", detail: item.method === "existing" ? "Existing file is catalogued. No download was tested." : "Selected file is imported and catalogued." };
-        }
-        if (id === "playback") {
-          if (!state.mediaEnabled) return { status: "skipped", detail: "Tantalar Media is disabled." };
-          if (!state.titleFileId) return fail("Select a title before checking playback.");
-          const result = await call(`/api/v1/library/${encodeURIComponent(state.titleFileId)}/resume`);
-          return result.resumePoint?.positionMs > 0 ? { status: "done", detail: "The browser reported playback progress for the selected title." } : fail("Start the selected title. If playback fails, check Playback in Control.");
+          return { status: "configured", detail: "Built-in metadata is selected." };
         }
         if (id === "final-health") {
           // Media capability readiness is separate from the Control backend.
           const missing = deps.readiness?.().missingCapabilities ?? [];
           const ready = deps.ready() || missing.length > 0 && missing.every(cap => cap === "dev.tantalar.capability.serving");
-          return { status: "done", detail: ready ? "Control is reachable. No missing backend capabilities reported." : "Control is reachable. Required backend capabilities have warnings; review System health." };
+          const server = ready ? "Control is reachable. No missing backend capabilities reported." : "Control is reachable. Required backend capabilities have warnings; review System health.";
+          if (!deps.storageCheck) return { status: "done", detail: server };
+          // A check that cannot finish does not hold setup: only a reported error does.
+          const storage = await runStorageCheck(deps.storageCheck).catch(() => null);
+          if (storage?.status === "error") return fail(STORAGE_BLOCKS_SETUP);
+          const note = !storage ? " The database storage check did not finish. Check it again in System health."
+            : storage.status === "warning" ? " Database storage has warnings. Review them in System health." : "";
+          return { status: "done", detail: server + note };
         }
         return undefined;
       } catch {
@@ -310,13 +372,19 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         if (!csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
         try {
           const snapshot = await onboarding.getState();
-          const state = await onboarding.setStep(
-            String(request.params?.stepId ?? ""),
-            request.body.action,
-            request.body.action === "complete" ? await checkStep(String(request.params?.stepId ?? ""), request, snapshot) : undefined,
-            snapshot,
-          );
-          return state;
+          const stepId = String(request.params?.stepId ?? "");
+          // Refuse a locked step before its check contacts any server.
+          if ((SETUP_FLOW as readonly string[]).includes(stepId) && !canOpenSetupStep(snapshot, stepId as SetupFlowStepId)) {
+            return reply.code(409).send({ error: `Finish or skip ${SETUP_STEP_NAMES[setupFrontier(snapshot)]} first.` });
+          }
+          // Review with unfinished earlier steps fails on those steps: it runs no check first.
+          const reviewBlocked = stepId === "final-health" && setupBlockers(snapshot).length > 0;
+          const check = request.body.action === "complete" && !reviewBlocked ? await checkStep(stepId, request, snapshot) : undefined;
+          // Say why Review cannot finish. Earlier unfinished steps keep their own message.
+          if (stepId === "final-health" && check?.detail === STORAGE_BLOCKS_SETUP) {
+            return reply.code(409).send({ error: STORAGE_BLOCKS_SETUP });
+          }
+          return await onboarding.setStep(stepId, request.body.action, check, snapshot);
         } catch (err) {
           const status = err instanceof OnboardingError ? err.statusCode : 500;
           return reply.code(status).send({ error: (err as Error).message });
@@ -348,9 +416,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     "/api/v1/auth/login",
     { schema: { body: LoginBody } },
     async (request: any, reply: any) => {
-      const body = request.body as { username: string; password: string } | undefined;
-      const verified = await deps.auth.verifyPassword(body?.username ?? "", body?.password ?? "");
-      if (!verified) {
+      const body = request.body as { username: string; password: string; rememberMe?: boolean } | undefined;
+      const rememberMe = body?.rememberMe === true;
+      const verified = await deps.auth.verifyPasswordWithHash(body?.username ?? "", body?.password ?? "");
+      const session = verified ? await deps.auth.createVerifiedSession(verified, { rememberMe }) : null;
+      if (!verified || !session) {
         const known = await deps.db
           ?.selectFrom("users")
           .select(["id", "username"])
@@ -360,18 +430,21 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         return reply.code(401).send({ error: "invalid credentials" });
       }
       await auditSession("auth.login.succeeded", verified.userId, body?.username ?? null, request.ip);
-      const { token, csrfToken } = await deps.auth.createSession(verified.userId);
+      const { token, csrfToken, expiresAt, ttlSeconds } = session;
+      const persistence = rememberMe ? { maxAge: Math.max(0, Math.floor(ttlSeconds)), expires: expiresAt } : {};
       reply.setCookie("tantalar_session", token, {
         httpOnly: true,
         sameSite: "lax",
         secure: false, // TLS terminates at the reverse proxy (architecture §5)
         path: "/",
+        ...persistence,
       });
       reply.setCookie("tantalar_csrf", csrfToken, {
         httpOnly: false,
         sameSite: "lax",
         secure: false,
         path: "/",
+        ...persistence,
       });
       return { csrfToken, role: verified.role };
     },
@@ -402,13 +475,51 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       }
       await deps.auth.destroySession(token);
     }
-    reply.clearCookie("tantalar_session");
-    reply.clearCookie("tantalar_csrf");
+    reply.clearCookie("tantalar_session", { path: "/", httpOnly: true, sameSite: "lax", secure: false });
+    reply.clearCookie("tantalar_csrf", { path: "/", httpOnly: false, sameSite: "lax", secure: false });
     return { ok: true };
   });
 
+  // Self-service account security. Both routes act only on the account of the
+  // browser session, so there is no user ID to pass and no administrator bypass.
+  const ownSession = async (request: any, reply: any): Promise<{ token: string; userId: string; username: string } | null> => {
+    const token: string | undefined = request.cookies?.["tantalar_session"];
+    const session = token ? await deps.auth.getSession(token) : null;
+    if (!token || !session) { await reply.code(401).send({ error: "unauthorized" }); return null; }
+    const header = request.headers?.["x-csrf-token"];
+    if (!AuthService.verifyCsrf(request.cookies?.["tantalar_csrf"], typeof header === "string" ? header : undefined)) {
+      await reply.code(403).send({ error: "csrf required" });
+      return null;
+    }
+    const user = await deps.db!.selectFrom("users").select("username").where("id", "=", session.userId).executeTakeFirstOrThrow();
+    return { token, userId: session.userId, username: user.username };
+  };
+
+  app.post("/api/v1/auth/password", { schema: { body: ChangePasswordBody } }, async (request: any, reply: any) => {
+    const own = await ownSession(request, reply);
+    if (!own) return;
+    const { currentPassword, newPassword } = request.body as { currentPassword: string; newPassword: string };
+    const result = await deps.auth.changePassword(own.userId, currentPassword, newPassword, own.token);
+    if (result !== "changed") {
+      await auditSession("auth.password.change.failed", own.userId, own.username, request.ip);
+      return result === "wrong-password"
+        ? reply.code(403).send({ error: "Your current password is not correct.", code: "current_password_incorrect" })
+        : reply.code(409).send({ error: "Your password changed in another session. Sign in again." });
+    }
+    await auditSession("auth.password.changed", own.userId, own.username, request.ip);
+    return { saved: true };
+  });
+
+  app.post("/api/v1/auth/sessions/revoke-others", async (request: any, reply: any) => {
+    const own = await ownSession(request, reply);
+    if (!own) return;
+    const revoked = await deps.auth.revokeUserSessions(own.userId, own.token);
+    await auditSession("auth.sessions.revoked", own.userId, own.username, request.ip);
+    return { revoked };
+  });
+
   app.get("/api/v1/events", async (request: any, reply: any) => {
-    if (!(await requireAuth(reply, request, "events.read"))) return;
+    if (!(await requireAdminOrScope(reply, request, "events.read"))) return;
     const q = (request.query ?? {}) as Record<string, string | undefined>;
     const requestedLimit = q.limit === undefined ? 100 : Number(q.limit);
     if (!Number.isSafeInteger(requestedLimit) || requestedLimit < 1) {
@@ -437,6 +548,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         socket.close(4401, "unauthorized");
         return;
       }
+      if (auth.kind === "session" && auth.role !== "admin") {
+        socket.close(4403, "administrator required");
+        return;
+      }
       const query: Record<string, string | undefined> = request.query ?? {};
       const unsub = deps.bus.subscribe(query.typePrefix ?? "", (envelope) => {
         if (query.subject && envelope.subject !== query.subject) return;
@@ -447,11 +562,18 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   app.get("/api/v1/plugins", async (request: any, reply: any) => {
-    if (!(await requireAuth(reply, request, "plugins.read"))) return;
-    return { plugins: deps.supervisor.list() };
+    if (!(await requireAdminOrScope(reply, request, "plugins.read"))) return;
+    const running = deps.supervisor.list();
+    const installed = deps.ops?.pluginInstallations?.list() ?? [];
+    const disabled = await deps.ops?.pluginInstallations?.disabledModules() ?? [];
+    return { plugins: [
+      ...running.map(p => ({ ...p, installed: installed.find(i => i.manifest.id === p.manifest.id), builtIn: deps.ops?.pluginInstallations?.isShipped(p.manifest.id) ?? false })),
+      ...installed.filter(i => !running.some(p => p.manifest.id === i.manifest.id)).map(i => ({ manifest: i.manifest, state: i.failure ? "failed" : i.enabled ? "stopped" : "disabled", restartCount: 0, installed: i, builtIn: false })),
+      ...disabled.map(manifest => ({ manifest, state: "disabled", restartCount: 0, builtIn: true })),
+    ] };
   });
 
-  // ---- Phase 5A serving routes ----
+  // ---- Serving routes ----
   // The serving capability provider is resolved lazily so routes exist only
   // when the plugin is mounted; every handler authorizes via the plugin.
   if (deps.serving) {
@@ -486,7 +608,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
             rep2: unknown,
             req2: unknown,
             sc?: string,
-          ) => Promise<{ kind: "session" | "apiKey"; scopes: string[]; userId?: string; role?: string } | null>)(
+          ) => Promise<{ kind: "session" | "apiKey"; scopes: string[]; userId?: string; role?: string; browserSession?: string } | null>)(
             rep,
             req,
             scope,
@@ -495,19 +617,34 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       }
       return cached;
     };
+    // The kernel supplies enrichment and artwork shared with the Jellyfin
+    // listener; this local copy only serves callers that do not.
+    const shared = servingDeps();
     registerServingRoutes(app, {
-      ...servingDeps(),
-      enrichItems: async items => {
-        const enriched = await movieMetadata.enrichItems(items);
-        const files = await deps.db?.selectFrom("media_catalog").select(["fileId", "quality"]).execute() ?? [];
+      ...shared,
+      browserSession: key => deps.auth.sessionByKey(key),
+      versionNames: async () => deps.db
+        ? Object.fromEntries((await new VersionProfiles(deps.db).list()).map(profile => [profile.id, profile.name]))
+        : await servingDeps().versionNames?.() ?? {},
+      enrichItems: shared.enrichItems ?? (async (items, versionBadgeItemKeys) => {
+        const enriched = await movieMetadata.enrichItems(items, versionBadgeItemKeys);
+        const files = deps.db ? await catalogQuality(deps.db, items.map(item => item.fileId)) : [];
         const quality = new Map(files.map(file => [file.fileId, file.quality]));
         return enriched.map(item => ({ ...item, ...(quality.get(item.fileId) && quality.get(item.fileId) !== "unknown" ? { qualityProfile: quality.get(item.fileId) } : {}) }));
-      },
-      artwork: async (fileId, variant) => {
+      }),
+      seriesFiles: shared.seriesFiles ?? (async fileIds => deps.db ? catalogSeriesFiles(deps.db, fileIds) : new Map()),
+      savedFavourites: async userId => deps.db ? savedFavourites(deps.db, userId) : new Set(),
+      importedAt: shared.importedAt ?? (async fileIds => deps.db ? catalogImportedAt(deps.db, fileIds) : new Map()),
+      headshot: shared.headshot ?? (async (fileId, name, held) => {
+        const item = await deps.db?.selectFrom("media_catalog").select("itemKey").where("fileId", "=", fileId).executeTakeFirst();
+        if (!item) throw new Error("headshot unavailable");
+        return movieMetadata.personHeadshot(item.itemKey, name, held);
+      }),
+      artwork: shared.artwork ?? (async (fileId, variant, held) => {
         const item = await deps.db?.selectFrom("media_catalog").select("itemKey").where("fileId", "=", fileId).executeTakeFirst();
         if (!item) throw new Error("artwork unavailable");
-        return movieMetadata.itemArtwork(item.itemKey, variant);
-      },
+        return movieMetadata.itemArtwork(item.itemKey, variant, held);
+      }),
     });
   }
 
@@ -533,7 +670,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return { result };
   });
 
-  // ---- Phase 6 admin surface (users, ui-preferences, themes, health) ----
+  // ---- Admin surface (users, ui-preferences, themes, health) ----
   // Routes exist when the caller supplies a DB handle; the guard chain is
   // the same requireAuth + CSRF discipline as every other route, plus an
   // admin-only role check inside registerAdminRoutes.
@@ -548,21 +685,35 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
           restartCount: p.restartCount,
         })),
       ready: deps.ready,
+      ...(deps.storageCheck ? { storageCheck: deps.storageCheck } : {}),
     };
     registerAdminRoutes(app, adminDeps);
+    // Visual Flows: admin-only CRUD with CSRF, audit and events.
+    registerFlowRoutes(app, {
+      auth: deps.auth,
+      db: deps.db,
+      store: new FlowStore(deps.db, deps.bus, deps.flowsPolicy ?? SECURE_FLOWS_POLICY),
+      ...(deps.flowEngine ? { engine: deps.flowEngine } : {}),
+    });
   }
 
-  // ---- Wave 3 library management (TAN-020/021) ----
+  // ---- Library management ----
   // Same guard chain as admin: authenticated, admin-only for mutations,
-  // CSRF on cookie mutations. Reads are available to any signed-in user.
+  // CSRF on cookie mutations. A viewer reads only the granted libraries.
   if (deps.library) {
     registerLibraryRoutes(app, {
       service: deps.library,
-      // Reads: any authenticated user. Mutations: admin + CSRF.
+      // Reads: any signed-in user; no API key scope covers libraries. Mutations: admin + CSRF.
       requireUser: async (request: any, reply: any) => {
         const auth = await requireAuth(reply, request);
-        return auth ? { userId: auth.userId ?? "", role: auth.role ?? "viewer" } : null;
+        if (!auth) return null;
+        if (auth.kind !== "session") {
+          await reply.code(403).send({ error: "insufficient scope" });
+          return null;
+        }
+        return { userId: auth.userId ?? "", role: auth.role ?? "viewer" };
       },
+      grantedLibraries: async userId => deps.db ? getLibraryAccess(deps.db, userId) : [],
       requireAdmin: async (request: any, reply: any) => {
         const auth = await requireAuth(reply, request);
         if (!auth) return null;
@@ -573,19 +724,25 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         return { userId: auth.userId ?? "", role: "admin" };
       },
       csrfOk,
+      ...(deps.libraryScans ? { scans: deps.libraryScans } : {}),
+      audit: async (userId, action, libraryId, detail) => {
+        if (!deps.db) return;
+        const user = await deps.db.selectFrom("users").select("username").where("id", "=", userId).executeTakeFirst();
+        await deps.db.insertInto("audit_log").values({
+          id: uuidv7(), actorUserId: userId, actorUsername: user?.username ?? null, action,
+          targetType: "library", targetId: libraryId, detail: JSON.stringify(detail), occurredAt: new Date().toISOString(),
+        }).execute();
+      },
+      ...(deps.catalogRematch ? { rematch: deps.catalogRematch } : {}),
     });
   }
 
-  // ---- Wave 7 indexer management (TAN-014) ----
+  // ---- Indexer management ----
   // Same guard chain as libraries: authenticated reads, admin + CSRF
   // mutations. Indexer records are always redacted (no apikey leaves core).
   if (deps.indexerSettings) {
     registerIndexerRoutes(app, {
       service: deps.indexerSettings,
-      requireUser: async (request: any, reply: any) => {
-        const auth = await requireAuth(reply, request);
-        return auth ? { userId: auth.userId ?? "", role: auth.role ?? "viewer" } : null;
-      },
       requireAdmin: async (request: any, reply: any) => {
         const auth = await requireAuth(reply, request);
         if (!auth) return null;
@@ -599,12 +756,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     });
   }
 
-  // ---- Wave 10 naming/import settings (TAN-022) ----
+  // ---- Naming/import settings ----
   // Reads for any signed-in user; mutations admin-only with CSRF. All work
   // flows through the library plugin's public importer capability.
   {
     const invokeImporter = async (operation: string, payload: Record<string, unknown>) => {
       const provider = deps.container.resolve("dev.tantalar.capability.importer");
+      if (deps.db && (operation === "rename-plan" || operation === "preview-rename")) {
+        const profiles = new VersionProfiles(deps.db);
+        if (operation === "rename-plan") payload = { ...payload, versionNames: Object.fromEntries((await profiles.list()).map(profile => [profile.id, profile.name])) };
+        else if (payload.versionId && payload.versionId !== "default") payload = { ...payload, versionName: (await profiles.get(String(payload.versionId))).name };
+      }
       return provider.invoke(operation, payload);
     };
     const importerAvailable = deps.container.hasProviders("dev.tantalar.capability.importer");
@@ -629,7 +791,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
   }
 
-  // ---- Wave 9 operations surface (TAN-030–043) ----
+  // ---- Operations surface ----
   // Same guard chain as admin: authenticated, admin-only mutations with CSRF.
   if (deps.ops) {
     registerOpsRoutes(app, { ...deps.ops, ...(deps.library ? { library: deps.library } : {}) }, movieMetadata);
@@ -643,11 +805,25 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     "../../web/dist",
   );
   if (existsSync(join(webRoot, "index.html"))) {
-    await app.register(fastifyStatic, { root: webRoot, index: "index.html" } satisfies FastifyStaticOptions);
+    const assetsDir = join(webRoot, "assets") + sep;
+    await app.register(fastifyStatic, {
+      root: webRoot,
+      index: "index.html",
+      // The build writes a compressed copy beside each script and style sheet (`apps/web/vite.config.ts`).
+      preCompressed: true,
+      setHeaders: (res, filePath) => {
+        if (filePath.startsWith(assetsDir)) {
+          res.header("Cache-Control", "public, max-age=31536000, immutable");
+        } else if (filePath.endsWith("/index.html") || filePath.endsWith("\\index.html")) {
+          res.header("Cache-Control", "no-cache");
+        }
+      },
+    } satisfies FastifyStaticOptions);
     // SPA fallback: any non-API GET serves the app shell.
     app.setNotFoundHandler((request, reply) => {
       if (request.method === "GET" && !request.url.startsWith("/api/") &&
           !request.url.startsWith("/healthz") && !request.url.startsWith("/readyz")) {
+        reply.header("Cache-Control", "no-cache");
         return (reply as unknown as { sendFile(f: string): unknown }).sendFile("index.html");
       }
       return reply.code(404).send({ message: `Route ${request.method}:${request.url} not found`, error: "Not Found", statusCode: 404 });
@@ -674,6 +850,21 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         },
       },
       "/api/v1/auth/logout": { post: { responses: { "200": { description: "logged out" }, "403": { description: "csrf required" } } } },
+      "/api/v1/auth/password": {
+        post: {
+          requestBody: { content: { "application/json": { schema: ChangePasswordBody } } },
+          responses: {
+            "200": { description: "own password changed; other sessions signed out" },
+            "400": { description: "invalid new password" },
+            "401": { description: "unauthorized" },
+            "403": { description: "current password incorrect or csrf required" },
+            "409": { description: "password changed by another request" },
+          },
+        },
+      },
+      "/api/v1/auth/sessions/revoke-others": {
+        post: { responses: { "200": { description: "other sessions signed out" }, "401": { description: "unauthorized" }, "403": { description: "csrf required" } } },
+      },
       "/api/v1/events": { get: { responses: { "200": { description: "event replay" }, "401": { description: "unauthorized" } } } },
       "/api/v1/events/feed": { get: { responses: { "101": { description: "websocket event feed" } } } },
       "/api/v1/plugins": { get: { responses: { "200": { description: "plugin list" } } } },

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, cleanupTempDirectories } from "./support/temp-directory.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrate, openDatabase, type Db } from "@tantalar/db";
@@ -68,8 +68,10 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await app.close();
-  await db.destroy();
+  try {
+    await app.close();
+    await db.destroy();
+  } finally { cleanupTempDirectories(); }
 });
 
 function adminHeaders(): Record<string, string> {

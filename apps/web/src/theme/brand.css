@@ -1,0 +1,80 @@
+/*
+ * Tantalar brand details. The theme engine sets [data-tantalar-brand] on the
+ * root only while the exact Tantalar palette is active, so every other preset,
+ * saved theme and custom palette keeps its existing styling.
+ *
+ * The signature is the Modular A top bar: a long block, a square cut, then a
+ * short block (65 : 6 : 29 units). It appears in the theme gallery card. Tabs
+ * use the shared segmented style in layout.css.
+ */
+
+/* Secondary accent for progress fills in every theme: the accent toned toward the text colour. */
+:root {
+  --tantalar-color-secondary: color-mix(in srgb, var(--tantalar-color-primary) 72%, var(--tantalar-color-text));
+}
+
+:root[data-tantalar-brand][data-mantine-color-scheme] {
+  /* Mantine's primary palette is blue. Subtle, light and outline variants
+     read it directly, so map it to the accent while this theme is active. */
+  --mantine-color-blue-text: var(--tantalar-color-primary);
+  --mantine-color-blue-filled: var(--tantalar-color-primary);
+  --mantine-color-blue-filled-hover: color-mix(in srgb, var(--tantalar-color-primary) 86%, var(--tantalar-color-text));
+  --mantine-color-blue-light: color-mix(in srgb, var(--tantalar-color-primary) 10%, transparent);
+  --mantine-color-blue-light-hover: color-mix(in srgb, var(--tantalar-color-primary) 14%, transparent);
+  --mantine-color-blue-light-color: var(--tantalar-color-primary);
+  --mantine-color-blue-outline: var(--tantalar-color-primary);
+  --mantine-color-blue-outline-hover: color-mix(in srgb, var(--tantalar-color-primary) 10%, transparent);
+  --mantine-primary-color-light: var(--mantine-color-blue-light);
+  --mantine-primary-color-light-hover: var(--mantine-color-blue-light-hover);
+  --mantine-primary-color-light-color: var(--tantalar-color-primary);
+  --mantine-color-anchor: var(--tantalar-color-primary);
+}
+
+/* Mantine sets these variables on each control, overriding inherited values. */
+:root[data-tantalar-brand] :is(.mantine-Checkbox-root, .mantine-CheckboxIndicator-indicator)[data-variant="filled"] {
+  --checkbox-icon-color: var(--tantalar-color-primary-contrast);
+}
+
+:root[data-tantalar-brand] :is(.mantine-Radio-root, .mantine-RadioIndicator-indicator):not([data-variant="outline"]) {
+  --radio-icon-color: var(--tantalar-color-primary-contrast);
+}
+
+:root[data-tantalar-brand] .mantine-Switch-input:checked:enabled:not([data-disabled]) + .mantine-Switch-track {
+  --switch-thumb-bg: var(--tantalar-color-primary-contrast);
+  --switch-text-color: var(--tantalar-color-primary-contrast);
+}
+
+:root[data-tantalar-brand] ::selection {
+  background: var(--tantalar-color-primary);
+  color: var(--tantalar-color-primary-contrast);
+}
+
+/* Current navigation item: the icon takes the accent; the whole row keeps its surface step. */
+:root[data-tantalar-brand] .tantalar-nav-link[data-active] .tantalar-nav-icon {
+  fill: var(--tantalar-color-primary);
+}
+
+/* Theme gallery: the Tantalar card is drawn with the brand's own parts. */
+.tantalar-preset__mark {
+  width: 0.75rem;
+  height: auto;
+  margin-bottom: 0.08rem;
+}
+
+.tantalar-preset__mock[data-brand] .tantalar-preset__mock-rail span,
+.tantalar-preset__mock[data-brand] .tantalar-preset__mock-title,
+.tantalar-preset__mock[data-brand] .tantalar-preset__mock-card,
+.tantalar-preset__mock[data-brand] .tantalar-preset__mock-card span {
+  border-radius: 0;
+}
+
+.tantalar-preset__mock[data-brand] .tantalar-preset__mock-card span:last-child {
+  width: 50%;
+  /* The split bar again, cut with the background of the card. */
+  -webkit-mask: linear-gradient(to right, #000 0 65%, transparent 65% 71%, #000 71% 100%);
+  mask: linear-gradient(to right, #000 0 65%, transparent 65% 71%, #000 71% 100%);
+}
+
+.tantalar-preset__mock[data-brand] .tantalar-preset__check {
+  border-radius: 0;
+}

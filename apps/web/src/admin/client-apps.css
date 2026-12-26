@@ -1,0 +1,45 @@
+/* Control → System → Jellyfin clients and Emby clients. Tokens only; quiet chrome. The connect panel uses settings-panels.css. */
+.tantalar-settings-panel:is(.client-apps__connect, .client-apps__remote) {
+  width: 100%;
+}
+
+:is(.client-apps__connect, .client-apps__remote) code:not([data-testid]) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8125rem;
+}
+
+.client-apps__devices-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.client-apps__devices {
+  display: grid;
+  gap: 8px;
+}
+
+.client-apps__count {
+  font-variant-numeric: tabular-nums;
+}
+
+.client-apps__port {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.client-apps__port > :first-child {
+  flex: 0 1 16rem;
+  min-width: 0;
+}
+
+.client-apps__port > button {
+  flex: none;
+}
+
+.client-apps__port input {
+  font-variant-numeric: tabular-nums;
+}

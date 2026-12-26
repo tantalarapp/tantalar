@@ -1,69 +1,69 @@
-/** Control-first setup. All saved drafts use the server's non-secret allowlist. */
-import { useCallback, useEffect, useRef, useState } from "react";
+/** Guided setup. The server decides which steps are open; this page only shows that state. Drafts hold no secrets. */
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Group, NativeSelect, Paper, PasswordInput, Radio, Stack, Text, TextInput, Title } from "@mantine/core";
-import { ONBOARDING_STEPS, type OnboardingState, type OnboardingStepId, type OnboardingPreferences } from "@tantalar/contracts";
+import { Button, Group, Paper, PasswordInput, Progress, Stack, Text, TextInput, Title, VisuallyHidden } from "@mantine/core";
+import {
+  SETUP_FLOW, SETUP_STEP_NAMES, REQUIRED_SETUP_STEPS, canOpenSetupStep, isSettledStep, setupBlockers,
+  type OnboardingState, type OnboardingStepState, type OnboardingPreferences, type SetupFlowStepId,
+} from "@tantalar/contracts";
 import { api } from "../api";
 import { BrandLogo } from "../components/BrandLogo";
+import { ActivityIndicator } from "../shell/ActivityIndicator";
 import { ConfigurationImport } from "../components/ConfigurationBackup";
 import { LibraryManager } from "../components/LibraryManager";
-import { PictureEditor } from "../components/ProfilePicture";
-import { AcquisitionControl, DiscoveryView, IndexersPanel, MetadataControl, ModuleSetupPanel } from "../shell/OperationsViews";
-import { ReleaseSearchPage } from "../shell/ReleaseSearchPage";
-import { PlayerPage } from "./PlayerPage";
-import { stateLabel } from "../state-label";
+import { StorageIssues, storageSummary, useStorageCheck, type StorageCheckView } from "../components/DatabaseStorage";
+import { PictureEditor, ProfilePicture } from "../components/ProfilePicture";
+import { SetupChoice, SetupResult } from "./setup/SetupParts";
+import { SetupDownloads } from "./setup/SetupDownloads";
+import { SetupMetadata } from "./setup/SetupMetadata";
+import { SetupAppearance, useActiveThemeName } from "./setup/SetupAppearance";
 import "./setup.css";
 
-const LABELS: Record<OnboardingStepId, string> = {
-  administrator: "Administrator account", experience: "Choose your frontend", libraries: "Libraries",
-  acquisition: "Acquisition", metadata: "Metadata", "first-title": "First title", playback: "Playback", "final-health": "Review setup",
+const OPTIONAL = (id: SetupFlowStepId) => !REQUIRED_SETUP_STEPS.includes(id);
+const STATUS_WORD: Record<OnboardingStepState["status"], string> = {
+  done: "Checked", configured: "Saved", skipped: "Skipped", failed: "Check failed", pending: "Not set up",
 };
-const STATUS = { pending: "Not checked", configured: "Configured", done: "Verified", skipped: "Skipped", failed: "Failed" };
+const INTRO: Partial<Record<SetupFlowStepId, string>> = {
+  appearance: "Select a theme to apply it now. Other accounts keep their own choice.",
+  libraries: "Add the folders that hold your films and shows. Use paths as the Tantalar server sees them.",
+  acquisition: "Connect a download service now, or later in Control.",
+  metadata: "Titles, posters and descriptions come from TMDB.",
+  "final-health": "Check your choices, then finish.",
+};
+const RESTORE_WARNING = "Restoring replaces all settings, accounts and saved passwords when Tantalar restarts. Media files do not change. Use a backup from this Tantalar version.";
 
-export function SetupPage({ onFinished, onExit, bootstrapRequired = true }: {
+export function SetupPage({ onFinished, onExit, onAccountLoaded, bootstrapRequired = true }: {
   onFinished: (state: OnboardingState) => void;
   onExit?: (state: OnboardingState) => void;
+  /** Use the same signed-in identity for setup and the theme provider. */
+  onAccountLoaded?: (id: string) => void;
   bootstrapRequired?: boolean;
 }) {
   const [bootstrapped, setBootstrapped] = useState(!bootstrapRequired);
-  const [importSetup, setImportSetup] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [state, setState] = useState<OnboardingState | null>(null);
-  const [metadataQuery, setMetadataQuery] = useState("");
-  const [titleView, setTitleView] = useState("local");
-  const [waitExpired, setWaitExpired] = useState(false);
-  const playbackReported = useRef(false);
+  const [lastStep, setLastStep] = useState<{ id: SetupFlowStepId; detail: string } | null>(null);
+  const [blocked, setBlocked] = useState<string | null>(null);
+  const [editingPicture, setEditingPicture] = useState(false);
   const current = state?.currentStep;
-  const releaseTarget = state?.releaseTarget;
   const me = useQuery({ queryKey: ["setup", "me"], queryFn: api.me, enabled: bootstrapped, retry: false });
-  const catalog = useQuery({ queryKey: ["setup", "catalog"], queryFn: () => api.catalog(),
-    enabled: bootstrapped && current === "first-title", refetchInterval: current === "first-title" && !waitExpired ? 5000 : false, retry: false });
-  const downloads = useQuery({ queryKey: ["setup", "download", state?.downloadJobId], queryFn: () => api.queue(true),
-    enabled: current === "first-title" && !!state?.downloadJobId, refetchInterval: current === "first-title" && !waitExpired ? 5000 : false, retry: false });
-  const selectedDownload = downloads.data?.jobs.find(job => job.jobId === state?.downloadJobId);
+  useEffect(() => {
+    if (me.data?.user) onAccountLoaded?.(me.data.user.id);
+  }, [me.data?.user, onAccountLoaded]);
   const health = useQuery({ queryKey: ["setup", "health"], queryFn: () => api.diagnostics(), enabled: current === "final-health", retry: false });
-  const backendReady = health.data && (health.data.ready || health.data.missingCapabilities.length > 0 && health.data.missingCapabilities.every(cap => cap === "dev.tantalar.capability.serving"));
+  // One check when Review opens, and again only on "Check again".
+  const storage = useStorageCheck({ auto: current === "final-health" });
 
   const refresh = useCallback(async () => {
     setError(null);
-    try {
-      const next = await api.onboarding();
-      setState(next);
-      setMetadataQuery(next.metadataQuery);
-    } catch (cause) { setError(`Could not load setup: ${(cause as Error).message}`); }
+    try { setState(await api.onboarding()); }
+    catch (cause) { setError(`Setup did not load: ${(cause as Error).message}`); }
   }, []);
   useEffect(() => { if (bootstrapped) void refresh(); }, [bootstrapped, refresh]);
-  useEffect(() => {
-    if (current !== "first-title") return;
-    setWaitExpired(false);
-    const timer = window.setTimeout(() => setWaitExpired(true), 120_000);
-    return () => window.clearTimeout(timer);
-  }, [current]);
-  useEffect(() => { playbackReported.current = false; }, [state?.titleFileId]);
-  useEffect(() => { if (state?.downloadJobId) setTitleView("downloads"); else if (state?.releaseTarget) setTitleView("discover"); }, [state?.downloadJobId, state?.releaseTarget?.id]);
 
   const run = async (action: () => Promise<OnboardingState>) => {
     setBusy(true); setError(null);
@@ -71,11 +71,16 @@ export function SetupPage({ onFinished, onExit, bootstrapRequired = true }: {
     catch (cause) { setError((cause as Error).message); return undefined; }
     finally { setBusy(false); }
   };
-  const save = (preferences: OnboardingPreferences) => run(() => api.onboardPreferences({ metadataQuery, ...preferences }));
-  const step = (action: "complete" | "skip") => run(async () => {
-    if (current === "metadata") await api.onboardPreferences({ metadataQuery });
-    return api.onboardStep(current!, action);
-  });
+  const save = (preferences: OnboardingPreferences) => run(() => api.onboardPreferences(preferences));
+  const open = (id: SetupFlowStepId) => { setLastStep(null); void save({ currentStep: id }); };
+  const step = async (action: "complete" | "skip") => {
+    const id = current!;
+    const next = await run(() => api.onboardStep(id, action));
+    if (next && next.currentStep !== id && isSettledStep(next.steps[id])) {
+      setLastStep({ id, detail: next.steps[id].detail ?? (next.steps[id].status === "skipped" ? "Skipped" : "Done") });
+    }
+    return next;
+  };
   const bootstrap = async () => {
     setBusy(true); setError(null);
     try {
@@ -86,114 +91,222 @@ export function SetupPage({ onFinished, onExit, bootstrapRequired = true }: {
     finally { setBusy(false); }
   };
 
-  if (!bootstrapped) return <main className="tantalar-setup tantalar-setup--account">
-    <Paper withBorder p="lg" radius="md">
+  if (!bootstrapped) return <main className="tantalar-setup tantalar-setup--narrow">
+    <BrandLogo />
+    <Paper withBorder radius="md" className="tantalar-setup__card">
       <form onSubmit={event => { event.preventDefault(); void bootstrap(); }}><Stack gap="md">
-        <BrandLogo />
-        <Title order={1}>Create your administrator</Title>
-        <Text size="sm">{importSetup ? "Create a temporary administrator to authorise import. The imported file replaces this account at restart." : "Create an administrator, or import an existing configuration."}</Text>
+        <div>
+          <Title order={1} className="tantalar-setup__title">{restoring ? "Restore from a backup" : "Create your account"}</Title>
+          <Text size="sm" c="dimmed">{restoring ? "First create a temporary account. The backup replaces it." : "This account manages Tantalar."}</Text>
+        </div>
         <TextInput label="Username" name="username" autoComplete="username" required value={username} onChange={event => setUsername(event.currentTarget.value)} />
-        <PasswordInput label="Password" name="password" autoComplete="new-password" description="Use at least 8 characters." minLength={8} required value={password} onChange={event => setPassword(event.currentTarget.value)} data-testid="setup-password" />
-        {error ? <Text role="alert" c="var(--tantalar-color-danger)">{error}</Text> : null}
-        <Button type="submit" loading={busy} data-testid="setup-create-admin">Create administrator</Button>
-        <Button type="button" variant="default" disabled={busy} onClick={() => setImportSetup(!importSetup)}>{importSetup ? "Set up without importing" : "Import a configuration file"}</Button>
+        <PasswordInput label="Password" name="password" autoComplete="new-password" description="At least 8 characters" minLength={8} required value={password} onChange={event => setPassword(event.currentTarget.value)} data-testid="setup-password" />
+        {error ? <SetupResult tone="error">{error}</SetupResult> : null}
+        <Button type="submit" loading={busy} fullWidth data-testid="setup-create-admin">{restoring ? "Create account and continue" : "Create account"}</Button>
+        <Button type="button" variant="subtle" disabled={busy} onClick={() => setRestoring(!restoring)}>{restoring ? "Set up from scratch instead" : "Restore from a backup instead"}</Button>
       </Stack></form>
     </Paper>
   </main>;
 
-  if (importSetup) return <main className="tantalar-setup tantalar-setup--account"><Paper withBorder p="lg" radius="md"><Stack gap="md">
-    <BrandLogo /><Title order={1}>Restore Tantalar</Title><ConfigurationImport />
-    <Button variant="default" onClick={() => setImportSetup(false)}>Return to setup</Button>
-  </Stack></Paper></main>;
+  if (restoring) return <main className="tantalar-setup tantalar-setup--narrow">
+    <BrandLogo />
+    <Paper withBorder radius="md" className="tantalar-setup__card"><Stack gap="md">
+      <div>
+        <Title order={1} className="tantalar-setup__title">Restore from a backup</Title>
+        <Text size="sm" c="dimmed">{RESTORE_WARNING}</Text>
+      </div>
+      <ConfigurationImport compact />
+      <Button variant="subtle" onClick={() => setRestoring(false)}>Set up from scratch instead</Button>
+    </Stack></Paper>
+  </main>;
 
-  if (!state) return <main className="tantalar-setup"><BrandLogo />{error ? <Stack><Text role="alert">{error}</Text><Button onClick={() => void refresh()}>Retry setup</Button></Stack> : <Text aria-busy="true">Loading setup…</Text>}</main>;
-  const visibleSteps = ONBOARDING_STEPS.filter(id => state.mediaEnabled || id !== "playback");
-  const index = visibleSteps.indexOf(state.currentStep);
+  if (!state) return <main className="tantalar-setup tantalar-setup--narrow"><BrandLogo />
+    {error ? <Stack gap="sm" align="flex-start"><SetupResult tone="error">{error}</SetupResult><Button onClick={() => void refresh()}>Retry setup</Button></Stack>
+      : <Text aria-busy="true">Loading setup…</Text>}
+  </main>;
+
+  const index = SETUP_FLOW.indexOf(state.currentStep);
   const currentState = state.steps[state.currentStep];
-  const optional = !["administrator", "experience", "final-health"].includes(state.currentStep);
-  const continueLabel = current === "libraries" ? "Verify library paths" : current === "acquisition" ? "Check acquisition" : current === "metadata" ? "Search and verify" : current === "first-title" ? "Verify selected title" : current === "playback" ? "Check playback" : "Continue";
+  const blockers = setupBlockers(state);
+  const backendReady = health.data && (health.data.ready || health.data.missingCapabilities.length > 0
+    && health.data.missingCapabilities.every(cap => cap === "dev.tantalar.capability.serving"));
+  const user = me.data?.user;
+  const accountReason = current === "appearance" && !user
+    ? me.isPending ? "Loading account…" : "The account did not load. Reload the page or skip this step."
+    : null;
+  const downloadsOff = current === "acquisition" && state.acquisitionMode === "none";
+  const primary = current === "final-health" ? "Finish setup"
+    : current === "libraries" || (current === "acquisition" && !downloadsOff) ? "Check and continue" : "Continue";
+  const finishReason = current !== "final-health" ? null
+    : blockers.length ? "Finish or skip the steps above first."
+      : health.isPending || health.isFetching ? "Checking the server…"
+        : health.isError ? "Check the server again before you finish."
+          : storage.view.state === "checking" ? "Checking the database…"
+            : storage.view.state === "done" && storage.view.result.status === "error" ? "Fix the database storage problem, then check again." : null;
 
   return <main className="tantalar-setup">
-    <BrandLogo />
+    <div className="tantalar-setup__top"><BrandLogo /><ActivityIndicator links={false} /></div>
     <div className="tantalar-setup__layout">
-      <nav aria-label="Setup progress"><ol className="tantalar-setup__steps">
-        {visibleSteps.map(id => <li key={id}><button type="button" aria-current={current === id ? "step" : undefined} disabled={busy} onClick={() => void save({ currentStep: id })}>
-          <span>{LABELS[id]}</span><span className="tantalar-metadata-tag">{id === "experience" && state.steps[id].status === "done" ? "Selected" : STATUS[state.steps[id].status]}</span>
-        </button></li>)}
-      </ol></nav>
-      <Paper withBorder p={{ base: "sm", sm: "lg" }} radius="md" className="tantalar-setup__panel" data-step={current}>
+      <nav aria-label="Setup steps" className="tantalar-setup__rail">
+        <ol>
+          {SETUP_FLOW.map(id => {
+            const status = state.steps[id].status;
+            const note = id === "final-health" ? null : status === "skipped" ? "Skipped" : status === "failed" ? "Check failed"
+              : OPTIONAL(id) && !isSettledStep(state.steps[id]) ? "Optional" : null;
+            return <li key={id}>
+              <button type="button" aria-current={current === id ? "step" : undefined} disabled={busy || !canOpenSetupStep(state, id)}
+                data-status={status} onClick={() => open(id)}>
+                <span className="tantalar-setup__rail-label">{SETUP_STEP_NAMES[id]}
+                  {note ? null : <VisuallyHidden>, {id === "final-health" ? "last step" : STATUS_WORD[status]}</VisuallyHidden>}
+                </span>
+                {note ? <span className="tantalar-setup__rail-note"><VisuallyHidden>, </VisuallyHidden>{note}</span> : null}
+              </button>
+            </li>;
+          })}
+        </ol>
+      </nav>
+      <div className="tantalar-setup__progress">
+        <Text size="sm" c="dimmed">Step {index + 1} of {SETUP_FLOW.length}</Text>
+        <Progress value={((index + 1) / SETUP_FLOW.length) * 100} size="sm" aria-hidden="true" />
+      </div>
+      <Paper withBorder radius="md" className="tantalar-setup__panel" data-step={current}>
         <Stack gap="lg">
-          <Title order={1}>{LABELS[state.currentStep]}</Title>
-          {current === "administrator" ? <Stack>
-            {me.isPending ? <Text aria-busy="true">Loading account…</Text> : null}
-            {me.isError ? <Text role="alert">Could not load the account. Reload setup to retry.</Text> : null}
-            {me.data?.user ? <><Text>{me.data.user.username} · Administrator</Text><PictureEditor userId={me.data.user.id} username={me.data.user.username} avatar={me.data.user.avatar} onSaved={() => void me.refetch()} /></> : null}
-            <ConfigurationImport />
-          </Stack> : null}
-          {current === "experience" ? <Radio.Group label="Frontend" value={state.mediaEnabled ? "media" : "control"} onChange={value => void save({ mediaEnabled: value === "media" })}>
-            <Stack mt="sm">
-              <Radio disabled={busy} value="control" label="Control only" description="Manage the backend. Use your preferred media frontend or player." />
-              <Radio disabled={busy} value="media" label="Control and Tantalar Media" description="Also browse and play media in Tantalar." />
-            </Stack>
-          </Radio.Group> : null}
-          {current === "libraries" ? <LibraryManager /> : null}
-          {current === "acquisition" ? <Stack gap="lg">
-            <NativeSelect label="Download engine" value={state.acquisitionMode} disabled={busy} onChange={event => void save({ acquisitionMode: event.currentTarget.value as OnboardingState["acquisitionMode"] })} data={[{ value: "none", label: "Leave acquisition for later" }, { value: "usenet", label: "Usenet" }, { value: "torrent", label: "Torrents" }]} />
-            {state.acquisitionMode !== "none" ? <>
-              <ModuleSetupPanel module={state.acquisitionMode} setupOnly />
-              <Title order={2}>Indexers</Title><IndexersPanel />
-              {state.acquisitionMode === "torrent" ? <details><summary>Advanced network and VPN</summary><ModuleSetupPanel module="vpn" setupOnly /></details> : null}
+          <header>
+            <Title order={1} className="tantalar-setup__title">{SETUP_STEP_NAMES[state.currentStep]}</Title>
+            {INTRO[state.currentStep] ? <Text size="sm" c="dimmed">{INTRO[state.currentStep]}</Text> : null}
+          </header>
+          {lastStep ? <SetupResult tone="success">{SETUP_STEP_NAMES[lastStep.id]}: {lastStep.detail}</SetupResult> : null}
+
+          {current === "administrator" ? <Stack gap="md">
+            {me.isPending ? <Text size="sm" aria-busy="true">Loading account…</Text> : null}
+            {me.isError ? <SetupResult tone="error">The account did not load. Reload the page to retry.</SetupResult> : null}
+            {user ? <>
+              <Group gap="md" wrap="nowrap" className="tantalar-setup__account">
+                <ProfilePicture avatar={user.avatar} name={user.username} />
+                <div>
+                  <Text fw={600}>{user.username}</Text>
+                  <Text size="sm" c="dimmed">Administrator</Text>
+                </div>
+                <Button variant="subtle" size="compact-sm" ml="auto" aria-expanded={editingPicture} onClick={() => setEditingPicture(!editingPicture)}>
+                  {editingPicture ? "Done" : "Change picture"}
+                </Button>
+              </Group>
+              {editingPicture ? <PictureEditor userId={user.id} username={user.username} avatar={user.avatar} onSaved={() => void me.refetch()} /> : null}
             </> : null}
           </Stack> : null}
-          {current === "metadata" ? <Stack gap="lg"><MetadataControl /><TextInput label="Title to search" maxLength={120} value={metadataQuery} onChange={event => setMetadataQuery(event.currentTarget.value)} /></Stack> : null}
-          {current === "first-title" ? <Stack gap="md">
-            <NativeSelect label="Title source" value={titleView} onChange={event => setTitleView(event.currentTarget.value)} data={[{ value: "local", label: "Local catalog" }, ...(state.acquisitionMode !== "none" ? [{ value: "discover", label: "Find a title to acquire" }, { value: "downloads", label: "Download and import progress" }] : [])]} />
-            {titleView === "discover" ? releaseTarget ? <><Button variant="default" onClick={() => void save({ releaseTarget: null, downloadJobId: null })}>Find another title</Button><ReleaseSearchPage target={releaseTarget} embedded onGrabbed={downloadJobId => void save({ downloadJobId })} /></> : <><Text size="sm">Setup adds titles without automatic monitoring. Choose a release explicitly to start a download.</Text><DiscoveryView interactiveOnly onOpenManagedReleases={target => void save({ releaseTarget: { kind: target.kind, id: target.id } })} /></> : null}
-            {selectedDownload ? <Text role="status">Selected download: {selectedDownload.title} · {stateLabel(selectedDownload.status ?? selectedDownload.state)} · {selectedDownload.progressPercent}%</Text> : null}
-            {titleView === "downloads" ? <AcquisitionControl adminId={me.data?.user?.id ?? null} activeSection="downloads" /> : null}
-            {catalog.isPending ? <Text aria-busy="true">Loading catalog…</Text> : null}
-            {catalog.isError ? <Text role="alert">Could not load the catalog. Retry below.</Text> : null}
-            {catalog.data?.items.length === 0 ? <Text>No catalogued files. Scan a library, or wait for a download to import.</Text> : null}
-            <NativeSelect label="Selected title" value={state.titleFileId ?? ""} disabled={busy} onChange={event => void save({ titleFileId: event.currentTarget.value || null })} data={[{ value: "", label: "Select a title" }, ...(catalog.data?.items ?? []).map(item => ({ value: item.fileId, label: item.title ?? item.path }))]} />
-            <Button variant="default" onClick={() => void catalog.refetch()}>Refresh catalog</Button>
-            {waitExpired ? <Text role="status">The two-minute check window ended. Check download progress, refresh the catalog, or save and exit. Downloads continue.</Text> : null}
+
+          {current === "appearance" && user ? <SetupAppearance userId={user.id} onBlocked={setBlocked} /> : null}
+
+          {current === "experience" ? <Stack gap="sm">
+            <SetupChoice label="Where will you watch?" value={state.mediaEnabled ? "media" : "control"} disabled={busy}
+              onChange={value => void save({ mediaEnabled: value === "media" })} options={[
+                { value: "control", label: "Another app", description: "Watch in a Jellyfin app, an Emby app or another player. This browser shows Control only." },
+                { value: "media", label: "Tantalar in this browser", description: "Also browse and play your media here. Control stays available." },
+              ]} />
+            <Text size="sm" c="dimmed">You can change this later in Control, under Playback.</Text>
           </Stack> : null}
-          {current === "playback" ? state.mediaEnabled && state.titleFileId ? <>
-            <PlayerPage fileId={state.titleFileId} onPlaybackProgress={(positionMs, durationMs) => {
-              if (playbackReported.current) return;
-              playbackReported.current = true;
-              void api.setResume(state.titleFileId!, positionMs, durationMs).catch(() => { playbackReported.current = false; });
-            }} />
-            <Text size="sm">Start playback, then run the check. If it fails, retry or leave playback for later.</Text>
-          </> : <Text>{state.mediaEnabled ? "Select a catalogued title in First title." : "Tantalar Media is disabled. Playback is optional."}</Text> : null}
-          {current === "final-health" ? <Stack gap="sm">
-            <Text>{state.mediaEnabled ? "Control and Tantalar Media" : "Control only"}</Text>
-            {health.isPending ? <Text aria-busy="true">Checking the server…</Text> : null}
-            {health.isError ? <Text role="alert">The server check failed. Retry before finishing setup.</Text> : null}
-            {health.data ? <>
-              <Text role="status">{backendReady ? "Backend capability check passed." : "Backend capabilities need attention in Control → System → Health."}</Text>
-              {state.mediaEnabled ? <Text size="sm">Playback tools: {health.data.transcoder.ffmpegAvailable ? "Available" : "Unavailable — review Control → Playback."}</Text> : null}
-            </> : null}
-            <Button variant="default" onClick={() => void health.refetch()} loading={health.isFetching}>Run server check again</Button>
-            {ONBOARDING_STEPS.filter(id => id !== "final-health").map(id => <div key={id} className="tantalar-setup__result">
-              <Group justify="space-between"><Text fw={500}>{LABELS[id]}</Text><span className="tantalar-metadata-tag">{id === "experience" && state.steps[id].status === "done" ? "Selected" : STATUS[state.steps[id].status]}</span></Group>
-              {state.steps[id].detail ? <Text size="sm" c="dimmed">{state.steps[id].detail}</Text> : null}
-            </div>)}
-            <Text size="sm">Skipped checks remain unverified. Control does not require a playable title.</Text>
-          </Stack> : null}
-          {currentState.detail && current !== "final-health" ? <Text role={currentState.status === "failed" ? "alert" : "status"}>{currentState.detail}</Text> : null}
-          {error ? <Alert role="alert" title="Setup needs attention">{error}</Alert> : null}
-          <Group justify="space-between" className="tantalar-setup__actions">
-            <Button variant="default" disabled={busy || index <= 0} onClick={() => void save({ currentStep: visibleSteps[index - 1]! })}>Back</Button>
-            <Group gap="xs">
-              <Button variant="subtle" disabled={busy || !onExit} onClick={() => void save({ metadataQuery }).then(next => { if (next) onExit?.(next); })}>Save and exit</Button>
-              {optional ? <Button variant="default" disabled={busy} onClick={() => void step("skip")}>Leave for later</Button> : null}
-              {current === "final-health" ? <Button loading={busy} disabled={!health.data || health.isError || health.isFetching} onClick={() => void step("complete").then(next => { if (next?.complete) onFinished(next); })}>Finish setup</Button>
-                : <Button loading={busy} onClick={() => void step("complete")}>{continueLabel}</Button>}
+
+          {current === "libraries" ? <LibraryManager duringSetup checkOnOpen compact /> : null}
+
+          {current === "acquisition" ? <SetupDownloads mode={state.acquisitionMode} disabled={busy}
+            onModeChange={mode => void save({ acquisitionMode: mode })} /> : null}
+
+          {current === "metadata" ? <SetupMetadata onBlocked={setBlocked} /> : null}
+
+          {current === "final-health" ? <Review state={state} username={user?.username} busy={busy} onOpen={open} health={
+            health.isPending || health.isFetching ? <Text size="sm" aria-busy="true">Checking the server…</Text>
+              : health.isError ? <SetupResult tone="error">The server check did not finish.</SetupResult>
+                : backendReady ? <SetupResult tone="success">The server is ready.</SetupResult>
+                  : <SetupResult tone="error">Some server parts are not ready. See Control, then System, then Health.</SetupResult>
+          } onRecheck={() => void health.refetch()} storage={storage.view} onRecheckStorage={storage.check} /> : null}
+
+          {currentState.status === "failed" && currentState.detail && current !== "final-health"
+            ? <SetupResult tone="error">{currentState.detail}</SetupResult> : null}
+          {error ? <SetupResult tone="error">{error}</SetupResult> : null}
+
+          <footer className="tantalar-setup__actions">
+            {index > 0 ? <Button variant="default" disabled={busy} onClick={() => open(SETUP_FLOW[index - 1]!)}>Back</Button> : <span />}
+            <Group gap="xs" justify="flex-end" className="tantalar-setup__actions-end">
+              {onExit ? <Button variant="subtle" disabled={busy} onClick={() => { if (state) onExit(state); }}>Save and exit</Button> : null}
+              {OPTIONAL(current!) && !downloadsOff ? <Button variant="default" disabled={busy} onClick={() => void step("skip")}>Skip for now</Button> : null}
+              <Button loading={busy} disabled={Boolean(blocked || finishReason || accountReason)}
+                onClick={() => void step("complete").then(next => { if (current === "final-health" && next?.complete) onFinished(next); })}>{primary}</Button>
             </Group>
-          </Group>
+            {blocked || finishReason || accountReason ? <Text size="sm" c="dimmed" className="tantalar-setup__hint" role="status">{blocked ?? finishReason ?? accountReason}</Text> : null}
+          </footer>
         </Stack>
       </Paper>
     </div>
   </main>;
+}
+
+function Review({ state, username, busy, health, onOpen, onRecheck, storage, onRecheckStorage }: {
+  readonly state: OnboardingState;
+  readonly username: string | undefined;
+  readonly busy: boolean;
+  readonly health: ReactNode;
+  readonly onOpen: (id: SetupFlowStepId) => void;
+  readonly onRecheck: () => void;
+  readonly storage: StorageCheckView;
+  readonly onRecheckStorage: () => void;
+}) {
+  const blockers = setupBlockers(state);
+  const themeName = useActiveThemeName();
+  const value = (id: SetupFlowStepId): { text: string; detail?: string } => {
+    if (id === "administrator") return { text: username ?? "Administrator" };
+    if (id === "appearance") return { text: themeName };
+    if (id === "experience") return { text: state.mediaEnabled ? "Tantalar in this browser" : "Another app" };
+    const { status, detail } = state.steps[id];
+    return { text: STATUS_WORD[status], ...(detail ? { detail } : {}) };
+  };
+  return <Stack gap="md">
+    {blockers.length ? <div className="tantalar-setup__blockers" role="alert">
+      <Text size="sm" fw={600}>Finish or skip these steps first</Text>
+      <Group gap="xs">{blockers.map(id => <Button key={id} size="compact-sm" variant="default" disabled={busy} onClick={() => onOpen(id)}>Go to {SETUP_STEP_NAMES[id]}</Button>)}</Group>
+    </div> : null}
+    <dl className="tantalar-setup__summary">
+      {SETUP_FLOW.filter(id => id !== "final-health").map(id => {
+        const { text, detail } = value(id);
+        const settled = isSettledStep(state.steps[id]);
+        return <div key={id} className="tantalar-setup__summary-row" data-status={state.steps[id].status}>
+          <dt>{SETUP_STEP_NAMES[id]}</dt>
+          <dd>
+            <span>{text}</span>
+            {detail && detail !== text ? <Text component="span" size="sm" c="dimmed" display="block">{detail}</Text> : null}
+          </dd>
+          {id !== "administrator" ? <Button size="compact-sm" variant="subtle" disabled={busy} onClick={() => onOpen(id)}
+            aria-label={`${settled ? "Change" : "Set up"} ${SETUP_STEP_NAMES[id]}`}>{settled ? "Change" : "Set up"}</Button> : <span />}
+        </div>;
+      })}
+      <div className="tantalar-setup__summary-row">
+        <dt>Server</dt>
+        <dd>{health}</dd>
+        <Button size="compact-sm" variant="subtle" onClick={onRecheck}>Check again</Button>
+      </div>
+      <div className={`tantalar-setup__summary-row${storage.state === "done" && storage.result.issues.length ? " tantalar-setup__summary-row--top" : ""}`} data-testid="setup-database"
+        data-status={storage.state === "done" && storage.result.status === "error" ? "failed" : undefined}>
+        <dt>Database</dt>
+        <dd><DatabaseResult view={storage} /></dd>
+        <Button size="compact-sm" variant="subtle" disabled={busy || storage.state === "checking"} onClick={onRecheckStorage}
+          aria-label="Check database storage again">Check again</Button>
+      </div>
+    </dl>
+  </Stack>;
+}
+
+/** The database storage line in Review. Only an error holds the Finish button. */
+function DatabaseResult({ view }: { readonly view: StorageCheckView }) {
+  if (view.state === "idle" || view.state === "checking") return <Text size="sm" aria-busy="true">Checking the database…</Text>;
+  if (view.state === "unavailable") return <Text size="sm" c="dimmed">This server does not report database storage.</Text>;
+  if (view.state === "failed") {
+    return <SetupResult tone="error">The database check did not finish. You can finish setup, then check again in Control, under System.</SetupResult>;
+  }
+  const { result } = view;
+  const summary = storageSummary(result);
+  return <>
+    <SetupResult tone={result.status === "ok" ? "success" : result.status === "error" ? "error" : "neutral"}>
+      {result.status === "ok" ? summary : result.status === "error" ? `Needs action. ${summary}` : `Warning. ${summary}`}
+    </SetupResult>
+    <StorageIssues issues={result.issues} />
+  </>;
 }

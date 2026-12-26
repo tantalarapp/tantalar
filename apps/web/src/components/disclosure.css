@@ -1,0 +1,27 @@
+.tantalar-disclosure {
+  display: grid;
+  justify-items: start;
+  gap: calc(var(--tantalar-space-unit, 4px) * 3);
+  min-width: 0;
+}
+
+.tantalar-disclosure__toggle.mantine-Button-root {
+  font-weight: 600;
+}
+
+/* Open state: the button looks pressed, matching selected tabs and view buttons. */
+.tantalar-disclosure[data-open] > .tantalar-disclosure__toggle.mantine-Button-root {
+  border-color: color-mix(in srgb, var(--tantalar-color-text-dimmed, #a3a8b3) 55%, var(--tantalar-color-border, #2d3039));
+  background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 9%, var(--tantalar-color-surface-raised, #1f222b));
+}
+
+.tantalar-disclosure__content {
+  justify-self: stretch;
+  min-width: 0;
+}
+
+@media (pointer: coarse) {
+  .tantalar-disclosure__toggle.mantine-Button-root {
+    min-height: 2.5rem;
+  }
+}

@@ -1,7 +1,8 @@
 # ADR-0010 — Layered YAML configuration
 
-Status: Accepted · 2026-08-22 · Phase 0
-Locked decision from the Tantalar implementation graph.
+Status: Accepted · 2026-08-22
+
+Implementation: the server reads one host file, from `TANTALAR_CONFIG_FILE`, and takes no profile file and no CLI overrides. The environment also sets the host policy for flows (`TANTALAR_FLOWS_*`), which is not a secret.
 
 ## Context
 
@@ -13,4 +14,4 @@ YAML layered: defaults -> profile -> host -> CLI flags. Env vars supply secrets 
 
 ## Consequences
 
-Builders implement against this contract without inventing alternatives. Changing this decision requires a superseding ADR.
+Changing this decision requires a superseding ADR.

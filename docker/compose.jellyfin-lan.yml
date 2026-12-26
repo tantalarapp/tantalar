@@ -1,0 +1,6 @@
+# Optional direct Jellyfin access. Add AFTER compose.tailscale.yml only when
+# local clients still use HTTP. Do not use wildcard or public addresses.
+services:
+  tantalar:
+    ports:
+      - "${TANTALAR_JELLYFIN_LAN_BIND:?set TANTALAR_JELLYFIN_LAN_BIND to your LAN address or 127.0.0.1}:${TANTALAR_JELLYFIN_LAN_PORT:-8096}:${TANTALAR_JELLYFIN_PORT:-8096}"

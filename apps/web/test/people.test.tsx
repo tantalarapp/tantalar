@@ -40,7 +40,7 @@ it("edits an avatar, grants library access, and confirms deactivation", async ()
   await screen.findByRole("button", { name: "Manage profile" });
   fireEvent.click(screen.getByRole("button", { name: "Manage profile" }));
   const editor = within(await screen.findByRole("dialog", { name: "Manage Alex" }));
-  fireEvent.click(await editor.findByRole("button", { name: "clay cat avatar" }));
+  fireEvent.click(await editor.findByRole("button", { name: "jellyfish avatar" }));
   expect(api.saveUserAvatar).not.toHaveBeenCalled();
   await waitFor(() => expect(editor.getByRole("button", { name: "Save picture" }).matches(":disabled")).toBe(false));
   fireEvent.click(editor.getByRole("button", { name: "Save picture" }));

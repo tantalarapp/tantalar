@@ -3,19 +3,42 @@
  * Spawns plugin processes, performs handshake, health checks on an interval,
  * applies restart policy (exponential backoff, max-restart window), and owns
  * reversible mount/unmount. Transport: gRPC-equivalent control framing over
- * stdio pipes for Phase 1 (same message contract as the .proto service);
- * Unix-socket/loopback-TCP gRPC transport lands with the Phase 2 contract
- * freeze. Crash isolation is identical: the plugin is a separate process.
+ * stdio pipes (same message contract as the .proto service); a
+ * Unix-socket/loopback-TCP gRPC transport is not implemented.
+ * Crash isolation is identical: the plugin is a separate process.
  *
  * Lifecycle states: registered → starting → healthy → degraded → restarting →
  * stopped → failed → unmounted.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
 import { validateManifest, EventTypes, type PluginManifest } from "@tantalar/contracts";
 import type { EventBus } from "./events.js";
 import type { ServiceContainer, CapabilityProvider } from "./container.js";
 import type { Scheduler } from "./scheduler.js";
+
+// Runtime settings only. Never inherit NODE_OPTIONS (code injection), HOME
+// (credential discovery), or arbitrary server/application variables.
+// Kernel sends TANTALAR_FFMPEG_COMMAND through serving's configure capability.
+const PLUGIN_HOST_ENV = [
+  "PATH", // Node, ffmpeg, archive tools, and VPN ip/setpriv executable lookup.
+  "SystemRoot", "WINDIR", "PATHEXT", // Windows runtime and executable lookup.
+  "LANG", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", // Locale.
+  "TZ", // Preserve host time zone.
+  "TMPDIR", "TMP", "TEMP", // Node and external-tool temporary files.
+  "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", // Operator TLS trust roots.
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", // Network routing.
+  "NODE_USE_ENV_PROXY", // Node's opt-in environment proxy support.
+] as const;
+
+function pluginHostEnvironment(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of PLUGIN_HOST_ENV) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
 
 export type PluginState =
   | "registered"
@@ -35,24 +58,98 @@ export interface RestartPolicy {
   maxRestartsInWindow: number;
 }
 
+/** A health check gets no answer after this long. */
+export const HEALTH_CHECK_TIMEOUT_MS = 2000;
+
+/**
+ * Why a plugin is degraded. Only fixed codes, counts and times: never a raw
+ * error, so the admin API can show it without leaking plugin internals.
+ */
+export interface PluginHealthIssue {
+  /** no-reply: a health check timed out. not-reachable: the control pipe refused the check. */
+  reason: "no-reply" | "not-reachable";
+  /** When the first check of the current run of missed checks failed (ISO). */
+  since: string;
+  /** Checks missed in a row. */
+  missedChecks: number;
+  timeoutMs: number;
+  intervalMs: number;
+}
+
 export interface PluginRuntime {
   readonly manifest: PluginManifest;
   state: PluginState;
   restartCount: number;
+  /** Present only while the state is degraded. */
+  healthIssue?: PluginHealthIssue;
+}
+
+export type ImportPhase = "hashing" | "copying" | "verifying" | "recycling";
+
+export interface ImportProgress {
+  phase: ImportPhase;
+  bytes: number;
+  totalBytes: number;
+  bytesPerSecond: number;
+}
+
+const IMPORTER_CAPABILITY = "dev.tantalar.capability.importer";
+/** Importer calls that hash or copy whole files and can report progress. */
+const LONG_IMPORTER_OPERATIONS = ["import", "review-import", "register-existing", "recycle-file"];
+/** An importer call fails after this long without real progress. */
+export const IMPORT_IDLE_TIMEOUT_MS = 30 * 60_000;
+const IMPORT_PHASES: readonly ImportPhase[] = ["hashing", "copying", "verifying", "recycling"];
+
+/**
+ * One importer request that the plugin is still running. A call with a queue
+ * job id stays tracked after its callers time out, until the plugin replies
+ * or its process exits, so that a retry for the job cannot start overlapping
+ * work. At most one such call exists for each job id. A call without a job id
+ * is released when its caller times out, as other requests are.
+ */
+interface ImportCall {
+  readonly plugin: RunningPlugin;
+  readonly proc: ChildProcess;
+  readonly requestId: string;
+  readonly jobId: string | undefined;
+  readonly signature: string;
+  readonly done: Promise<{ result: unknown } | { error: Error }>;
+  /** Stop tracking: the plugin replied, its process exited, or nothing can join it. */
+  readonly retire: (outcome: { result: unknown } | { error: Error }) => void;
+  /** Monotonic time (performance.now) of the last accepted progress frame. */
+  lastProgressAt: number;
+  progress?: {
+    phase: ImportPhase;
+    bytes: number;
+    totalBytes: number;
+    phaseStartedAt: number;
+    phaseStartBytes: number;
+    updatedAt: number;
+  };
 }
 
 interface RunningPlugin extends PluginRuntime {
+  /** Trusted loader provenance, retained across restarts and reconfiguration. */
+  manifestPath?: string;
   /** Original mount config, reused across restarts. */
   config: Record<string, unknown>;
   proc: ChildProcess | null;
   unregisterFns: Array<() => void>;
   pending: Map<string, (v: unknown) => void>;
+  /** Long importer calls by request id; memory only, never persisted. */
+  importCalls: Map<string, ImportCall>;
   seq: number;
   restartTimestamps: number[];
   backoffMs: number;
   restartTimer: NodeJS.Timeout | null;
   healthy: boolean;
+  /** Why the last health checks failed; cleared when a check answers. */
+  healthIssue?: PluginHealthIssue;
+  /** Health checks started, and the newest one whose result was applied. */
+  healthChecksSent?: number;
+  healthChecksApplied?: number;
   unmountedIntentionally: boolean;
+  candidate?: boolean;
 }
 
 export interface SupervisorOptions {
@@ -61,12 +158,14 @@ export interface SupervisorOptions {
   scheduler: Scheduler;
   restartPolicy: RestartPolicy;
   /** Resolve the executable for a manifest entry command. */
-  resolveEntry: (manifest: PluginManifest) => { command: string; args: string[]; env: Record<string, string> };
+  resolveEntry: (manifest: PluginManifest, manifestPath?: string) => { command: string; args: string[]; env: Record<string, string> };
   /** Trusted host preparation runs before every spawn, including crash recovery. */
-  prepareEntry?: (manifest: PluginManifest, entry: { command: string; args: string[]; env: Record<string, string> }) => Promise<{ command: string; args: string[]; env: Record<string, string> }>;
+  prepareEntry?: (manifest: PluginManifest, entry: { command: string; args: string[]; env: Record<string, string> }, context: { config: Record<string, unknown>; manifestPath?: string }) => Promise<{ command: string; args: string[]; env: Record<string, string> }>;
   healthIntervalMs?: number;
+  /** Receives errors that no caller can get. */
+  log?: { error(fields: object, message: string): void };
   /**
-   * Wave 3 (TAN-013): durable document store backing the plugin storage
+   * Durable document store backing the plugin storage
    * bridge. Optional so unit tests can mount plugins without a database;
    * production always supplies it (kernel boot wires PluginDocumentStore).
    */
@@ -77,9 +176,13 @@ export interface SupervisorOptions {
   };
 }
 
+/** An unmount or a shutdown ended the start. It is not a failure to recover from. */
+class StoppedDuringStart extends Error {}
+
 export class Supervisor {
   readonly #opts: SupervisorOptions;
   readonly #plugins = new Map<string, RunningPlugin>();
+  readonly #importJobs = new Map<string, ImportCall>();
   #healthTimer: NodeJS.Timeout | null = null;
   #stopping = false;
 
@@ -88,11 +191,7 @@ export class Supervisor {
   }
 
   list(): PluginRuntime[] {
-    return [...this.#plugins.values()].map((p) => ({
-      manifest: p.manifest,
-      state: p.state,
-      restartCount: p.restartCount,
-    }));
+    return [...this.#plugins.values()].map((p) => runtimeView(p));
   }
 
   /** Test hook: the live child process for a plugin, if any. */
@@ -103,23 +202,23 @@ export class Supervisor {
   get(pluginId: string): PluginRuntime | undefined {
     const p = this.#plugins.get(pluginId);
     if (!p) return undefined;
-    return { manifest: p.manifest, state: p.state, restartCount: p.restartCount };
+    return runtimeView(p);
   }
 
   /**
-   * Wave 9 (TAN-031) operator-initiated restart: unmount then remount with
+   * Operator-initiated restart: unmount then remount with
    * the original config. Mount completion is awaited so the response reports
    * the truthful post-restart state.
    */
   async restart(pluginId: string): Promise<PluginRuntime> {
     const existing = this.#plugins.get(pluginId);
     if (!existing) throw new Error(`plugin not mounted: ${pluginId}`);
-    const { manifest, config } = existing;
+    const { manifest, config, manifestPath } = existing;
     await this.unmount(pluginId);
-    try { return await this.mount(manifest, config); }
+    try { return await this.mount(manifest, config, manifestPath); }
     catch (error) {
       // Keep a failed protected client restartable without reverting its network requirement.
-      if (this.#opts.prepareEntry && !this.#plugins.has(pluginId)) {
+      if (this.#opts.prepareEntry && !this.#plugins.has(pluginId) && !(error instanceof StoppedDuringStart)) {
         existing.state = "failed";
         existing.proc = null;
         this.#plugins.set(pluginId, existing);
@@ -132,16 +231,17 @@ export class Supervisor {
   async reconfigure(pluginId: string, config: Record<string, unknown>): Promise<PluginRuntime> {
     const existing = this.#plugins.get(pluginId);
     if (!existing) throw new Error(`plugin not mounted: ${pluginId}`);
-    const { manifest, config: previousConfig } = existing;
+    const { manifest, config: previousConfig, manifestPath } = existing;
     await this.unmount(pluginId);
     try {
-      const runtime = await this.mount(manifest, config);
+      const runtime = await this.mount(manifest, config, manifestPath);
       if (runtime.state !== "healthy") throw new Error(`plugin did not reach healthy state (${runtime.state})`);
       return runtime;
     } catch (error) {
+      if (error instanceof StoppedDuringStart) throw error;
       if (this.#plugins.has(pluginId)) await this.unmount(pluginId).catch(() => undefined);
       try {
-        const restored = await this.mount(manifest, previousConfig);
+        const restored = await this.mount(manifest, previousConfig, manifestPath);
         if (restored.state !== "healthy") throw new Error(`plugin did not reach healthy state (${restored.state})`);
       } catch (rollbackError) {
         throw Object.assign(
@@ -153,9 +253,42 @@ export class Supervisor {
     }
   }
 
-  async mount(manifestInput: unknown, config: Record<string, unknown> = {}): Promise<PluginRuntime> {
+  async mount(manifestInput: unknown, config: Record<string, unknown> = {}, manifestPath?: string): Promise<PluginRuntime> {
+    return this.#mount(manifestInput, config, manifestPath, false);
+  }
+
+  /** Start a replacement while the old process and capabilities remain live. */
+  async replace(manifest: PluginManifest, config: Record<string, unknown>, manifestPath: string): Promise<PluginRuntime> {
+    return this.#mount(manifest, config, manifestPath, true);
+  }
+
+  manifestPath(pluginId: string): string | undefined { return this.#plugins.get(pluginId)?.manifestPath; }
+
+  /** A timed-out caller may still have work running in the importer. */
+  isImportRunning(jobId: string): boolean {
+    return this.#importJobs.has(jobId);
+  }
+
+  /** Live progress of the importer call for a queue job, from memory only. */
+  getImportProgress(jobId: string): ImportProgress | undefined {
+    const progress = this.#importJobs.get(jobId)?.progress;
+    if (!progress) return undefined;
+    // Include time without new frames in the phase average. A timed-out
+    // operation can still own the file, but has no current transfer rate.
+    const now = performance.now();
+    const seconds = (now - progress.phaseStartedAt) / 1000;
+    return {
+      phase: progress.phase,
+      bytes: progress.bytes,
+      totalBytes: progress.totalBytes,
+      bytesPerSecond: seconds > 0 && now - progress.updatedAt < IMPORT_IDLE_TIMEOUT_MS
+        ? Math.max(0, progress.bytes - progress.phaseStartBytes) / seconds : 0,
+    };
+  }
+
+  async #mount(manifestInput: unknown, config: Record<string, unknown>, manifestPath: string | undefined, replacing: boolean): Promise<PluginRuntime> {
     const manifest = validateManifest(manifestInput);
-    if (this.#plugins.has(manifest.id)) {
+    if (!replacing && this.#plugins.has(manifest.id)) {
       throw new Error(`plugin already mounted: ${manifest.id}`);
     }
 
@@ -164,34 +297,39 @@ export class Supervisor {
 
     const plugin: RunningPlugin = {
       manifest,
+      manifestPath,
       state: "starting",
       restartCount: 0,
       config,
       proc: null,
       unregisterFns: [],
       pending: new Map(),
+      importCalls: new Map(),
       seq: 0,
       restartTimestamps: [],
       backoffMs: this.#opts.restartPolicy.initialBackoffMs,
       restartTimer: null,
       healthy: false,
       unmountedIntentionally: false,
+      candidate: replacing,
     };
-    this.#plugins.set(manifest.id, plugin);
+    if (!replacing) this.#plugins.set(manifest.id, plugin);
 
     try {
       await this.#spawnAndStart(plugin, config);
+      this.#assertWanted(plugin);
       plugin.state = "healthy";
       plugin.healthy = true;
     } catch (err) {
       // If the process crashed during startup, hand it to the crash/restart
       // policy instead of failing the mount outright: a plugin that dies at
       // boot must still be restarted (and eventually marked failed).
-      if ((err as Error).message.includes("process exited")) {
+      if (!replacing && this.#isWanted(plugin) && (err as Error).message.includes("process exited")) {
         plugin.state = "restarting";
         await this.#handleCrash(plugin, null, "startup-exit");
         return { manifest, state: plugin.state, restartCount: plugin.restartCount };
       }
+      const wanted = this.#isWanted(plugin);
       await this.#rollback(plugin);
       if (plugin.proc) {
         const proc = plugin.proc;
@@ -199,8 +337,30 @@ export class Supervisor {
         plugin.unmountedIntentionally = true;
         proc.kill("SIGKILL");
       }
-      this.#plugins.delete(manifest.id);
+      if (this.#plugins.get(manifest.id) === plugin) this.#plugins.delete(manifest.id);
+      // An unmount during the handshake ends the process, which looks like a failed start.
+      if (!wanted) this.#assertWanted(plugin);
       throw err;
+    }
+
+    if (replacing) {
+      const previous = this.#plugins.get(manifest.id);
+      try {
+        if (!plugin.proc || plugin.proc.exitCode !== null) throw new Error("replacement exited during startup");
+        if (previous) await this.unmount(manifest.id);
+        // Stopping the old child can await its drain. The candidate can die
+        // during that interval, before normal crash recovery owns it.
+        if (!plugin.proc || plugin.proc.exitCode !== null) throw new Error("replacement exited during handover");
+        this.#assertWanted(plugin);
+      } catch (error) {
+        await this.#rollback(plugin);
+        plugin.unmountedIntentionally = true;
+        plugin.proc?.kill("SIGTERM");
+        if (previous && !this.#plugins.has(manifest.id)) await this.mount(previous.manifest, previous.config, previous.manifestPath);
+        throw error;
+      }
+      plugin.candidate = false;
+      this.#plugins.set(manifest.id, plugin);
     }
 
     // Reversible registration, in order; rolled back in reverse on failure.
@@ -256,7 +416,7 @@ export class Supervisor {
   }
 
   async stopAll(): Promise<void> {
-    // Mark the whole supervisor before awaiting the first sequential unmount.
+    // Mark the whole supervisor before awaiting any unmount.
     // A process-group SIGINT can otherwise make later children look crashed
     // while an earlier child is still draining.
     this.#stopping = true;
@@ -264,27 +424,57 @@ export class Supervisor {
       plugin.unmountedIntentionally = true;
       if (plugin.restartTimer) clearTimeout(plugin.restartTimer);
     }
-    for (const id of [...this.#plugins.keys()]) {
-      await this.unmount(id).catch(() => undefined);
-    }
+    await Promise.allSettled([...this.#plugins.keys()].map((id) => this.unmount(id)));
     if (this.#healthTimer) clearInterval(this.#healthTimer);
     this.#healthTimer = null;
   }
 
   // ---- internals -----------------------------------------------------------
 
+  /** Node stops the server on an unhandled rejection, so background work reports here. */
+  #logError(plugin: RunningPlugin, error: unknown, message: string): void {
+    (this.#opts.log ?? console).error({ err: error, pluginId: plugin.manifest.id }, message);
+  }
+
+  /** A crash event that cannot be saved must not stop the recovery of the plugin. */
+  async #publishState(plugin: RunningPlugin, type: string, payload: Record<string, unknown>): Promise<void> {
+    try {
+      await this.#opts.bus.publish({ type, producer: "core", subject: plugin.manifest.id, payload: { pluginId: plugin.manifest.id, ...payload } });
+    } catch (error) {
+      this.#logError(plugin, error, "plugin state event could not be saved");
+    }
+  }
+
+  /** False after an unmount or a server shutdown: nothing may start or restart the plugin. */
+  #isWanted(plugin: RunningPlugin): boolean {
+    return !this.#stopping && !plugin.unmountedIntentionally;
+  }
+
+  #assertWanted(plugin: RunningPlugin): void {
+    if (!this.#isWanted(plugin)) throw new StoppedDuringStart(`plugin ${plugin.manifest.id} was stopped during its start`);
+  }
+
   async #spawnAndStart(plugin: RunningPlugin, config: Record<string, unknown>): Promise<void> {
-    const resolvedEntry = this.#opts.resolveEntry(plugin.manifest);
-    const entry = this.#opts.prepareEntry ? await this.#opts.prepareEntry(plugin.manifest, resolvedEntry) : resolvedEntry;
+    const resolvedEntry = this.#opts.resolveEntry(plugin.manifest, plugin.manifestPath);
+    const entry = this.#opts.prepareEntry ? await this.#opts.prepareEntry(plugin.manifest, resolvedEntry, { config, manifestPath: plugin.manifestPath }) : resolvedEntry;
+    // An unmount during the preparation found no process to stop.
+    this.#assertWanted(plugin);
     const proc = spawn(entry.command, entry.args, {
       stdio: ["pipe", "pipe", "pipe"],
       env: {
-        ...process.env,
+        ...pluginHostEnvironment(),
         ...entry.env,
         TANTALAR_PLUGIN_ID: plugin.manifest.id,
         TANTALAR_PLUGIN_CONFIG: JSON.stringify(config),
       },
     });
+    // A program that cannot start gives an error and no exit. Without a listener, the error stops the server.
+    proc.on("error", (error) => {
+      this.#logError(plugin, error, "plugin process failed");
+      if (proc.pid === undefined && proc.stdout) ended(null, "start-failed");
+    });
+    // A server without a free file handle gets a process without streams. It ended before its start.
+    if (!proc.stdout) throw new Error(`handshake failed for ${plugin.manifest.id}: process exited`);
     plugin.proc = proc;
 
     proc.stderr?.on("data", () => undefined); // plugin stderr is its own log
@@ -292,8 +482,7 @@ export class Supervisor {
     // Request writes handle the failure below; keep the stream error expected.
     proc.stdin?.on("error", () => undefined);
 
-    const rl = createInterface({ input: proc.stdout! });
-    rl.on("line", (line) => {
+    const closeReader = attachLineReader(proc.stdout, (line) => {
       let msg: { id?: string; op?: string; payload?: Record<string, unknown>; result?: unknown };
       try {
         msg = JSON.parse(line);
@@ -305,24 +494,32 @@ export class Supervisor {
         plugin.pending.delete(msg.id);
         return;
       }
+      if (msg.op === "progress") {
+        this.#acceptProgress(plugin, proc, msg.payload);
+        return;
+      }
       // Plugin-initiated messages (emit/log/invoke).
-      void this.#handlePluginMessage(plugin, msg as { op: string; payload?: Record<string, unknown> });
+      this.#handlePluginMessage(plugin, msg as { op: string; payload?: Record<string, unknown> })
+        .catch((error: unknown) => this.#logError(plugin, error, "plugin message failed"));
     });
 
-    proc.once("exit", (code, signal) => {
-      rl.close();
+    const ended = (code: number | null, signal: string | null) => {
+      closeReader();
       // Fail any in-flight request immediately so mount/restart does not
       // block on a handshake timeout for an already-dead process.
       for (const [id, resolve] of [...plugin.pending]) {
         resolve({ __processExited: true, code, signal });
         plugin.pending.delete(id);
       }
-      if (this.#stopping || plugin.unmountedIntentionally || plugin.proc !== proc) {
+      // During a start, the caller of #spawnAndStart gets the failure and owns the
+      // crash policy. A second #handleCrash here would start a second process.
+      if (this.#stopping || plugin.candidate || plugin.unmountedIntentionally || plugin.proc !== proc || plugin.state === "starting") {
         if (plugin.proc === proc) plugin.proc = null;
         return;
       }
-      void this.#handleCrash(plugin, code, signal);
-    });
+      this.#handleCrash(plugin, code, signal).catch((error: unknown) => this.#logError(plugin, error, "plugin crash recovery failed"));
+    };
+    proc.once("exit", ended);
 
     // Handshake: protocol version check (ADR-0004).
     const ack = (await this.#request(plugin, "handshake", {}, 5000)) as {
@@ -331,8 +528,8 @@ export class Supervisor {
       __processExited?: boolean;
     };
     if (ack && ack.__processExited) {
-      // Process died before responding; the exit handler drives the crash
-      // policy. Surface a fast failure so mount() does not hang.
+      // Process died before responding; the caller drives the crash policy.
+      // Surface a fast failure so mount() does not hang.
       throw new Error(`handshake failed for ${plugin.manifest.id}: process exited`);
     }
     if (!ack || ack.protocolVersion !== plugin.manifest.protocolVersion) {
@@ -366,10 +563,14 @@ export class Supervisor {
         if (plugin.state !== "healthy" && plugin.state !== "degraded") {
           throw new Error(`capability-unavailable: ${capability} (plugin ${plugin.state})`);
         }
-        // Large-file hashing and cross-device copies remain bounded, while health pings stay responsive.
-        const timeout = capability === "dev.tantalar.capability.importer" && ["import", "review-import"].includes(operation) ? 30 * 60_000
-          : capability === "dev.tantalar.capability.vpn-binding" && ["configure", "disconnect", "reconnect"].includes(operation) ? 120_000 : 10_000;
-        const result = (await this.#request(plugin, "call", { capability, operation, payload }, timeout)) as {
+        // Large-file hashing and cross-device copies stay bounded by inactivity, while health pings stay responsive.
+        const long = capability === IMPORTER_CAPABILITY && LONG_IMPORTER_OPERATIONS.includes(operation);
+        const timeout = capability === "dev.tantalar.capability.vpn-binding" && ["configure", "protect", "disconnect", "reconnect"].includes(operation) ? 120_000
+          // The client reads the release and gives it to another program. Without its answer, nobody knows the download.
+          : capability === "dev.tantalar.capability.download-client" && operation === "add" ? 60_000 : 10_000;
+        const result = (long
+          ? await this.#importRequest(plugin, capability, operation, payload)
+          : await this.#request(plugin, "call", { capability, operation, payload }, timeout)) as {
           value?: unknown;
           error?: string;
         };
@@ -387,6 +588,7 @@ export class Supervisor {
   ): Promise<void> {
     if (msg.op === "emit") {
       const p = msg.payload ?? {};
+      let result: unknown = { ok: true };
       try {
         await this.#opts.bus.publish({
           type: String(p.type),
@@ -396,18 +598,20 @@ export class Supervisor {
           ...(p.correlationId !== undefined ? { correlationId: String(p.correlationId) } : {}),
           ...(p.causationId !== undefined ? { causationId: String(p.causationId) } : {}),
         });
-      } finally {
-        if (msg.id) {
-          plugin.proc?.stdin?.write(JSON.stringify({ id: msg.id, result: { ok: true } }) + "\n");
-        }
+      } catch (err) {
+        this.#logError(plugin, err, "plugin event could not be saved");
+        result = { error: (err as Error).message };
+      }
+      if (msg.id) {
+        plugin.proc?.stdin?.write(JSON.stringify({ id: msg.id, result }) + "\n");
       }
     } else if (msg.op === "log") {
-      // Plugin logs pass through structured core logging in later phases.
+      // Plugin logs do not pass through structured core logging; they are only acknowledged.
       if (msg.id) {
         plugin.proc?.stdin?.write(JSON.stringify({ id: msg.id, result: { ok: true } }) + "\n");
       }
     } else if (msg.op === "storage") {
-      // Wave 3 (TAN-013): durable plugin document storage. The plugin may
+      // Durable plugin document storage. The plugin may
       // only touch documents namespaced under its OWN plugin id — the
       // namespace is derived here, never from the wire payload.
       const p = msg.payload ?? {};
@@ -415,20 +619,22 @@ export class Supervisor {
       const key = String(p.key ?? "");
       let result: unknown;
       try {
-        if (!this.#opts.documents) throw new Error("durable storage unavailable");
+        const documents = this.#opts.documents;
+        // Without a store nothing is saved, so a read finds nothing. A write must still fail.
+        if (!documents && action !== "get") throw new Error("durable storage unavailable");
         if (!key) throw new Error("storage key required");
         switch (action) {
           case "get": {
-            const hit = await this.#opts.documents.get(plugin.manifest.id, key);
-            result = { value: hit };
+            const hit = await documents?.get(plugin.manifest.id, key);
+            result = { value: hit ?? null };
             break;
           }
           case "put":
-            await this.#opts.documents.put(plugin.manifest.id, key, p.doc ?? null);
+            await documents!.put(plugin.manifest.id, key, p.doc ?? null);
             result = { value: { ok: true } };
             break;
           case "delete":
-            result = { value: await this.#opts.documents.delete(plugin.manifest.id, key) };
+            result = { value: await documents!.delete(plugin.manifest.id, key) };
             break;
           default:
             throw new Error(`unknown storage action ${action}`);
@@ -440,7 +646,7 @@ export class Supervisor {
         plugin.proc?.stdin?.write(JSON.stringify({ id: msg.id, result }) + "\n");
       }
     } else if (msg.op === "introspect") {
-      // Auth introspection (phase-2 contract): routed through the core
+      // Auth introspection: routed through the core
       // capability; raw keys are processed here and never logged.
       const p = msg.payload ?? {};
       let result: unknown;
@@ -457,7 +663,7 @@ export class Supervisor {
         plugin.proc?.stdin?.write(JSON.stringify({ id: msg.id, result }) + "\n");
       }
     } else if (msg.op === "invoke") {
-      // Plugin -> capability invocation (Phase 2 surface). The plugin may
+      // Plugin -> capability invocation. The plugin may
       // only call capabilities its manifest declared in `requires`; the
       // result (or error) is returned on the control channel under msg.id.
       const p = msg.payload ?? {};
@@ -472,6 +678,10 @@ export class Supervisor {
         }
         const provider = this.#opts.container.resolve(capability);
         const payload = (p.payload as Record<string, unknown>) ?? {};
+        // Only the server can associate an import with a download queue job.
+        if (capability === IMPORTER_CAPABILITY && LONG_IMPORTER_OPERATIONS.includes(String(p.operation ?? ""))) {
+          delete payload.jobId;
+        }
         const value = await provider.invoke(
           String(p.operation ?? ""),
           capability === "dev.tantalar.capability.secret.resolve" || capability === "dev.tantalar.capability.vpn.network-control"
@@ -503,28 +713,22 @@ export class Supervisor {
   }
 
   async #handleCrash(plugin: RunningPlugin, code: number | null, signal: string | null): Promise<void> {
+    if (!this.#isWanted(plugin)) return;
     plugin.healthy = false;
+    plugin.healthIssue = undefined;
     plugin.state = "restarting";
-    await this.#opts.bus.publish({
-      type: EventTypes.PluginCrashed,
-      producer: "core",
-      subject: plugin.manifest.id,
-      payload: { pluginId: plugin.manifest.id, code, signal },
-    });
+    await this.#publishState(plugin, EventTypes.PluginCrashed, { code, signal });
 
     // Revoke capabilities while down: callers see capability-unavailable.
     await this.#rollback(plugin);
+    // An unmount during the awaits above must not get a new restart timer.
+    if (!this.#isWanted(plugin)) return;
 
     const now = Date.now();
     plugin.restartTimestamps = plugin.restartTimestamps.filter((t) => now - t < this.#opts.restartPolicy.windowMs);
     if (plugin.restartTimestamps.length >= this.#opts.restartPolicy.maxRestartsInWindow) {
       plugin.state = "failed";
-      await this.#opts.bus.publish({
-        type: EventTypes.PluginFailed,
-        producer: "core",
-        subject: plugin.manifest.id,
-        payload: { pluginId: plugin.manifest.id, restarts: plugin.restartTimestamps.length },
-      });
+      await this.#publishState(plugin, EventTypes.PluginFailed, { restarts: plugin.restartTimestamps.length });
       return;
     }
 
@@ -537,22 +741,20 @@ export class Supervisor {
     );
     plugin.restartTimer = setTimeout(() => {
       plugin.restartTimer = null;
-      void (async () => {
+      (async () => {
         try {
           plugin.state = "starting";
           await this.#spawnAndStart(plugin, plugin.config);
+          this.#assertWanted(plugin);
           plugin.state = "healthy";
           plugin.healthy = true;
           for (const cap of plugin.manifest.provides) {
             plugin.unregisterFns.push(this.#opts.container.register(this.#makeProvider(plugin, cap)));
           }
-          await this.#opts.bus.publish({
-            type: EventTypes.PluginRestarted,
-            producer: "core",
-            subject: plugin.manifest.id,
-            payload: { pluginId: plugin.manifest.id, restartCount: plugin.restartCount },
-          });
+          await this.#publishState(plugin, EventTypes.PluginRestarted, { restartCount: plugin.restartCount });
         } catch {
+          // Unmount already stopped the process and owns the state.
+          if (!this.#isWanted(plugin)) return;
           plugin.state = "restarting";
           if (plugin.proc) {
             const proc = plugin.proc;
@@ -561,7 +763,7 @@ export class Supervisor {
           }
           await this.#handleCrash(plugin, null, "restart-failed");
         }
-      })();
+      })().catch((error: unknown) => this.#logError(plugin, error, "plugin restart failed"));
     }, delay);
     plugin.restartTimer.unref?.();
   }
@@ -596,11 +798,130 @@ export class Supervisor {
       });
       stdin.write(JSON.stringify({ id, op, payload }) + "\n", (error) => {
         if (!error || !plugin.pending.has(id)) return;
+        // A process that ends during its start can close its control pipe before its exit is known.
+        // End it and wait for the exit, so that the start counts as a crash and the plugin starts again.
+        if (plugin.state === "starting") {
+          proc.kill("SIGKILL");
+          return;
+        }
         clearTimeout(timer);
         plugin.pending.delete(id);
         reject(new Error(`request ${op} failed for ${plugin.manifest.id}: ${error.message}`));
       });
     });
+  }
+
+  /**
+   * Send a long importer call. A call for a queue job that the plugin still
+   * runs, also after its callers timed out, is joined when it is the same
+   * request and refused when it differs; it never starts a second run.
+   */
+  #importRequest(plugin: RunningPlugin, capability: string, operation: string, payload: Record<string, unknown>): Promise<unknown> {
+    const jobId = typeof payload.jobId === "string" && payload.jobId.length > 0 ? payload.jobId : undefined;
+    const signature = stableJson({ capability, operation, payload });
+    const running = jobId === undefined ? undefined : this.#importJobs.get(jobId);
+    if (running) {
+      if (running.plugin !== plugin || running.signature !== signature) {
+        return Promise.reject(new Error(
+          `import-in-progress: job ${jobId} is still running in ${running.plugin.manifest.id}; wait for it to finish or restart the plugin`,
+        ));
+      }
+      return this.#awaitImport(running, operation);
+    }
+    const proc = plugin.proc;
+    const stdin = proc?.stdin;
+    if (!proc || !stdin || stdin.destroyed || stdin.writableEnded) {
+      return Promise.reject(new Error(`plugin ${plugin.manifest.id} not running`));
+    }
+    const requestId = `s${++plugin.seq}`;
+    let finish!: (outcome: { result: unknown } | { error: Error }) => void;
+    const retire = (outcome: { result: unknown } | { error: Error }): void => {
+      plugin.pending.delete(requestId);
+      if (plugin.importCalls.get(requestId) === call) plugin.importCalls.delete(requestId);
+      if (jobId !== undefined && this.#importJobs.get(jobId) === call) this.#importJobs.delete(jobId);
+      finish(outcome);
+    };
+    const call: ImportCall = {
+      plugin,
+      proc,
+      requestId,
+      jobId,
+      signature,
+      done: new Promise((resolve) => { finish = resolve; }),
+      retire,
+      lastProgressAt: performance.now(),
+    };
+    plugin.importCalls.set(requestId, call);
+    if (jobId !== undefined) this.#importJobs.set(jobId, call);
+    // A reply or the process exit (which resolves every pending entry) retires the call.
+    plugin.pending.set(requestId, (result) => {
+      const exit = result as { __processExited?: boolean; code?: unknown; signal?: unknown } | undefined;
+      retire(exit?.__processExited
+        ? { error: new Error(`plugin ${plugin.manifest.id} exited during ${operation} (code ${String(exit.code)}, signal ${String(exit.signal)})`) }
+        : { result });
+    });
+    stdin.write(JSON.stringify({ id: requestId, op: "call", payload: { capability, operation, payload } }) + "\n", (error) => {
+      if (!error || !plugin.pending.has(requestId)) return;
+      retire({ error: new Error(`request call failed for ${plugin.manifest.id}: ${error.message}`) });
+    });
+    return this.#awaitImport(call, operation);
+  }
+
+  /**
+   * Wait for a tracked call; fail after the idle limit without real progress.
+   * The monotonic clock keeps wall-clock changes out of the idle measure.
+   */
+  #awaitImport(call: ImportCall, operation: string): Promise<unknown> {
+    const startedAt = performance.now();
+    return new Promise((resolve, reject) => {
+      let timer: NodeJS.Timeout | null = null;
+      const arm = (): void => {
+        const idleSince = Math.max(startedAt, call.lastProgressAt);
+        const remaining = idleSince + IMPORT_IDLE_TIMEOUT_MS - performance.now();
+        if (remaining > 0) {
+          timer = setTimeout(arm, remaining);
+          return;
+        }
+        timer = null;
+        const error = new Error(`request call ${operation} timed out for ${call.plugin.manifest.id} after ${IMPORT_IDLE_TIMEOUT_MS / 60_000} minutes without progress`);
+        // Nothing can join a call without a job id: release it, and ignore a late reply.
+        if (call.jobId === undefined) call.retire({ error });
+        reject(error);
+      };
+      arm();
+      void call.done.then((outcome) => {
+        if (timer) clearTimeout(timer);
+        timer = null;
+        if ("error" in outcome) reject(outcome.error);
+        else resolve(outcome.result);
+      });
+    });
+  }
+
+  /**
+   * Accept a progress frame only for a tracked call of this plugin process.
+   * Phases only move forward; bytes only grow within a phase. Stale, repeated
+   * or invalid frames are ignored and do not extend the idle limit.
+   */
+  #acceptProgress(plugin: RunningPlugin, proc: ChildProcess, payload: Record<string, unknown> | undefined): void {
+    if (!payload || typeof payload.requestId !== "string") return;
+    const call = plugin.importCalls.get(payload.requestId);
+    if (!call || call.proc !== proc) return;
+    const phase = payload.phase as ImportPhase;
+    const { bytes, totalBytes } = payload;
+    if (!IMPORT_PHASES.includes(phase)) return;
+    if (typeof bytes !== "number" || typeof totalBytes !== "number") return;
+    if (!Number.isFinite(bytes) || !Number.isFinite(totalBytes) || bytes < 0 || bytes > totalBytes) return;
+    const now = performance.now();
+    const previous = call.progress;
+    if (previous && previous.phase === phase) {
+      if (totalBytes !== previous.totalBytes || bytes <= previous.bytes) return;
+      call.progress = { ...previous, bytes, updatedAt: now };
+    } else {
+      if (previous && IMPORT_PHASES.indexOf(phase) < IMPORT_PHASES.indexOf(previous.phase)) return;
+      call.progress = { phase, bytes, totalBytes, phaseStartedAt: now, phaseStartBytes: bytes, updatedAt: now };
+    }
+    call.lastProgressAt = now;
   }
 
   #ensureHealthLoop(): void {
@@ -609,15 +930,113 @@ export class Supervisor {
     this.#healthTimer = setInterval(() => {
       for (const plugin of this.#plugins.values()) {
         if (plugin.state !== "healthy" && plugin.state !== "degraded") continue;
-        void this.#request(plugin, "ping", { nonce: Math.floor(Math.random() * 1e6) }, 2000)
-          .then(() => {
+        const proc = plugin.proc;
+        const check = (plugin.healthChecksSent ?? 0) + 1;
+        plugin.healthChecksSent = check;
+        // Apply a result only to the process it checked, while the plugin is
+        // still mounted and running, and never over the result of a newer check.
+        const current = () => {
+          if (this.#plugins.get(plugin.manifest.id) !== plugin || plugin.proc !== proc) return false;
+          if (plugin.state !== "healthy" && plugin.state !== "degraded") return false;
+          if (check <= (plugin.healthChecksApplied ?? 0)) return false;
+          plugin.healthChecksApplied = check;
+          return true;
+        };
+        void this.#request(plugin, "ping", { nonce: Math.floor(Math.random() * 1e6) }, HEALTH_CHECK_TIMEOUT_MS)
+          .then((result) => {
+            // An exit resolves in-flight requests; crash handling owns that state.
+            if ((result as { __processExited?: boolean } | undefined)?.__processExited) return;
+            if (!current()) return;
             plugin.healthy = true;
+            plugin.state = "healthy";
+            plugin.healthIssue = undefined;
           })
-          .catch(() => {
+          .catch((error: unknown) => {
+            if (!current()) return;
             plugin.state = "degraded";
+            const reason = String((error as Error)?.message ?? "").includes("timed out") ? "no-reply" : "not-reachable";
+            const previous = plugin.healthIssue;
+            plugin.healthIssue = {
+              reason,
+              since: previous?.since ?? new Date().toISOString(),
+              missedChecks: (previous?.missedChecks ?? 0) + 1,
+              timeoutMs: HEALTH_CHECK_TIMEOUT_MS,
+              intervalMs: interval,
+            };
           });
       }
     }, interval);
     this.#healthTimer.unref?.();
   }
+}
+
+function runtimeView(p: RunningPlugin): PluginRuntime {
+  const view: PluginRuntime = { manifest: p.manifest, state: p.state, restartCount: p.restartCount };
+  if (p.state === "degraded" && p.healthIssue) view.healthIssue = { ...p.healthIssue };
+  return view;
+}
+
+/** JSON with sorted object keys, so equal requests compare equal. */
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value as Record<string, unknown>).sort()
+      .filter((key) => (value as Record<string, unknown>)[key] !== undefined)
+      .map((key) => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+/**
+ * Newline-delimited UTF-8 frame reader backed by raw Buffer scans (0x0a).
+ * Much faster than node:readline on multi-megabyte JSON-lines IPC payloads
+ * while staying safe when multi-byte UTF-8 sequences span chunk boundaries.
+ */
+function attachLineReader(stream: Readable, onLine: (line: string) => void): () => void {
+  let pending: Buffer[] = [];
+  let closed = false;
+  const emitSlice = (buf: Buffer, start: number, end: number): void => {
+    const trimmedEnd = end > start && buf[end - 1] === 0x0d ? end - 1 : end;
+    onLine(buf.toString("utf8", start, trimmedEnd));
+  };
+  const onData = (raw: Buffer | string): void => {
+    if (closed) return;
+    const chunk = typeof raw === "string" ? Buffer.from(raw, "utf8") : raw;
+    let newline = chunk.indexOf(0x0a);
+    if (newline === -1) {
+      if (chunk.length > 0) pending.push(chunk);
+      return;
+    }
+    let start = 0;
+    if (pending.length > 0) {
+      pending.push(chunk.subarray(0, newline));
+      const merged = Buffer.concat(pending);
+      pending = [];
+      emitSlice(merged, 0, merged.length);
+      start = newline + 1;
+      newline = chunk.indexOf(0x0a, start);
+    }
+    while (newline !== -1) {
+      emitSlice(chunk, start, newline);
+      start = newline + 1;
+      newline = chunk.indexOf(0x0a, start);
+    }
+    if (start < chunk.length) pending.push(chunk.subarray(start));
+  };
+  const onEnd = (): void => {
+    if (closed) return;
+    if (pending.length > 0) {
+      const merged = Buffer.concat(pending);
+      pending = [];
+      if (merged.length > 0) emitSlice(merged, 0, merged.length);
+    }
+  };
+  stream.on("data", onData);
+  stream.on("end", onEnd);
+  return () => {
+    closed = true;
+    pending = [];
+    stream.off("data", onData);
+    stream.off("end", onEnd);
+  };
 }

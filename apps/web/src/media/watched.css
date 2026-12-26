@@ -1,0 +1,61 @@
+/*
+ * Watched state (watched.tsx). The poster mark sits in the lower right corner,
+ * clear of Favourite (upper left), Edit (upper right) and touch Play (lower
+ * left). It uses the dark glass recipe of the other poster controls with a
+ * light check, which reads in both themes, and it stays visible without hover.
+ */
+
+.tantalar-watched-mark {
+  position: absolute; right: 8px; bottom: 8px; z-index: 1;
+  display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 16%, transparent);
+  background: color-mix(in srgb, var(--tantalar-color-media-overlay, #10121a) max(72%, var(--media-glass-fill, 72%)), transparent);
+  color: var(--tantalar-color-media-text, #eef0f6);
+  -webkit-backdrop-filter: var(--media-glass-filter, none); backdrop-filter: var(--media-glass-filter, none);
+  pointer-events: none;
+}
+.tantalar-watched-mark svg { width: 12px; height: 12px; fill: currentColor; }
+
+/* A round toggle. The outline and filled checks cross-fade, as the Favourite hearts do. */
+.tantalar-watched-toggle.mantine-ActionIcon-root[aria-pressed="true"] { color: var(--tantalar-media-play, var(--tantalar-color-primary, #4d8df6)); }
+:root[data-mantine-color-scheme="light"] .tantalar-title__icon-button.tantalar-watched-toggle[aria-pressed="true"] {
+  background: var(--tantalar-media-play, var(--tantalar-color-primary, #4d8df6));
+  color: var(--tantalar-color-media-text, #eef0f6);
+}
+.tantalar-watched-toggle.mantine-ActionIcon-root[data-pending] { cursor: progress; }
+.tantalar-watched-toggle__swap { position: relative; display: grid; }
+.tantalar-watched-toggle__swap svg {
+  grid-area: 1 / 1;
+  transition: opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 200ms cubic-bezier(0.2, 0, 0, 1), filter 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+.tantalar-watched-toggle__swap svg[data-on="false"] { opacity: 0; transform: scale(0.25); filter: blur(4px); }
+
+/* Tiles show the poster mark, so the text label is for row and table views only. */
+.tantalar-explorer:is([data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-media-watched-label { display: none; }
+
+/*
+ * Episode rows: the toggle sits inside the row, after the Play button, with a
+ * 40px hit area. The row carries the selected tint so both share it.
+ */
+.tantalar-media-episode-row {
+  display: flex; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 1);
+  padding-inline-end: calc(var(--tantalar-space-unit, 4px) * 2);
+  border-radius: calc(var(--tantalar-radius-md, 8px) * 1.5);
+}
+.tantalar-media-episode-row[aria-current="true"] { background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 9%, transparent); }
+.tantalar-media-episode-row[aria-current="true"] > .tantalar-media-episode { background: transparent; }
+.tantalar-media-episode-row[aria-current="true"] > .tantalar-media-episode:hover { background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 4%, transparent); }
+.tantalar-media-episode-row > .tantalar-media-episode { flex: 1 1 auto; min-width: 0; }
+.tantalar-media-episode-row > .tantalar-watched-toggle.mantine-ActionIcon-root {
+  --ai-size: 40px; flex: 0 0 auto; width: 40px; height: 40px;
+  border-color: transparent; background: transparent; color: var(--tantalar-color-text-dimmed, #9aa0b4);
+}
+.tantalar-media-episode-row > .tantalar-watched-toggle.mantine-ActionIcon-root:hover { background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 6%, transparent); color: var(--tantalar-color-text, #eef0f6); }
+.tantalar-media-episode-row > .tantalar-watched-toggle.mantine-ActionIcon-root[aria-pressed="true"] { color: var(--tantalar-media-play, var(--tantalar-color-primary, #4d8df6)); }
+
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-watched-toggle__swap svg { transition: opacity 150ms ease; transform: none; filter: none; }
+}
+@media (forced-colors: active) {
+  .tantalar-watched-mark { border-color: CanvasText; color: CanvasText; }
+}

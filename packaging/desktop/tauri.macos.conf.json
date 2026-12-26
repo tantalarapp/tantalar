@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "targets": ["app"],
+    "category": "Entertainment",
+    "resources": { "server": "server" },
+    "macOS": { "minimumSystemVersion": "11.0", "signingIdentity": "-" }
+  }
+}

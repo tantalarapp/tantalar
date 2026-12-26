@@ -1,7 +1,6 @@
 # ADR-0005 — Out-of-process plugins supervised by core
 
-Status: Accepted · 2026-08-22 · Phase 0
-Locked decision from the Tantalar implementation graph.
+Status: Accepted · 2026-08-22
 
 ## Context
 
@@ -13,4 +12,4 @@ Plugins run out-of-process. The supervisor owns start, health checks, restart po
 
 ## Consequences
 
-Builders implement against this contract without inventing alternatives. Changing this decision requires a superseding ADR.
+Changing this decision requires a superseding ADR.

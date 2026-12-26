@@ -4,6 +4,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import { SpawnPrivilegedRunner, validateProfileConfig, type PrivilegedRunner } from "dev.tantalar.plugin.vpn-manager/adapters";
+import { sql, type Kysely } from "kysely";
+import { EventTypes, normalizeWireguardRoute, previewWireguardProfile, type WireguardProfilePreview } from "@tantalar/contracts";
+import { jsonText, type Db } from "@tantalar/db";
 import type { SecretStore } from "./secret-store.js";
 
 export const VPN_PLUGIN = "dev.tantalar.plugin.vpn-manager";
@@ -18,6 +21,14 @@ interface VpnState {
   profiles: Array<{ profileId: string; protocol: "wireguard"; endpointHost: string }>;
 }
 type Entry = { command: string; args: string[]; env: Record<string, string> };
+export type TunnelHealth = "healthy" | "down";
+export type TunnelHealthChange = {
+  readonly clientId: string;
+  readonly profileId: string;
+  readonly health: TunnelHealth;
+  readonly previous: TunnelHealth;
+  readonly dispatchBlocked: boolean;
+};
 interface Options {
   stateDir: string;
   documents: {
@@ -26,9 +37,19 @@ interface Options {
   };
   secrets: Pick<SecretStore, "get" | "set">;
   restartClient(clientId: string): Promise<unknown>;
+  /** Gets one call for each change of a client's tunnel health, while the watch runs. */
+  publishHealth?(change: TunnelHealthChange): Promise<unknown>;
   runner?: PrivilegedRunner;
   platform?: string;
   netnsConfigDir?: string;
+}
+
+/** A preview failure with a fixed message. Other errors map to a generic message, so no file text reaches a response. */
+export class VpnPreviewError extends Error {}
+export interface SavedVpnProfilePreview {
+  /** "active" when a download client uses the profile, "latest" for the last saved profile without a binding. */
+  readonly source: "active" | "latest";
+  readonly preview: WireguardProfilePreview;
 }
 
 /** Only the full-tunnel, single-peer profile subset that this runtime enforces. */
@@ -53,7 +74,7 @@ export function parseDownloadVpnProfile(text: string) {
   if (peers !== 1) throw new Error("Use a WireGuard profile with one VPN peer.");
   const addresses = (fields.get("Address") ?? "").split(",").map(value => value.trim()).filter(Boolean);
   const dns = (fields.get("DNS") ?? "").split(",").map(value => value.trim()).filter(Boolean);
-  const routes = (fields.get("AllowedIPs") ?? "").split(",").map(value => value.trim());
+  const routes = (fields.get("AllowedIPs") ?? "").split(",").map(value => normalizeWireguardRoute(value.trim()));
   if (!addresses.some(address => isIP(address.split("/")[0]!) === 4)) throw new Error("The profile needs an IPv4 Address from your VPN provider.");
   if (!dns.length || dns.some(address => !isIP(address))) throw new Error("Add the VPN provider's DNS IP address to the profile.");
   if (!routes.includes("0.0.0.0/0") || routes.some(route => !["0.0.0.0/0", "::/0"].includes(route))) throw new Error("Use a full-tunnel profile: AllowedIPs must contain 0.0.0.0/0 and optionally ::/0.");
@@ -68,6 +89,21 @@ export function parseDownloadVpnProfile(text: string) {
   return { config, addresses, dns, ipv6, endpointHost, mtu: fields.get("MTU") ?? "1420" };
 }
 
+/**
+ * The health that the watch sent last for each client. A tunnel that came back while the server was off is then a change too.
+ * An event without `previous` is a refused download, not a change: older versions sent only those, so they say nothing about a recovery.
+ */
+export async function lastSentTunnelHealth(db: Kysely<Db>): Promise<Record<string, TunnelHealth>> {
+  const rows = await db.selectFrom("events").select(jsonText("payload")).where("type", "=", EventTypes.TunnelHealthChanged)
+    .where(sql<string>`cast(payload as text)`, "like", '%"previous"%').orderBy("occurredAt", "desc").limit(50).execute();
+  const last: Record<string, TunnelHealth> = {};
+  for (const { payload } of rows.reverse()) {
+    const { clientId, health, previous } = JSON.parse(payload) as Partial<TunnelHealthChange>;
+    if (previous && VPN_CLIENTS.some(id => id === clientId)) last[clientId!] = health === "healthy" ? "healthy" : "down";
+  }
+  return last;
+}
+
 /** Host owns namespaces and process launch; the VPN plugin exposes the capability. */
 export class DownloadVpn {
   readonly #options: Options;
@@ -77,6 +113,9 @@ export class DownloadVpn {
   #preparing = new Map<string, Promise<void>>();
   #queue: Promise<unknown> = Promise.resolve();
   #busy = false;
+  #watch: NodeJS.Timeout | null = null;
+  /** The last published health of each bound client. A client without an entry was healthy. */
+  #lastHealth = new Map<string, TunnelHealth>();
 
   constructor(options: Options) { this.#options = options; this.#runner = options.runner ?? new SpawnPrivilegedRunner(); }
   #binding(clientId: string): string | undefined { return Object.hasOwn(this.#state.bindings, clientId) ? this.#state.bindings[clientId] : undefined; }
@@ -84,6 +123,10 @@ export class DownloadVpn {
   async #run(...argv: string[]) { return this.#runner.run({ argv }); }
   async #must(...argv: string[]) {
     const result = await this.#run(...argv);
+    // Docker can retain the namespace file after the kernel removes the mount.
+    if (result.code !== 0 && argv[0] === "ip" && argv[1] === "netns" && argv[2] === "add" && result.stderr.includes("File exists")) {
+      throw new Error("An old VPN network file prevents startup. If you use Docker Compose, update compose.vpn.yml and recreate the Tantalar container.");
+    }
     if (result.code !== 0) throw new Error(`VPN ${argv[0]} operation failed. Check runtime permissions, installed tools, and the provider profile.`);
     return result.stdout;
   }
@@ -216,11 +259,64 @@ export class DownloadVpn {
     }
   }
 
+  /**
+   * Display-safe summary of the current shared profile. The server chooses the
+   * profile: the one that the clients use, or else the last saved one. It is
+   * not a capability operation, so plugins cannot read it.
+   */
+  async previewSavedProfile(): Promise<SavedVpnProfilePreview | null> {
+    const bound = new Set(VPN_CLIENTS.map(id => this.#binding(id)).filter((id): id is string => Boolean(id)));
+    if (bound.size > 1) throw new VpnPreviewError("Several older profiles are saved. Replace them with one WireGuard file to preview it.");
+    const profileId = bound.size === 1 ? [...bound][0]! : this.#state.profiles.at(-1)?.profileId;
+    if (!profileId) return null;
+    let text: string | null;
+    try { text = await this.#options.secrets.get(VPN_PLUGIN, profileId); }
+    catch { throw new VpnPreviewError("Could not read the saved WireGuard profile."); }
+    if (!text) throw new VpnPreviewError("The saved WireGuard profile is not available. Upload the file again.");
+    return { source: bound.size === 1 ? "active" : "latest", preview: previewWireguardProfile(text) };
+  }
+
+  /**
+   * Check the bound clients at an interval, so a lost tunnel is seen without a download request.
+   * `last` is the health that was published before this start.
+   */
+  watchHealth(intervalMs: number, last: Readonly<Record<string, TunnelHealth>> = {}): void {
+    this.stopWatching();
+    this.#lastHealth = new Map(Object.entries(last));
+    let running = false;
+    this.#watch = setInterval(() => {
+      if (running) return;
+      running = true;
+      void Promise.all(VPN_CLIENTS.map(clientId => this.#check(clientId))).catch(() => undefined).finally(() => { running = false; });
+    }, intervalMs);
+    this.#watch.unref();
+  }
+
+  stopWatching(): void {
+    if (this.#watch) clearInterval(this.#watch);
+    this.#watch = null;
+  }
+
+  #noteHealth(clientId: string, profileId: string, health: TunnelHealth): void {
+    // A setup change restarts the clients and the tunnel. That is not a lost tunnel.
+    if (!this.#watch || this.#busy || this.#binding(clientId) !== profileId) return;
+    const previous = this.#lastHealth.get(clientId) ?? "healthy";
+    if (previous === health) return;
+    this.#lastHealth.set(clientId, health);
+    void this.#options.publishHealth?.({ clientId, profileId, health, previous, dispatchBlocked: health !== "healthy" }).catch(() => undefined);
+  }
+
   async #check(clientId: string) {
     const profileId = this.#binding(clientId);
-    if (!profileId) return { allowDispatch: true, profileId: null, health: null };
+    if (!profileId) { this.#lastHealth.delete(clientId); return { allowDispatch: true, profileId: null, health: null }; }
+    const health = await this.#tunnelHealth(clientId, profileId);
+    this.#noteHealth(clientId, profileId, health);
+    return { allowDispatch: health === "healthy", profileId, health };
+  }
+
+  async #tunnelHealth(clientId: string, profileId: string): Promise<TunnelHealth> {
     const namespace = this.namespace(clientId);
-    if (this.#prepared.get(clientId) !== profileId) return { allowDispatch: false, profileId, health: "down" };
+    if (this.#prepared.get(clientId) !== profileId) return "down";
     const [handshakes, routes, firewall] = await Promise.all([
       this.#run("ip", "netns", "exec", namespace, "wg", "show", "wg0", "latest-handshakes"),
       this.#run("ip", "-n", namespace, "route", "show", "default"),
@@ -228,7 +324,7 @@ export class DownloadVpn {
     ]);
     const timestamp = Number(handshakes.stdout.trim().split(/\s+/)[1]);
     const healthy = handshakes.code === 0 && timestamp > Date.now() / 1000 - 180 && routes.code === 0 && /default dev wg0\b/.test(routes.stdout) && firewall.code === 0 && /policy drop/.test(firewall.stdout);
-    return { allowDispatch: healthy, profileId, health: healthy ? "healthy" : "down" };
+    return healthy ? "healthy" : "down";
   }
 
   async status() {
@@ -269,7 +365,14 @@ export class DownloadVpn {
     const clientId = String(payload.clientId ?? "");
     if (!VPN_CLIENTS.includes(clientId as typeof VPN_CLIENTS[number]) || payload.confirmDirect !== true) throw new Error("Confirm that this download client may use the direct network.");
     const next = structuredClone(this.#state);
+    const previous = this.#binding(clientId);
     delete next.bindings[clientId];
+    // Legacy configurations can have a newer upload than the last active tunnel.
+    // Keep that tunnel as the default for preview and the next switch-on.
+    if (previous && !VPN_CLIENTS.some(id => next.bindings[id]) && next.profiles.at(-1)?.profileId !== previous) {
+      const index = next.profiles.findIndex(profile => profile.profileId === previous);
+      if (index >= 0) next.profiles.push(...next.profiles.splice(index, 1));
+    }
     await this.#options.documents.put(VPN_PLUGIN, STATE_KEY, next);
     this.#state = next;
     this.#prepared.delete(clientId);
@@ -278,11 +381,50 @@ export class DownloadVpn {
     return this.status();
   }
 
+  /** Adds one client to the saved shared tunnel, so the provider secret is never sent again, also after every client went direct. */
+  async #protect(payload: Record<string, unknown>) {
+    const clientId = String(payload.clientId ?? "");
+    if (!VPN_CLIENTS.includes(clientId as typeof VPN_CLIENTS[number])) throw new Error("Select native Torrent or native Usenet.");
+    if (this.#binding(clientId)) throw new Error("This download client already requires the VPN.");
+    const profiles = new Set(VPN_CLIENTS.map(id => this.#binding(id)).filter((id): id is string => Boolean(id)));
+    if (profiles.size > 1) throw new Error("Upload one shared WireGuard profile for protected downloads. Multiple legacy profiles remain blocked.");
+    // With every client direct, reuse the last saved profile only while its stored secret is still a valid profile.
+    const profileId = profiles.size === 1 ? [...profiles][0]! : this.#state.profiles.at(-1)?.profileId;
+    if (!profileId) throw new Error("Upload a WireGuard profile to protect this download client.");
+    if (profiles.size === 0) {
+      try {
+        const text = await this.#options.secrets.get(VPN_PLUGIN, profileId);
+        if (!text) throw new Error("missing");
+        parseDownloadVpnProfile(text);
+      } catch { throw new Error("The saved WireGuard profile is unavailable. Upload the provider profile again."); }
+    }
+    const host = await this.preflight();
+    if (!host.supported) throw new Error(`Complete runtime setup first: ${host.missing.join(", ")}.`);
+    const next = structuredClone(this.#state);
+    next.bindings[clientId] = profileId;
+    await this.#options.documents.put(VPN_PLUGIN, STATE_KEY, next);
+    this.#state = next; // Required intent is saved before the relaunch, as in configure.
+    this.#prepared.delete(clientId);
+    try { await this.#options.restartClient(clientId); }
+    catch { throw new Error(`${clientId === VPN_CLIENTS[0] ? "Torrent" : "Usenet"} remains blocked. Enable the native module, then use Retry connection.`); }
+    return this.status();
+  }
+
   async #reconnect(payload: Record<string, unknown>) {
     const clientId = String(payload.clientId ?? "");
     if (!VPN_CLIENTS.includes(clientId as typeof VPN_CLIENTS[number]) || !this.#binding(clientId)) throw new Error("Select a download client with a saved VPN profile.");
     this.#prepared.clear();
-    for (const client of VPN_CLIENTS.filter(id => this.#binding(id))) await this.#options.restartClient(client);
+    // Each client restarts on its own. A client that cannot start does not block the other.
+    const clients = VPN_CLIENTS.filter(id => this.#binding(id));
+    const failures: Array<{ name: string; message: string }> = [];
+    for (const client of clients) {
+      try { await this.#options.restartClient(client); }
+      catch (error) { failures.push({ name: client === VPN_CLIENTS[0] ? "Torrent" : "Usenet", message: (error as Error).message }); }
+    }
+    if (failures.length) {
+      const shared = failures.length === clients.length && failures.every(failure => failure.message === failures[0]!.message);
+      throw new Error(shared ? failures[0]!.message : failures.map(failure => `${failure.name}: ${failure.message}`).join(" "));
+    }
     return this.status();
   }
 
@@ -293,9 +435,9 @@ export class DownloadVpn {
     if (operation === "profiles") return { profiles: this.#state.profiles };
     if (operation === "bindings") return { bindings: Object.entries(this.#state.bindings).map(([clientId, profileId]) => ({ clientId, profileId })) };
     if (operation === "conformance-probe") return { ok: true };
-    if (!["configure", "disconnect", "reconnect"].includes(operation)) throw new Error("Use VPN setup to change native download protection.");
-    // ponytail: serialize the two native-client mutations; per-client locks only if more engines are added.
-    const run = this.#queue.then(async () => { this.#busy = true; try { return operation === "configure" ? await this.#configure(payload) : operation === "disconnect" ? await this.#disconnect(payload) : await this.#reconnect(payload); } finally { this.#busy = false; } });
+    if (!["configure", "protect", "disconnect", "reconnect"].includes(operation)) throw new Error("Use VPN setup to change native download protection.");
+    // Limit: serialize the two native-client mutations; per-client locks only if more engines are added.
+    const run = this.#queue.then(async () => { this.#busy = true; try { return operation === "configure" ? await this.#configure(payload) : operation === "protect" ? await this.#protect(payload) : operation === "disconnect" ? await this.#disconnect(payload) : await this.#reconnect(payload); } finally { this.#busy = false; } });
     this.#queue = run.catch(() => undefined);
     return run;
   }

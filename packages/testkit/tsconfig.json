@@ -5,6 +5,11 @@
     "rootDir": "src",
     "outDir": "dist"
   },
-  "references": [{ "path": "../../apps/server" }],
+  "references": [
+    { "path": "../../apps/server" },
+    { "path": "../contracts" },
+    { "path": "../db" },
+    { "path": "../plugin-sdk" }
+  ],
   "include": ["src"]
 }

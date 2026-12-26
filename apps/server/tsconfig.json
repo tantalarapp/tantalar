@@ -6,8 +6,13 @@
     "outDir": "dist"
   },
   "references": [
+    { "path": "../../packages/config" },
+    { "path": "../../packages/contracts" },
+    { "path": "../../packages/db" },
+    { "path": "../../packages/plugin-sdk" },
+    { "path": "../../plugins/indexer-torznab-newznab" },
     { "path": "../../plugins/vpn-manager" },
-    { "path": "../../plugins/indexer-torznab-newznab" }
+    { "path": "../../plugins/webhook" }
   ],
   "include": ["src"]
 }

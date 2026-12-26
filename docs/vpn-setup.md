@@ -4,7 +4,7 @@ Tantalar can route Native Torrent and Native Usenet through one shared WireGuard
 
 ## Prepare the runtime
 
-Open Administration → Acquisition → VPN. The runtime check identifies missing tools and privileges. Native macOS and Windows processes cannot use this controller; run Tantalar in a Linux container or on a Linux host.
+Open **Control → Acquisition → VPN**. The runtime check identifies missing tools and privileges. Native macOS and Windows processes cannot use this controller; run Tantalar in a Linux container or on a Linux host.
 
 For Docker, download the settings override from the VPN panel or use [`docker/compose.vpn.yml`](../docker/compose.vpn.yml). From the repository root, run:
 
@@ -14,7 +14,7 @@ docker compose -f docker/compose.sqlite.yml -f docker/compose.vpn.yml up -d --bu
 
 Use your existing base Compose file and project name. For PostgreSQL, replace `compose.sqlite.yml` with `compose.postgres.yml`. Preserve existing data volumes and mounts. The override installs `wireguard-tools`, `iproute2`, `nftables` and `util-linux` at container startup. Package installation needs network access; startup stops if installation fails. These external tools are installed by the operator, not bundled into the distributed application.
 
-The controller needs `NET_ADMIN`, `SYS_ADMIN`, kernel WireGuard support and permission to create network and mount namespaces. The override removes Docker's default AppArmor restriction for this container. These are elevated container privileges; grant them only to the Tantalar runtime. It does not require a Docker socket, a privileged container, `wg-quick`, `resolvconf`, or a TUN device.
+The controller needs `NET_ADMIN`, `SYS_ADMIN`, kernel WireGuard support and permission to create network and mount namespaces. The override removes Docker's default AppArmor restriction for this container. These are elevated container privileges; grant them only to the Tantalar runtime. It does not require a Docker socket, a privileged container, `wg-quick`, `resolvconf`, or a TUN device. With `PUID`/`PGID` set, the server runs as that user with only `NET_ADMIN`, `SYS_ADMIN` and `SETPCAP` as ambient capabilities; the entrypoint gives it `/run/netns` and `/etc/netns`. `SETPCAP` lets protected download processes clear their capability bounding set. Docker grants `SETPCAP` by default.
 
 On Debian/Ubuntu Linux, install the four packages above with the system package manager. Run the service with the required capabilities and writable `/etc/netns`. Service sandbox settings must permit namespace creation and mounts. If the host cannot provide these permissions, use a Linux VM that can. Runtime checks identify prerequisites; applying the profile verifies actual namespace, WireGuard and DNS operation.
 
@@ -22,10 +22,10 @@ On Debian/Ubuntu Linux, install the four packages above with the system package 
 
 1. Enable the VPN manager and the native download modules you intend to protect.
 2. Export a WireGuard `.conf` file from your VPN provider. Supply one peer, an IPv4 address, the provider's DNS IP, and `AllowedIPs = 0.0.0.0/0`. IPv6 also needs an IPv6 address and `::/0`.
-3. Upload the file, select download clients, and choose **Enable protection**. The controller saves the protection requirement before restarting clients. It verifies a peer handshake and DNS before starting protected processes.
-4. Check each client's connection status. **Blocked** means downloads cannot fall back to the direct network. **Retry connection** retries the saved profile. **Use direct connection** requires explicit confirmation.
+3. Choose the file and select **Connect**. Tantalar selects the enabled native clients by default. The controller saves the protection requirement before restarting clients. It verifies a peer handshake and DNS before starting protected processes.
+4. Check each client's VPN switch. **Blocked** means downloads cannot fall back to the direct network. **Retry connection** retries the saved profile. Switching a client off requires explicit confirmation. Switching it on again reuses the saved profile, also after every client is off.
 
-All protected clients share the uploaded profile. Replacing it restarts all protected clients and retains their job checkpoints. Switching one client to direct access keeps the other client's protection.
+All protected clients share the uploaded profile. Use the VPN switch to add a client without a new upload. **Replace WireGuard file** restarts all protected clients and retains their job checkpoints. If all switches are off, select the clients to connect with the new file. Switching one client to direct access keeps the other client's protection. Host details and **Check host again** are under **Show advanced**.
 
 ## Recovery
 
@@ -49,6 +49,4 @@ Provider keys are stored in Tantalar's private secret store and included in conf
 
 The controller uses [WireGuard network namespace isolation](https://www.wireguard.com/netns/): encrypted transport stays in the parent namespace; protected processes see only loopback and the tunnel. A default-drop nftables output policy blocks non-tunnel traffic. Protected child processes run without Linux capabilities. DNS configuration is scoped through [`ip netns exec`](https://man7.org/linux/man-pages/man8/ip-netns.8.html).
 
-`scripts/test-download-vpn.mjs` is the runnable Linux acceptance check. It uses a local WireGuard peer and DNS fixture. It checks real native download processes, tunnel traffic, dropped capabilities, established-socket cutoff, IPv4/IPv6 bypass rejection, child restart, saved intent and shared-tunnel disconnect behaviour. Run it in a disposable Linux container with the documented tools and capabilities after building the workspace.
-
-Local Linux acceptance and setup browser tests pass. A live provider profile and a real completed download still require operator acceptance before release. No provider credentials are required for the automated tests.
+`scripts/test-download-vpn.mjs` is the runnable Linux acceptance check. It uses a local WireGuard peer and DNS fixture. It checks real native download processes, tunnel traffic, dropped capabilities, established-socket cutoff, IPv4/IPv6 bypass rejection, child restart, saved intent and shared-tunnel disconnect behaviour. Build the workspace, then run it in a disposable Linux container that has the four packages above, `dnsmasq`, `curl` and the capabilities above.

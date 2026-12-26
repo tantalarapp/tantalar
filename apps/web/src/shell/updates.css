@@ -1,0 +1,205 @@
+/* Control → System → Updates. The panels and rows come from settings-panels.css. */
+.updates {
+  display: grid;
+  gap: calc(var(--tantalar-space-unit, 4px) * 4);
+  min-width: 0;
+}
+
+/* The button keeps its place when the heading wraps or changes. */
+.updates-head {
+  flex-wrap: nowrap;
+}
+
+.updates-head > button {
+  flex-shrink: 0;
+}
+
+.updates-number {
+  font-variant-numeric: tabular-nums;
+}
+
+.updates-quiet {
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+}
+
+.updates-failed {
+  color: var(--tantalar-color-danger, #ff6b6b);
+  font-weight: 600;
+}
+
+.updates-link {
+  color: var(--tantalar-color-text, #eef0f6);
+  text-decoration: underline;
+  text-decoration-color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  text-underline-offset: 3px;
+}
+
+.updates-link:hover {
+  text-decoration-color: currentColor;
+}
+
+.updates-version {
+  margin: 0;
+  padding: 12px 20px;
+  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+/* Short lists: topic on the left, text on the right, as in the setting rows. */
+.updates-list {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  list-style: none;
+  padding: 16px 20px 20px;
+  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
+.updates-version + .updates-list {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.updates-list li {
+  min-width: 0;
+  max-width: 65ch;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.updates-list li[data-topic] {
+  display: grid;
+  grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr);
+  gap: 4px 24px;
+  max-width: none;
+}
+
+.updates-list strong {
+  font-weight: 500;
+}
+
+.updates-list li[data-topic] > span {
+  max-width: 65ch;
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+}
+
+.updates-older > .tantalar-disclosure > button {
+  margin: 0 20px 16px;
+}
+
+.updates-steps {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 0 20px 16px 40px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.updates-steps[data-single] {
+  padding-inline-start: 20px;
+  list-style: none;
+}
+
+.updates-steps li::marker {
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  font-variant-numeric: tabular-nums;
+}
+
+.updates-command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.updates-command code {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border-radius: var(--tantalar-radius-sm, 6px);
+  background: var(--tantalar-color-bg, #10121a);
+  font-family: var(--tantalar-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.updates-command > button {
+  flex-shrink: 0;
+}
+
+.updates-more {
+  padding: 0 20px 20px;
+}
+
+.updates-progress {
+  display: grid;
+  gap: 8px;
+  padding: 0 20px 20px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.updates-progress p {
+  max-width: 65ch;
+  margin: 0;
+}
+
+.updates-progress p + p {
+  margin-top: 4px;
+}
+
+.updates-progress__state {
+  display: flex;
+  justify-content: space-between;
+  max-width: none !important;
+}
+
+.updates-line {
+  margin: 0;
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+@media (max-width: 40em) {
+  .updates-version,
+  .updates-list,
+  .updates-more,
+  .updates-progress {
+    padding-inline: 16px;
+  }
+
+  .updates-steps {
+    padding-inline: 36px 16px;
+  }
+
+  .updates-steps[data-single] {
+    padding-inline-start: 16px;
+  }
+
+  .updates-older > .tantalar-disclosure > button {
+    margin-inline: 16px;
+  }
+
+  .updates-list li[data-topic] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .updates-progress [data-animated] {
+    animation: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .updates .mantine-Button-root {
+    min-height: 44px;
+  }
+}

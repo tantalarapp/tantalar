@@ -15,6 +15,7 @@ export default defineConfig({
   },
   test: {
     include: ["tests/**/*.test.ts"],
+    globalSetup: ["./tests/support/temp-leak-guard.ts"],
     testTimeout: 30000,
     hookTimeout: 30000,
   },

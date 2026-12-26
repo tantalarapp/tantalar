@@ -1,5 +1,5 @@
 /**
- * Legal synthetic torrent fixtures (TAN-009 acceptance: "legal test torrent").
+ * Legal synthetic torrent fixtures.
  * Everything here is generated in-repo: a tiny bencoded .torrent metainfo
  * with random-ish public-domain payload bytes. No copyrighted content, no
  * real trackers — announce points at an invalid .invalid host that is never
@@ -51,7 +51,7 @@ export interface SyntheticTorrent {
 export function makeSyntheticTorrent(
   dir: string,
   name: string,
-  opts?: { fileCount?: number; fileBytes?: number; pieceLength?: number; announceUrls?: string[] },
+  opts?: { fileCount?: number; fileBytes?: number; pieceLength?: number; announceUrls?: string[]; isPrivate?: boolean },
 ): SyntheticTorrent {
   mkdirSync(dir, { recursive: true });
   const fileCount = opts?.fileCount ?? 2;
@@ -86,6 +86,7 @@ export function makeSyntheticTorrent(
     "piece length": bint(pieceLength),
     pieces: bstr(Buffer.concat(hashes)),
     files: blist(files.map((f) => bdict({ length: bint(f.lengthBytes), path: blist(f.path.split("/").map((s) => bstr(s))) }))),
+    ...(opts?.isPrivate ? { private: bint(1) } : {}),
   });
   const metainfo = bdict({
     info: infoDict,

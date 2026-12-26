@@ -86,7 +86,7 @@ function PosterThumbnail({ entry }: { readonly entry: WatchHistoryEntry }) {
 function ActivityList({ entries, emptyMessage, pendingFileId, onOpen }: {
   entries: readonly WatchHistoryEntry[]; emptyMessage: string; pendingFileId: string | null; onOpen: (entry: WatchHistoryEntry) => void;
 }) {
-  return <DenseGrid testId="watch-activity-grid" ariaLabel="watch activity" data={entries} defaultView="list" emptyMessage={emptyMessage} rowTestId={entry => `activity-row-${entry.fileId}`}
+  return <div className="tantalar-media-explorer"><DenseGrid testId="watch-activity-grid" ariaLabel="watch activity" data={entries} defaultView="list" emptyMessage={emptyMessage} rowTestId={entry => `activity-row-${entry.fileId}`}
     artwork={entry => <PosterThumbnail entry={entry} />}
     filters={[{ id: "kind", label: "Types", options: [{ value: "movie", label: "Movie" }, { value: "series", label: "Series" }] }]}
     columns={[
@@ -94,9 +94,9 @@ function ActivityList({ entries, emptyMessage, pendingFileId, onOpen }: {
       { id: "kind", header: "Type", accessorKey: "kind", size: 100 },
       { id: "lastWatchedAt", header: "Watched", accessorKey: "lastWatchedAt", size: 160, cell: ({ row }) => formatWatchedAt(row.original.lastWatchedAt) },
       { id: "positionMs", header: "Progress", accessorKey: "positionMs", size: 230, cell: ({ row: { original: entry } }) => entry.completed ? "Watched" : entry.durationMs > 0 ? <div><Text size="xs">{formatDuration(entry.positionMs)} of {formatDuration(entry.durationMs)}</Text><Progress value={Math.min(100, entry.positionMs / entry.durationMs * 100)} aria-label={`${Math.round(entry.positionMs / entry.durationMs * 100)}% watched`} /></div> : "Progress saved" },
-      { id: "actions", header: "Actions", enableHiding: false, size: 140, cell: ({ row: { original: entry } }) => <Button variant="light" loading={pendingFileId === entry.fileId} aria-label={`${entry.completed ? "Play again" : "Resume"} ${entry.title}`} onClick={() => onOpen(entry)}>{entry.completed ? "Play again" : "Resume"}</Button> },
+      { id: "actions", header: "Actions", enableHiding: false, size: 140, cell: ({ row: { original: entry } }) => <Button variant="light" data-watch={entry.fileId} loading={pendingFileId === entry.fileId} aria-label={`${entry.completed ? "Play again" : "Resume"} ${entry.title}`} onClick={() => onOpen(entry)}>{entry.completed ? "Play again" : "Resume"}</Button> },
     ]}
-  />;
+  /></div>;
 }
 
 export function MediaActivityPage({ onWatch }: { readonly onWatch: (fileId: string) => void }) {
@@ -114,7 +114,9 @@ export function MediaActivityPage({ onWatch }: { readonly onWatch: (fileId: stri
     return <ErrorState message={(query.error as Error).message} onRetry={() => void query.refetch()} />;
   }
 
-  const inProgress = query.data.history.filter((entry) => !entry.completed);
+  // Position 0 has nothing to resume. Opening a title, or Play again, saves it.
+  // Home's Continue watching applies the same positionMs > 0 rule.
+  const inProgress = query.data.history.filter((entry) => !entry.completed && entry.positionMs > 0);
   const completed = query.data.history.filter((entry) => entry.completed);
 
   const openEntry = (entry: WatchHistoryEntry) => {
@@ -132,13 +134,13 @@ export function MediaActivityPage({ onWatch }: { readonly onWatch: (fileId: stri
   };
 
   return (
-    <Stack gap="lg" data-testid="activity-page">
-      <header className="tantalar-page-heading">
-        <Title order={1}>My activity</Title>
-        <Text c="dimmed">Resume what you started or revisit something you finished.</Text>
+    <Stack gap="lg" data-testid="activity-page" className="tantalar-media-page">
+      <header className="tantalar-media-page__header">
+        <Title order={1} className="tantalar-media-page__title">My activity</Title>
+        <Text className="tantalar-media-page__count">Resume what you started or revisit something you finished.</Text>
       </header>
 
-      {query.data.history.length === 0 ? (
+      {inProgress.length + completed.length === 0 ? (
         <Paper className="tantalar-activity-empty" p="xl">
           <Title order={2}>Nothing watched yet</Title>
           <Text c="dimmed" mt="xs">Start something from Home or your library.</Text>

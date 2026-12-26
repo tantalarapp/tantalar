@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tantalar</title>
+<style>
+  :root { color-scheme: dark; --ink: #10121a; --raised: #222634; --line: #2c3143; --text: #eef0f6; --quiet: #9aa0b4; --lime: #c4f000; }
+  * { box-sizing: border-box; margin: 0; }
+  body { height: 100vh; padding: 32px; display: flex; flex-direction: column; background: var(--ink); color: var(--text);
+    font: 15px/1.5 system-ui, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; user-select: none; cursor: default; }
+  .logo { height: 32px; margin-left: -4px; align-self: flex-start; }
+  main { margin-top: 32px; }
+  h1 { font-size: 20px; line-height: 28px; font-weight: 500; }
+  #detail { margin-top: 4px; min-height: 45px; max-height: 113px; overflow-y: auto; color: var(--quiet); overflow-wrap: anywhere; user-select: text; }
+  .progress { display: flex; align-items: center; gap: 12px; margin-top: 20px; }
+  .track { flex: 1; height: 4px; background: var(--raised); overflow: hidden; }
+  .track > div { height: 100%; background: var(--lime); transform: scaleX(0); transform-origin: left; transition: transform 200ms ease-out; }
+  output { min-width: 40px; text-align: right; font-variant-numeric: tabular-nums; color: var(--quiet); }
+  .actions { display: flex; gap: 8px; margin-top: 20px; }
+  button { height: 36px; padding: 0 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); font: inherit; font-weight: 500; transition: background-color 120ms, transform 120ms ease-out; }
+  button:hover { background: var(--line); }
+  button:active { transform: scale(0.96); }
+  button:focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
+  button.main { background: var(--lime); border-color: var(--lime); color: var(--ink); }
+  button.main:hover { background: #d1f143; }
+  [hidden] { display: none !important; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+  <img class="logo" src="logo-dark.svg" alt="Tantalar" draggable="false">
+  <main aria-live="polite">
+    <h1 id="title">Starting</h1>
+    <p id="detail"></p>
+    <div class="progress" id="progress" hidden>
+      <div class="track" id="track" role="progressbar" aria-label="Download" aria-valuemin="0" aria-valuemax="100"><div id="bar"></div></div>
+      <output id="percent"></output>
+    </div>
+    <div class="actions" id="actions" hidden>
+      <button class="main" id="retry">Try again</button>
+      <button id="log">Open log</button>
+    </div>
+  </main>
+  <script src="window.js"></script>
+</body>
+</html>

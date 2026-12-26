@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Tantalar plays the films and series that you keep in this folder.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Tantalar plays the films and series that you keep in this folder.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Tantalar plays the films and series that you keep in this folder.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Tantalar plays the films and series that you keep on this network drive.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Tantalar plays the films and series that you keep on this drive.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Tantalar connects to the download programs and devices on your network that you add to it.</string>
+</dict>
+</plist>

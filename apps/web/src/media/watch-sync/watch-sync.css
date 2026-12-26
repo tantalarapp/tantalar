@@ -1,0 +1,106 @@
+/*
+ * Watch history panel on the Media profile page. It reuses the profile rows;
+ * the device code is the one detail of its own, set as keycaps.
+ */
+
+.tantalar-watch-sync { display: flex; flex-direction: column; gap: calc(var(--tantalar-space-unit, 4px) * 4); min-width: 0; }
+
+.tantalar-watch-sync__provider { display: flex; flex-direction: column; gap: calc(var(--tantalar-space-unit, 4px) * 3); min-width: 0; }
+.tantalar-watch-sync__provider + .tantalar-watch-sync__provider {
+  padding-top: calc(var(--tantalar-space-unit, 4px) * 4);
+  border-top: 1px solid var(--tantalar-media-hairline);
+}
+
+.tantalar-watch-sync__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
+.tantalar-watch-sync__actions > .mantine-Button-root[data-variant="default"] { min-width: 8rem; }
+/* Unlink and Cancel are secondary, not disabled: keep them in the primary text role. */
+.tantalar-watch-sync__actions > .mantine-Button-root[data-variant="subtle"]:not(:disabled),
+.tantalar-watch-sync__pairing-meta > .mantine-Button-root[data-variant="subtle"]:not(:disabled) { color: var(--tantalar-color-text, #eef0f6); }
+
+.tantalar-profile-row__hint.mantine-Text-root[data-tone="danger"],
+.tantalar-watch-sync__error.mantine-Text-root { color: var(--tantalar-color-danger, #e5484d); }
+.tantalar-watch-sync__error.mantine-Text-root,
+.tantalar-watch-sync__line.mantine-Text-root,
+.tantalar-watch-sync__summary .mantine-Text-root,
+.tantalar-watch-sync__setup.mantine-Text-root { margin: 0; }
+
+.tantalar-watch-sync__summary { display: flex; flex-direction: column; gap: calc(var(--tantalar-space-unit, 4px) * 1); font-variant-numeric: tabular-nums; }
+
+.tantalar-watch-sync__setup code {
+  padding: 0 calc(var(--tantalar-space-unit, 4px) * 1);
+  border-radius: calc(var(--tantalar-radius-md, 8px) * 0.5);
+  background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 8%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.95em;
+  overflow-wrap: anywhere;
+}
+
+/* ---- Device code ------------------------------------------------------------- */
+
+.tantalar-watch-sync__pairing {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(var(--tantalar-space-unit, 4px) * 3);
+  padding: calc(var(--tantalar-space-unit, 4px) * 4);
+  border-radius: calc(var(--tantalar-radius-md, 8px) * 1.25);
+  background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 4%, transparent);
+  box-shadow: inset 0 0 0 1px var(--tantalar-media-hairline);
+}
+.tantalar-watch-sync__code { display: flex; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit, 4px) * 1.5); user-select: all; }
+.tantalar-watch-sync__key {
+  display: inline-grid;
+  place-items: center;
+  min-width: calc(var(--tantalar-space-unit, 4px) * 9);
+  height: calc(var(--tantalar-space-unit, 4px) * 11);
+  padding: 0 calc(var(--tantalar-space-unit, 4px) * 2);
+  border-radius: calc(var(--tantalar-radius-md, 8px) * 0.75);
+  background: var(--tantalar-color-surface, #191c27);
+  box-shadow: inset 0 0 0 1px var(--tantalar-media-hairline), inset 0 -2px 0 var(--tantalar-media-hairline);
+  color: var(--tantalar-color-text, #eef0f6);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: calc(var(--tantalar-font-size-base, 15px) * 20 / 15);
+  font-weight: 500;
+  line-height: 1;
+}
+.tantalar-watch-sync__key[data-separator] { min-width: 0; padding: 0 calc(var(--tantalar-space-unit, 4px) * 0.5); background: none; box-shadow: none; color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.tantalar-watch-sync__pairing-meta { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
+.tantalar-watch-sync__pairing-meta > .mantine-Text-root { margin-inline-start: calc(var(--tantalar-space-unit, 4px) * 2); }
+
+/* ---- What is shared ---------------------------------------------------------- */
+
+.tantalar-watch-sync__shared {
+  padding-top: calc(var(--tantalar-space-unit, 4px) * 4);
+  border-top: 1px solid var(--tantalar-media-hairline);
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  font-size: calc(var(--tantalar-font-size-base, 15px) * 13 / 15);
+}
+.tantalar-watch-sync__shared summary {
+  width: fit-content;
+  color: var(--tantalar-color-text, #eef0f6);
+  font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15);
+  font-weight: 500;
+  cursor: pointer;
+  border-radius: calc(var(--tantalar-radius-md, 8px) * 0.5);
+}
+.tantalar-watch-sync__shared summary:focus-visible { outline: 2px solid var(--tantalar-color-primary, #7c8cff); outline-offset: 2px; }
+.tantalar-watch-sync__shared ul {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--tantalar-space-unit, 4px) * 1.5);
+  margin: calc(var(--tantalar-space-unit, 4px) * 3) 0 0;
+  padding-left: calc(var(--tantalar-space-unit, 4px) * 4);
+  line-height: 1.45;
+}
+.tantalar-watch-sync__shared p { margin: calc(var(--tantalar-space-unit, 4px) * 3) 0 0; }
+
+@media (max-width: 35.99em) {
+  .tantalar-watch-sync__actions { justify-content: stretch; }
+  .tantalar-watch-sync__actions > .mantine-Button-root { flex: 1 1 0; min-height: 2.75rem; }
+  .tantalar-watch-sync__pairing-meta { width: 100%; }
+  .tantalar-watch-sync__pairing-meta > .mantine-Text-root { margin-inline-start: 0; }
+  .tantalar-watch-sync__pairing-meta > .mantine-Button-root { width: 100%; min-height: 2.75rem; }
+  /* Eight characters and a dash fit one line at 360px. */
+  .tantalar-watch-sync__code { flex-wrap: nowrap; gap: var(--tantalar-space-unit, 4px); }
+  .tantalar-watch-sync__key { min-width: calc(var(--tantalar-space-unit, 4px) * 7); height: calc(var(--tantalar-space-unit, 4px) * 10); padding: 0; font-size: calc(var(--tantalar-font-size-base, 15px) * 17 / 15); }
+}

@@ -1,22 +1,33 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { api } from "../api";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
 import { ReleaseSearchPage } from "./ReleaseSearchPage";
+import { ManagedTitlePage, type ManagedTitleTarget } from "./ManagedTitlePage";
 import { JobsPage } from "./JobsPage";
+import { MatchingPage } from "./MatchingPage";
+import { FlowsPage } from "./FlowsPage";
 import { ConfigurationBackup } from "../components/ConfigurationBackup";
+import { PageActionsTarget } from "../components/PageActions";
+import { VersionProfilesPage } from "./VersionProfilesPage";
 import { QualityPage } from "./QualityPage";
+import { UpdatesPage } from "./UpdatesPage";
 import {
+  Menu,
   NavLink,
   Switch,
   Stack,
   Tabs,
   Text,
   Title,
+  VisuallyHidden,
 } from "@mantine/core";
 import {
+  IconBoltBadgeAutomatic,
   IconBooksVertical,
   IconGearshape,
   IconLink,
+  IconChevronDown,
+  IconChevronRight,
   IconMinus,
   IconPerson2,
   IconPuzzlepieceExtension,
@@ -29,10 +40,13 @@ import {
 import {
   ActivityView,
   AuditView,
+  ClientAppsView,
   PluginsView,
   UsersView,
 } from "../admin/views";
 import { LibraryManager } from "../components/LibraryManager";
+import { ImportVerificationSetting } from "../components/ImportVerificationSetting";
+import { LibraryDefaultsSetting } from "../components/LibraryDefaultsSetting";
 import { NotificationsPage } from "../notifications";
 import { AppearanceSettings, IntegrationsSection, McpSettings } from "../pages/SettingsPage";
 import {
@@ -45,95 +59,152 @@ import {
   type ManagedReleaseTarget,
 } from "./OperationsViews";
 import { OverviewDashboard, SystemHealthDashboard } from "./HealthViews";
+import type { NavActivity, NavCounts } from "./ActivityIndicator";
+import { IssuePanel, focusIssue } from "./IssuePanel";
+import "./settings-panels.css";
 
 export const CONTROL_AREAS = [
   { value: "overview", label: "Overview", description: "", icon: IconSquareGrid2x2 },
   { value: "media", label: "Media", description: "Discovery, libraries and metadata", icon: IconBooksVertical },
   { value: "acquisition", label: "Acquisition", description: "Search, downloads and quality", icon: IconTrayAndArrowDown },
   { value: "jobs", label: "Jobs", description: "Schedules and run history", icon: IconGearshape },
+  { value: "flows", label: "Flows", description: "Event and schedule automations", icon: IconBoltBadgeAutomatic },
   { value: "integrations", label: "Integrations", description: "API access, webhooks and MCP", icon: IconLink },
-  { value: "extensions", label: "Extensions", description: "Installed capabilities", icon: IconPuzzlepieceExtension },
+  { value: "extensions", label: "Plugins", description: "Installed capabilities", icon: IconPuzzlepieceExtension },
   { value: "people", label: "People", description: "Users and access", icon: IconPerson2 },
   { value: "playback", label: "Playback", description: "Sessions, transcodes and playback policy", icon: IconTv },
   { value: "audit", label: "Audit", description: "", icon: IconTextDocument },
   { value: "system", label: "System", description: "Health and appearance", icon: IconGearshape },
 ] as const satisfies ReadonlyArray<{ value: string; label: string; description: string; icon: IconComponent }>;
 
-export type ControlArea = (typeof CONTROL_AREAS)[number]["value"];
+import {
+  issueHref,
+  CONTROL_CHILDREN,
+  childrenFor,
+  defaultControlChild,
+  isControlArea,
+  isControlChild,
+  type ControlArea,
+  type ControlChild,
+  type ControlRecord,
+  type ControlTab,
+  type MatchingTarget,
+} from "./control-routes";
+export {
+  CONTROL_CHILDREN,
+  childrenFor,
+  defaultControlChild,
+  isControlArea,
+  isControlChild,
+  type ControlArea,
+  type ControlChild,
+  type ControlTab,
+};
 
-export const CONTROL_CHILDREN = {
-  media: [
-    { value: "discover", label: "Discover" },
-    { value: "managed", label: "Managed titles" },
-    { value: "libraries", label: "Libraries" },
-    { value: "metadata", label: "Metadata" },
-  ],
-  acquisition: [
-    { value: "indexers", label: "Indexers" },
-    { value: "usenet", label: "Usenet" },
-    { value: "torrent", label: "Torrents" },
-    { value: "vpn", label: "VPN" },
-    { value: "downloads", label: "Downloads" },
-    { value: "quality", label: "Quality management" },
-  ],
-  integrations: [
-    { value: "overview", label: "API and webhooks" },
-    { value: "mcp", label: "MCP" },
-  ],
-  audit: [
-    { value: "log", label: "Audit log" },
-    { value: "trace", label: "Trace" },
-    { value: "mcp", label: "MCP calls" },
-  ],
-  system: [
-    { value: "health", label: "Health" },
-    { value: "backups", label: "Configuration and backups" },
-    { value: "appearance", label: "Appearance" },
-    { value: "frontend", label: "Media frontend" },
-    { value: "notifications", label: "Notifications" },
-  ],
-} as const;
+const IDLE: NavCounts = { running: 0, failed: 0, warnings: 0 };
 
-export type ControlChild =
-  (typeof CONTROL_CHILDREN)[keyof typeof CONTROL_CHILDREN][number]["value"];
-
-type ControlChildItem = { readonly value: ControlChild; readonly label: string };
-
-export function isControlArea(value: string | undefined): value is ControlArea {
-  return CONTROL_AREAS.some((area) => area.value === value);
-}
-
-function childrenFor(area: ControlArea): readonly ControlChildItem[] {
-  if (area === "media" || area === "acquisition" || area === "integrations" || area === "audit" || area === "system") {
-    return CONTROL_CHILDREN[area] as readonly ControlChildItem[];
+/** Open work that belongs to a navigation destination. Libraries and Downloads also mark their group. */
+export function navActivityCounts(activity: NavActivity | undefined, area: ControlArea, child?: ControlChild): NavCounts {
+  if (!activity) return IDLE;
+  if (area === "media") {
+    const matching = activity.matching ?? 0;
+    if (child === "libraries") return activity.scans;
+    if (child === "matching") return { ...IDLE, running: matching };
+    if (child === undefined) return { ...activity.scans, running: activity.scans.running + matching };
   }
-  return [];
+  if (area === "acquisition" && (child === undefined || child === "downloads")) return activity.downloads;
+  if (area === "jobs" && child === undefined) return activity.jobs;
+  return IDLE;
 }
 
-export function defaultControlChild(area: ControlArea): ControlChild | undefined {
-  return childrenFor(area)[0]?.value;
+const hasActivity = (counts: NavCounts) => counts.failed + counts.warnings + counts.running > 0;
+
+/** "1 failed, 2 warnings, 3 running": the most urgent first. Empty when idle. */
+export function navActivityWords(counts: NavCounts): string {
+  const words: string[] = [];
+  if (counts.failed) words.push(`${counts.failed} failed`);
+  if (counts.warnings) words.push(`${counts.warnings} ${counts.warnings === 1 ? "warning" : "warnings"}`);
+  if (counts.running) words.push(`${counts.running} running`);
+  return words.join(", ");
 }
 
-export function isControlChild(area: ControlArea, value: string | undefined): value is ControlChild {
-  return value !== undefined && childrenFor(area).some((item) => item.value === value);
+/** The most urgent kind: the single cell on the collapsed rail and the mark on a group heading. */
+function urgentKind(counts: NavCounts): "failed" | "warning" | "running" {
+  return counts.failed ? "failed" : counts.warnings ? "warning" : "running";
+}
+
+/** Counts past 99 show as 99+, so three marks keep their width. The row's name has the exact number. */
+const shortCount = (value: number) => value > 99 ? "99+" : String(value);
+
+/**
+ * Failures, warnings and running work: each one solid cell, the shape of the
+ * header square's lit cell, in the danger, warning or accent colour, and a
+ * count. The words are in the row's name and title.
+ * `urgentOnly` keeps the most urgent kind, for a group heading beside its label.
+ */
+function NavActivityMarks({ counts, urgentOnly = false }: { readonly counts: NavCounts; readonly urgentOnly?: boolean }) {
+  const kind = urgentKind(counts);
+  const show = (candidate: typeof kind, value: number) => value > 0 && (!urgentOnly || kind === candidate);
+  return (
+    <span className="tantalar-nav-activity" data-testid="nav-activity" aria-hidden="true">
+      {show("failed", counts.failed) ? <span className="tantalar-nav-activity__item" data-kind="failed"><i />{shortCount(counts.failed)}</span> : null}
+      {show("warning", counts.warnings) ? <span className="tantalar-nav-activity__item" data-kind="warning"><i />{shortCount(counts.warnings)}</span> : null}
+      {show("running", counts.running) ? <span className="tantalar-nav-activity__item" data-kind="running"><i />{shortCount(counts.running)}</span> : null}
+    </span>
+  );
+}
+
+/**
+ * The badge on a group heading. The heading only opens its group, so a link
+ * lies over the mark and goes to the issue on the page that has it.
+ */
+function NavIssueLink({ area, counts, onOpen }: { readonly area: ControlArea; readonly counts: NavCounts; readonly onOpen: (child: ControlChild) => void }) {
+  const child = area === "media" ? "libraries" : area === "acquisition" ? "downloads" : undefined;
+  if (!child || !counts.issue) return null;
+  const { issue } = counts;
+  const page = childrenFor(area).find((item) => item.value === child)!.label;
+  const name = `Open the issue on ${page}: ${navActivityWords({ ...counts, running: 0 })}`;
+  // A second click keeps the same address, so navigate here: that also closes the phone menu. Modified clicks stay with the browser.
+  return <a className="tantalar-nav-issue" href={issueHref(area, child, issue)} aria-label={name} title={name} onClick={(event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onOpen(child);
+  }} />;
+}
+
+function NavLabel({ label, counts }: { readonly label: string; readonly counts: NavCounts }) {
+  const words = navActivityWords(counts);
+  return <>{label}{words ? <VisuallyHidden>, {words}</VisuallyHidden> : null}</>;
 }
 
 export function ControlNavigation({
   area,
   child,
   collapsed = false,
+  mobile = false,
+  activity,
   onNavigate,
 }: {
-  readonly area: ControlArea;
+  /** Absent on a page outside the areas, for example the account screen. */
+  readonly area?: ControlArea;
   readonly child?: ControlChild;
   readonly collapsed?: boolean;
-  readonly onNavigate: (area: ControlArea, child?: ControlChild) => void;
+  readonly mobile?: boolean;
+  /** Running work from the header indicator's cache. Absent means idle. */
+  readonly activity?: NavActivity;
+  /** `issue` names the issue behind the badge, so the page opens at it. */
+  readonly onNavigate: (area: ControlArea, child?: ControlChild, issue?: string) => void;
 }) {
+  const open = (nextArea: ControlArea, nextChild: ControlChild | undefined, counts: NavCounts) => {
+    onNavigate(nextArea, nextChild, counts.issue);
+    if (counts.issue) focusIssue(counts.issue);
+  };
   const [expandedArea, setExpandedArea] = useState<ControlArea | null>(() =>
-    childrenFor(area).length > 0 ? area : null,
+    area && childrenFor(area).length > 0 ? area : null,
   );
   useEffect(() => {
-    setExpandedArea(childrenFor(area).length > 0 ? area : null);
+    // Without an area, keep the group that was open.
+    if (area) setExpandedArea(childrenFor(area).length > 0 ? area : null);
   }, [area]);
 
   if (collapsed) {
@@ -141,19 +212,58 @@ export function ControlNavigation({
       <Stack gap={2} p="xs" className="tantalar-navigation" data-collapsed="true">
         {CONTROL_AREAS.map((item) => {
           const AreaIcon = item.icon;
-          return (
+          const counts = navActivityCounts(activity, item.value);
+          const active = hasActivity(counts);
+          const name = active ? `${item.label}, ${navActivityWords(counts)}` : item.label;
+          const children = childrenFor(item.value).filter((nested) => nested.value !== "notifications");
+          const link = (
             <NavLink
-              key={item.value}
               component="button"
               className="tantalar-nav-link tantalar-nav-link--rail"
               data-testid={`control-nav-${item.value}`}
-              aria-label={item.label}
-              title={item.label}
-              leftSection={<AreaIcon className="tantalar-nav-icon" fill="currentColor" aria-hidden="true" />}
+              data-activity={active || undefined}
+              aria-label={name}
+              title={name}
+              leftSection={(
+                <span className="tantalar-nav-rail-icon">
+                  <AreaIcon className="tantalar-nav-icon" fill="currentColor" aria-hidden="true" />
+                  {active ? <span className="tantalar-nav-activity tantalar-nav-activity--rail" data-testid="nav-activity" data-kind={urgentKind(counts)} aria-hidden="true"><i /></span> : null}
+                </span>
+              )}
               active={area === item.value}
-              aria-current={area === item.value ? "page" : undefined}
-              onClick={() => onNavigate(item.value)}
+              aria-current={area === item.value && children.length === 0 ? "page" : undefined}
+              onClick={children.length === 0 ? () => open(item.value, undefined, counts) : undefined}
             />
+          );
+          if (children.length === 0) return <Fragment key={item.value}>{link}</Fragment>;
+          // On the rail a group opens a list of its pages beside the icon. It never changes the page itself.
+          const current = area === item.value ? child ?? defaultControlChild(area) : undefined;
+          return (
+            <Menu key={item.value} position="right-start" offset={8} width={232} withinPortal>
+              <Menu.Target>{link}</Menu.Target>
+              <Menu.Dropdown className="tantalar-nav-flyout" data-testid={`control-nav-${item.value}-menu`}>
+                <Menu.Label>{item.label}</Menu.Label>
+                {children.map((nested) => {
+                  const nestedCounts = navActivityCounts(activity, item.value, nested.value);
+                  const nestedActive = hasActivity(nestedCounts);
+                  const selected = current === nested.value;
+                  return (
+                    <Menu.Item
+                      key={nested.value}
+                      className="tantalar-nav-flyout__item"
+                      data-testid={`control-nav-${item.value}-${nested.value}`}
+                      data-active={selected || undefined}
+                      aria-current={selected ? "page" : undefined}
+                      title={nestedActive ? `${nested.label}, ${navActivityWords(nestedCounts)}` : undefined}
+                      rightSection={nestedActive ? <NavActivityMarks counts={nestedCounts} /> : undefined}
+                      onClick={() => open(item.value, nested.value, nestedCounts)}
+                    >
+                      <NavLabel label={nested.label} counts={nestedCounts} />
+                    </Menu.Item>
+                  );
+                })}
+              </Menu.Dropdown>
+            </Menu>
           );
         })}
       </Stack>
@@ -166,48 +276,65 @@ export function ControlNavigation({
         const AreaIcon = item.icon;
         const children = childrenFor(item.value).filter((nested) => nested.value !== "notifications");
         const expanded = expandedArea === item.value && children.length > 0;
+        const Chevron = expanded ? IconChevronDown : IconChevronRight;
         const childrenId = `control-nav-${item.value}-children`;
+        const counts = navActivityCounts(activity, item.value);
+        const active = hasActivity(counts);
+        // A group heading shows the most urgent kind only, so its label keeps its width. Its pages
+        // show every kind. Every count stays in the name and the title.
+        const headingMark = active;
+        const chevron = children.length > 0 ? <Chevron aria-hidden="true" width={16} height={16} fill="currentColor" /> : null;
         return (
           <div className="tantalar-nav-group" key={item.value}>
+            <div className="tantalar-nav-row">
             <NavLink
               component="button"
               className="tantalar-nav-link"
               data-testid={`control-nav-${item.value}`}
-              label={item.label}
+              data-activity={active || undefined}
+              label={<NavLabel label={item.label} counts={counts} />}
               leftSection={<AreaIcon className="tantalar-nav-icon" fill="currentColor" aria-hidden="true" />}
               active={area === item.value}
               aria-current={area === item.value && children.length === 0 ? "page" : undefined}
               aria-expanded={children.length > 0 ? expanded : undefined}
               aria-controls={children.length > 0 ? childrenId : undefined}
-              rightSection={children.length > 0 ? <span aria-hidden="true">{expanded ? "−" : "+"}</span> : undefined}
+              title={active ? `${item.label}, ${navActivityWords(counts)}` : undefined}
+              rightSection={headingMark || chevron
+                ? <span className="tantalar-nav-end">{headingMark ? <NavActivityMarks counts={counts} urgentOnly={children.length > 0} /> : null}{chevron}</span>
+                : undefined}
               onClick={() => {
                 if (children.length === 0) {
-                  onNavigate(item.value);
+                  open(item.value, undefined, counts);
                   return;
                 }
-                if (area === item.value) {
-                  setExpandedArea((current) => current === item.value ? null : item.value);
-                  return;
-                }
-                setExpandedArea(item.value);
-                onNavigate(item.value, defaultControlChild(item.value));
+                // A group heading only shows or hides its pages. Each page stays one click away in the list.
+                setExpandedArea((current) => current === item.value ? null : item.value);
               }}
             />
+            {children.length > 0 ? <NavIssueLink area={item.value} counts={counts} onOpen={(nested) => open(item.value, nested, counts)} /> : null}
+            </div>
             {children.length > 0 ? (
               <div className="tantalar-nav-children" id={childrenId} hidden={!expanded}>
-                {children.map((nested) => (
+                {children.map((nested) => {
+                  const nestedCounts = navActivityCounts(activity, item.value, nested.value);
+                  const nestedActive = hasActivity(nestedCounts);
+                  return (
                   <NavLink
                     key={nested.value}
                     component="button"
                     className="tantalar-nav-link tantalar-nav-link--child"
                     data-testid={`control-nav-${item.value}-${nested.value}`}
-                    label={nested.label}
-                    leftSection={<IconMinus className="tantalar-nav-icon" fill="currentColor" aria-hidden="true" />}
+                    data-activity={nestedActive || undefined}
+                    title={nestedActive ? `${nested.label}, ${navActivityWords(nestedCounts)}` : undefined}
+                    label={<NavLabel label={nested.label} counts={nestedCounts} />}
+                    rightSection={nestedActive ? <NavActivityMarks counts={nestedCounts} /> : undefined}
+                    leftSection={mobile ? undefined : <IconMinus className="tantalar-nav-icon" fill="currentColor" aria-hidden="true" />}
                     active={area === item.value && (child ?? defaultControlChild(area)) === nested.value}
                     aria-current={area === item.value && (child ?? defaultControlChild(area)) === nested.value ? "page" : undefined}
-                    onClick={() => onNavigate(item.value, nested.value)}
+                    onClick={() => open(item.value, nested.value, nestedCounts)}
                   />
-                ))}
+                  );
+                })}
               </div>
             ) : null}
           </div>
@@ -328,6 +455,17 @@ function System({
   );
 }
 
+/** Settings forms read best in a narrower centred column; lists and grids use the wide one. */
+function pageWidth(area: ControlArea, child: ControlChild | undefined): "compact" | "narrow" | "wide" {
+  if (area === "integrations") return "narrow";
+  if (area === "media" && child === "metadata" || area === "system" && child === "updates") return "compact";
+  // Indexers, Usenet, Torrents, VPN and Downloads share one tab row, so they share the wide column and
+  // the title and tabs stay in place between them. The setup tabs cap their own forms at the narrow width.
+  if (area === "acquisition" && (child === "quality" || child === "versions")) return "narrow";
+  if (area === "system" && (child === "backups" || child === "jellyfin" || child === "emby")) return "narrow";
+  return "wide";
+}
+
 function isAcquisitionSection(value: ControlChild | undefined): value is AcquisitionSection {
   return value === "indexers" || value === "usenet" || value === "torrent" || value === "vpn" || value === "downloads";
 }
@@ -336,9 +474,19 @@ export function ControlPage({
   area,
   child,
   release,
+  manage,
+  discoverRequest,
+  tab,
+  issue,
+  record,
+  onRecordClose,
+  onTabChange,
+  matching,
+  onMatchingChange,
   adminId,
   managedReleaseTarget,
   onManagedReleaseTargetChange,
+  onOpenRelease,
   onNavigate,
   mediaEnabled = true,
   onMediaEnabledChange,
@@ -346,15 +494,48 @@ export function ControlPage({
   readonly area: ControlArea;
   readonly child?: ControlChild;
   readonly release?: ManagedReleaseTarget;
+  readonly tab?: ControlTab;
+  /** Open issue that the sidebar badge names. */
+  readonly issue?: string;
+  /** Download, job or run that the address names. */
+  readonly record?: ControlRecord;
+  /** Leaves the named record and shows the full list. */
+  readonly onRecordClose?: () => void;
+  readonly onTabChange?: (tab?: ControlTab) => void;
+  /** Tab, filter and file of the Matching page, from its address. */
+  readonly matching?: MatchingTarget;
+  readonly onMatchingChange?: (target?: MatchingTarget) => void;
+
+  /** Full management page of one managed title. */
+  readonly manage?: ManagedTitleTarget;
+  /** Title to search for when Discover opens. */
+  readonly discoverRequest?: { readonly query?: string; readonly kind?: "movie" | "series" };
   readonly adminId: string | null;
   readonly managedReleaseTarget?: ManagedReleaseTarget | null;
   readonly onManagedReleaseTargetChange?: (target: ManagedReleaseTarget | null) => void;
+  readonly onOpenRelease?: (target: ManagedReleaseTarget) => void;
   readonly onNavigate: (area: ControlArea, child?: ControlChild) => void;
   readonly mediaEnabled?: boolean;
   readonly onMediaEnabledChange?: (enabled: boolean) => void;
 }) {
   const metadata = CONTROL_AREAS.find((item) => item.value === area)!;
-  if (release) return <ReleaseSearchPage key={`${release.kind}:${release.id}`} target={release} />;
+  const [actionsTarget, setActionsTarget] = useState<HTMLElement | null>(null);
+  if (manage) return <ManagedTitlePage key={`${manage.kind}:${manage.id}`} kind={manage.kind} id={manage.id} section={manage.section} />;
+  if (release) return <ReleaseSearchPage key={`${release.kind}:${release.id}:${release.versionId ?? "default"}`} target={release} />;
+  const openReleaseTarget = (target: ManagedReleaseTarget) => {
+    const next: ManagedReleaseTarget = {
+      kind: target.kind,
+      id: target.id,
+      ...(target.episodeKey ? { episodeKey: target.episodeKey } : {}),
+      ...(target.versionId ? { versionId: target.versionId } : {}),
+    };
+    if (onOpenRelease) {
+      onOpenRelease(next);
+      return;
+    }
+    onManagedReleaseTargetChange?.(next);
+    onNavigate("media", "managed");
+  };
   let content;
 
   switch (area) {
@@ -369,27 +550,40 @@ export function ControlPage({
                 onReleaseTargetOpened={() => onManagedReleaseTargetChange?.(null)}
               />
             )
+        : child === "matching"
+          ? <MatchingPage target={matching} onTargetChange={onMatchingChange} />
         : child === "libraries"
-          ? <LibraryManager />
+          ? (
+              <Stack gap="lg" className="tantalar-libraries-page">
+                <IssuePanel area="libraries" issue={issue} />
+                <LibraryManager />
+                <LibraryDefaultsSetting />
+                <ImportVerificationSetting />
+              </Stack>
+            )
           : child === "metadata"
             ? <MetadataControl />
             : (
                 <DiscoveryView
+                  discoverRequest={discoverRequest}
                   onOpenManagedReleases={(target) => {
-                    onManagedReleaseTargetChange?.(target);
-                    onNavigate("media", "managed");
+                    openReleaseTarget(target);
                   }}
                 />
               );
       break;
     case "acquisition":
-      content = child === "quality" ? <QualityPage /> : (
+      content = child === "quality" ? <QualityPage /> : child === "versions" ? <VersionProfilesPage /> : (
         <AcquisitionControl
           adminId={adminId}
+          issue={issue}
+          downloadId={record?.kind === "download" ? record.id : undefined}
+          onDownloadClose={onRecordClose}
+          downloadTab={tab === "wanted" || tab === "settings" ? tab : "queue"}
+          onDownloadTabChange={onTabChange}
           activeSection={isAcquisitionSection(child) ? child : "indexers"}
           onSearchManagedReleases={(target) => {
-            onManagedReleaseTargetChange?.(target);
-            onNavigate("media", "managed");
+            openReleaseTarget(target);
           }}
           onSectionChange={(next) => onNavigate("acquisition", next)}
         />
@@ -405,7 +599,10 @@ export function ControlPage({
       );
       break;
     case "jobs":
-      content = <JobsPage />;
+      content = <><IssuePanel area="jobs" issue={issue} /><JobsPage selectedTab={tab === "recycle" || tab === "runs" ? tab : "schedules"} onTabChange={onTabChange} record={record} onRecordClose={onRecordClose} /></>;
+      break;
+    case "flows":
+      content = <FlowsPage />;
       break;
     case "extensions":
       content = <PluginsView />;
@@ -414,43 +611,59 @@ export function ControlPage({
       content = <People />;
       break;
     case "playback":
-      content = <PlaybackControl onOpenTrace={() => onNavigate("audit", "trace")} />;
+      // The Media switch stays outside PlaybackControl, so it works while playback data is unavailable.
+      content = (
+        <Stack gap="xl">
+          <MediaFrontendSettings enabled={mediaEnabled} onChange={onMediaEnabledChange} />
+          <PlaybackControl onOpenTrace={() => onNavigate("audit", "trace")} />
+        </Stack>
+      );
       break;
     case "audit":
       content = <Audit child={child} onChildChange={(next) => onNavigate("audit", next)} />;
       break;
     case "system":
-      content = child === "backups" ? <ConfigurationBackup /> : child === "frontend"
-        ? <MediaFrontendSettings enabled={mediaEnabled} onChange={onMediaEnabledChange} />
+      content = child === "backups" ? <ConfigurationBackup /> : child === "jellyfin" || child === "emby"
+        ? <ClientAppsView key={child} protocol={child} />
         : child === "notifications"
         ? <NotificationsPage isAdmin />
+        : child === "updates"
+        ? <UpdatesPage />
         : <System adminId={adminId} child={child} onChildChange={(next) => onNavigate("system", next)} onNavigate={onNavigate} />;
       break;
   }
 
   return (
-    <Stack gap="lg" data-testid={`control-page-${area}`}>
-      {area === "overview" || area === "system" && child === "notifications" ? null : (
+    <Stack gap="lg" data-testid={`control-page-${area}`} className="tantalar-control-page" data-area={area} data-width={pageWidth(area, child)}>
+      {area === "overview" || area === "flows" || area === "system" && child === "notifications" ? null : (
         <header className="tantalar-page-heading">
           <Title order={1}>{childrenFor(area).find((item) => item.value === (child ?? defaultControlChild(area)))?.label ?? metadata.label}</Title>
+          <div ref={setActionsTarget} className="tantalar-page-heading__actions" />
         </header>
       )}
-      {content}
+      <PageActionsTarget.Provider value={actionsTarget}>{content}</PageActionsTarget.Provider>
     </Stack>
   );
 }
 
+/** The Media switch lives in Playback; #/admin/system/frontend still opens it. */
 function MediaFrontendSettings({ enabled, onChange }: { enabled: boolean; onChange?: (enabled: boolean) => void }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice, severity, revision] = useActionFeedback();
-  return <Stack className="tantalar-task-width">
-    <Switch label="Enable Tantalar Media" description="Show Tantalar's browsing and playback frontend. Control and backend integrations remain available." checked={enabled} disabled={busy}
-      onChange={event => {
-        const next = event.currentTarget.checked;
-        setBusy(true);
-        void api.onboardPreferences({ mediaEnabled: next }).then(state => { onChange?.(state.mediaEnabled); setNotice(state.mediaEnabled ? "Tantalar Media enabled." : "Tantalar Media disabled."); })
-          .catch((error: Error) => setNotice(error.message, "error")).finally(() => setBusy(false));
-      }} />
-    <ActionNotice message={notice} title="Media frontend" severity={severity} revision={revision} />
-  </Stack>;
+  return <section className="tantalar-settings-panel tantalar-settings-panel--playback" aria-labelledby="media-frontend-heading" data-testid="media-frontend-setting">
+    <div className="tantalar-settings-toggle">
+      <div className="tantalar-settings-toggle__copy">
+        <h2 id="media-frontend-heading">Tantalar Media</h2>
+        <p className="tantalar-settings-help" id="media-frontend-help">Show Tantalar’s browsing and playback frontend. Control and backend integrations stay available when it is off.</p>
+      </div>
+      <Switch aria-label="Enable Tantalar Media" aria-describedby="media-frontend-help" checked={enabled} disabled={busy}
+        onChange={event => {
+          const next = event.currentTarget.checked;
+          setBusy(true);
+          void api.onboardPreferences({ mediaEnabled: next }).then(state => { onChange?.(state.mediaEnabled); setNotice(state.mediaEnabled ? "Tantalar Media enabled." : "Tantalar Media disabled."); })
+            .catch((error: Error) => setNotice(error.message, "error")).finally(() => setBusy(false));
+        }} />
+    </div>
+    <ActionNotice message={notice} title="Tantalar Media" severity={severity} revision={revision} />
+  </section>;
 }

@@ -1,16 +1,15 @@
 # ADR-0009 — Kysely with SQLite and PostgreSQL
 
-Status: Accepted · 2026-08-22 · Phase 0
-Locked decision from the Tantalar implementation graph.
+Status: Accepted · 2026-08-22
 
 ## Context
 
-SQLite default, Postgres option, per PRD story 28.
+SQLite default, Postgres option.
 
 ## Decision
 
-Kysely is the database abstraction; better-sqlite3 (WAL) and pg drivers. Migrations are per-dialect SQL pairs in one numbered sequence and must pass on both engines before any phase exits.
+Kysely is the database abstraction; better-sqlite3 (WAL) and pg drivers. Migrations are per-dialect SQL pairs in one numbered sequence and must pass on both engines.
 
 ## Consequences
 
-Builders implement against this contract without inventing alternatives. Changing this decision requires a superseding ADR.
+Changing this decision requires a superseding ADR.

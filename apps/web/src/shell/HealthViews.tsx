@@ -1,28 +1,74 @@
-import { useQuery } from "@tanstack/react-query";
+import { OverviewTimeline } from "./OverviewTimeline";
+import { downloadVpnState } from "./download-vpn";
+import { ffmpegAdvice } from "../ffmpeg-status";
+import { useId, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Group, Skeleton, Stack, Text, Title } from "@mantine/core";
-import { api, type DiagnosticsReport } from "../api";
+import { api, type ActiveDownload, type OpenIssue, type DiagnosticsReport, type PlaybackAdminSession } from "../api";
 import { formatBytes } from "../format-bytes";
-import { CONTROL_AREAS, type ControlArea, type ControlChild } from "./ControlSurface";
+import { STORAGE_STATUS_LABEL, StorageIssues, storageSummary, useStorageCheck, type StorageCheckView } from "../components/DatabaseStorage";
+import { SupportBundle } from "../components/SupportBundle";
+import type { ControlArea, ControlChild } from "./ControlSurface";
+import { issueHref } from "./control-routes";
+import { UpdateLine } from "./UpdatesPage";
+import { releaseName } from "./overview-timeline-model";
+import { importStatus, runningJobs } from "./ActivityIndicator";
+import { useLibraryScans, type LibraryScanRow, type LibraryScanSummary } from "./overview-scans";
+import { incidentName, DismissAllIncidents, IncidentDismissalStatus, IncidentRows, useIncidentDismissals, useIncidentReview, type Incident, type IncidentDismissal } from "./IncidentReview";
 import "./health.css";
 
 type Navigate = (area: ControlArea, child?: ControlChild) => void;
 type HealthTone = "healthy" | "degraded" | "blocked" | "unavailable";
 type Action = {
+  /** Stable key for actions that a page handles in another place. */
+  id?: string;
   title: string;
   detail: string;
   area: ControlArea;
   child?: ControlChild;
+  run?: () => void;
+  /** Opens one record instead of a page. */
+  href?: string;
   tone: Exclude<HealthTone, "healthy">;
+  /** A second control beside the action, such as Dismiss all. */
+  aside?: React.ReactNode;
+  /** The button text. It names the result, for example "Open Downloads". */
+  label: string;
+  /** An incident is a past problem. It does not change the current status. */
+  kind?: "fault" | "incident";
 };
 
 function useDiagnostics() {
-  return useQuery({
+  const query = useQuery({
     queryKey: ["admin", "diagnostics", "snapshot"],
     queryFn: ({ signal }) => api.diagnostics({ signal }),
     retry: false,
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,
   });
+  const caps = query.data?.capabilities;
+  const checkVpn = Boolean(caps?.vpnMounted && (!caps.usenetEngineMounted || !caps.torrentEngineMounted));
+  const vpn = useQuery({
+    queryKey: ["admin", "vpn-status"],
+    queryFn: api.vpnStatus,
+    enabled: checkVpn,
+    retry: false,
+    refetchInterval: checkVpn ? 30_000 : false,
+  });
+  // A VPN manager can be healthy while its required tunnel is down.
+  const blocked = (client: "usenet" | "torrent") => checkVpn && vpn.isSuccess &&
+    downloadVpnState(vpn.data, `dev.tantalar.plugin.${client}-native`) === "blocked";
+  return {
+    query,
+    vpnBlocked: {
+      usenet: !caps?.usenetEngineMounted && blocked("usenet"),
+      torrent: !caps?.torrentEngineMounted && blocked("torrent"),
+    },
+    refreshChecks: () => {
+      void query.refetch();
+      if (checkVpn) void vpn.refetch();
+    },
+  };
 }
 
 function formatDuration(seconds: number): string {
@@ -41,7 +87,8 @@ function formatDate(value: string | null): string {
 function formatAgo(value: string | null): string {
   if (!value) return "never";
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
-  if (seconds < 3_600) return `${Math.max(1, Math.floor(seconds / 60))}m ago`;
+  if (seconds < 60) return "just now";
+  if (seconds < 3_600) return `${Math.floor(seconds / 60)}m ago`;
   if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h ago`;
   return `${Math.floor(seconds / 86_400)}d ago`;
 }
@@ -71,7 +118,17 @@ function toneLabel(tone: HealthTone): string {
   return { healthy: "Healthy", degraded: "Needs attention", blocked: "Blocked", unavailable: "Unavailable" }[tone];
 }
 
-function requiredActions(report: DiagnosticsReport): Action[] {
+/** The undismissed incidents and the controls that act on them. */
+type IncidentView = { incidents: readonly Incident[]; total: number; open: (items: readonly Incident[], all?: boolean) => void; aside?: React.ReactNode };
+
+function incidentView(report: DiagnosticsReport, dismissal: IncidentDismissal, open: IncidentView["open"], focusTo: readonly string[]): IncidentView {
+  const { incidents, total } = dismissal.visible(report);
+  return { incidents, total, open, aside: <DismissAllIncidents incidents={incidents} total={total} dismissal={dismissal} className="incident-dismiss" focusTo={focusTo} /> };
+}
+
+type VpnBlocked = Record<"usenet" | "torrent", boolean>;
+
+function requiredActions(report: DiagnosticsReport, incidents: IncidentView, vpnBlocked: VpnBlocked): Action[] {
   const actions: Action[] = [];
   if (report.ready !== true || report.missingCapabilities.length > 0) {
     actions.push({
@@ -81,15 +138,23 @@ function requiredActions(report: DiagnosticsReport): Action[] {
         : "Open System Health for the current readiness evidence.",
       area: "system",
       child: "health",
+      label: "Open System Health",
       tone: report.ready === null ? "unavailable" : "blocked",
     });
   }
-  const unhealthy = report.plugins.filter((plugin) => !["healthy", "running"].includes(plugin.state));
+  // The VPN action below already explains these stopped downloaders.
+  const unhealthy = report.plugins.filter(({ id, state }) => {
+    if (state === "healthy" || state === "running") return false;
+    if (state !== "failed" && state !== "stopped") return true;
+    return !(vpnBlocked.usenet && id === "dev.tantalar.plugin.usenet-native")
+      && !(vpnBlocked.torrent && id === "dev.tantalar.plugin.torrent-native");
+  });
   if (unhealthy.length > 0) {
     actions.push({
-      title: `${unhealthy.length} extension${unhealthy.length === 1 ? "" : "s"} need attention`,
+      title: `${unhealthy.length} ${unhealthy.length === 1 ? "plugin needs" : "plugins need"} attention`,
       detail: unhealthy.map((plugin) => humanize(plugin.id)).join(", "),
       area: "extensions",
+      label: "Open Plugins",
       tone: "degraded",
     });
   }
@@ -99,41 +164,87 @@ function requiredActions(report: DiagnosticsReport): Action[] {
       detail: "Review the failure reason before retrying.",
       area: "acquisition",
       child: "downloads",
+      label: "Open Downloads",
       tone: "degraded",
     });
   }
   if (report.libraries.configured === 0) {
-    actions.push({ title: "Add your first library", detail: "Tantalar has no media roots to scan.", area: "media", tone: "degraded" });
+    actions.push({ id: "no-libraries", title: "Add your first library", detail: "Tantalar has no media roots to scan.", area: "media", child: "libraries", label: "Open Libraries", tone: "degraded" });
   }
   if (!report.transcoder.ffmpegAvailable) {
-    actions.push({ title: "Install FFmpeg", detail: "Only directly compatible files can play without transcoding.", area: "playback", tone: "degraded" });
+    actions.push({ title: "Check FFmpeg", detail: ffmpegAdvice(report.transcoder.ffmpegStatus), area: "playback", label: "Open Playback", tone: "degraded" });
   }
   if (!report.capabilities.indexerMounted) {
-    actions.push({ title: "Set up an indexer", detail: "Search is unavailable until an indexer module is mounted.", area: "acquisition", child: "indexers", tone: "degraded" });
+    actions.push({ title: "Set up an indexer", detail: "Connect an indexer to search for releases.", area: "acquisition", child: "indexers", label: "Open Indexers", tone: "degraded" });
   }
-  const missingDownloaders = [
-    !report.capabilities.usenetEngineMounted ? "Usenet" : null,
-    !report.capabilities.torrentEngineMounted ? "Torrent" : null,
-  ].filter((name): name is string => name !== null);
-  if (missingDownloaders.length > 0) {
+  const blocked = [vpnBlocked.usenet && "Usenet", vpnBlocked.torrent && "Torrent"].filter(Boolean);
+  if (blocked.length) {
     actions.push({
-      title: `${missingDownloaders.join(" and ")} downloader${missingDownloaders.length === 1 ? " is" : "s are"} not mounted`,
-      detail: "Enable the modules in the host configuration, then restart Tantalar.",
+      title: `${blocked.join(" and ")} ${blocked.length === 1 ? "needs" : "need"} the VPN`,
+      detail: "The VPN did not connect. Retry the saved connection to resume downloads.",
+      area: "acquisition", child: "vpn", label: "Open VPN", tone: "blocked",
+    });
+  }
+  const usenetMissing = !report.capabilities.usenetEngineMounted && !vpnBlocked.usenet;
+  const torrentMissing = !report.capabilities.torrentEngineMounted && !vpnBlocked.torrent;
+  const missing = [usenetMissing && "Usenet", torrentMissing && "Torrent"].filter(Boolean);
+  if (missing.length) {
+    actions.push({
+      title: `${missing.join(" and ")} downloader${missing.length === 1 ? " is" : "s are"} unavailable`,
+      detail: "Check the downloader settings and plugin status.",
       area: "acquisition",
-      child: report.capabilities.usenetEngineMounted ? "torrent" : "usenet",
+      child: usenetMissing ? "usenet" : "torrent",
+      label: usenetMissing ? "Open Usenet" : "Open Torrents",
       tone: "degraded",
     });
   }
   if (!report.capabilities.vpnMounted) {
-    actions.push({ title: "Review network protection", detail: "VPN-bound acquisition is not available.", area: "acquisition", child: "vpn", tone: "degraded" });
-  }
-  if (report.recentIncidents.length > 0) {
-    actions.push({ title: "Review recent incidents", detail: `${report.recentIncidents.length} recent incidents`, area: "audit", child: "log", tone: "degraded" });
+    actions.push({ title: "Review network protection", detail: "Downloads cannot use the VPN connection.", area: "acquisition", child: "vpn", label: "Open VPN", tone: "degraded" });
   }
   if (report.unavailable.length > 0) {
-    actions.push({ title: "Some diagnostics are unavailable", detail: report.unavailable.join(" "), area: "system", child: "health", tone: "unavailable" });
+    actions.push({ title: "Some diagnostics are unavailable", detail: report.unavailable.join(" "), area: "system", child: "health", label: "Open System Health", tone: "unavailable" });
+  }
+  if (incidents.total > 0) {
+    const names = [...new Set(incidents.incidents.map((incident) => incidentName(incident.type)))];
+    actions.push({
+      kind: "incident",
+      title: "Recent incidents",
+      detail: `${count(incidents.total, "incident", "incidents")} in the past 7 days: ${names.join(", ")}`,
+      area: "system",
+      child: "health",
+      label: "Review incidents",
+      run: () => incidents.open(incidents.incidents, true),
+      aside: incidents.aside,
+      tone: "degraded",
+    });
   }
   return actions;
+}
+
+const TONE_RANK = { blocked: 0, unavailable: 1, degraded: 2 } as const;
+
+/** Current faults first, by impact. Past incidents last. */
+function rankActions(actions: readonly Action[]): Action[] {
+  return [...actions].sort((a, b) =>
+    Number(a.kind === "incident") - Number(b.kind === "incident") || TONE_RANK[a.tone] - TONE_RANK[b.tone]);
+}
+
+type HealthSummary = { tone: HealthTone; faults: Action[]; incidents: Action | null; reason: string | null };
+
+/**
+ * One status for the whole server. Current faults set the tone and name the
+ * reason. A recent incident is named, but it does not make a healthy server
+ * look unhealthy.
+ */
+function summarizeHealth(baseTone: HealthTone, actions: readonly Action[], incidentCount: number): HealthSummary {
+  const ranked = rankActions(actions);
+  const faults = ranked.filter((action) => action.kind !== "incident");
+  const incidents = ranked.find((action) => action.kind === "incident") ?? null;
+  const tone = baseTone === "healthy" && faults.length > 0 ? "degraded" : baseTone;
+  const reason = faults.length > 0
+    ? faults.length === 1 ? faults[0]!.title : `${faults[0]!.title} and ${faults.length - 1} more`
+    : incidents ? count(incidentCount, "recent incident", "recent incidents") : null;
+  return { tone, faults, incidents, reason };
 }
 
 function Status({ tone, children }: { tone: HealthTone; children?: string }) {
@@ -150,9 +261,9 @@ function LoadingHealth() {
   );
 }
 
-function LoadFailure({ retry, message }: { retry: () => void; message: string }) {
+function LoadFailure({ retry, message, title = "Could not load system status" }: { retry: () => void; message: string; title?: string }) {
   return (
-    <Alert color="red" title="Could not load system status">
+    <Alert color="red" title={title}>
       <Group justify="space-between" align="center">
         <Text size="sm">{message}</Text>
         <Button variant="default" onClick={retry}>Retry</Button>
@@ -161,188 +272,668 @@ function LoadFailure({ retry, message }: { retry: () => void; message: string })
   );
 }
 
-/** Worst queue-action tone per area, so tiles and the queue can never disagree. */
-function worstAreaTones(actions: readonly Action[]): Partial<Record<ControlArea, Action["tone"]>> {
-  const rank = { blocked: 0, unavailable: 1, degraded: 2 } as const;
-  const worst: Partial<Record<ControlArea, Action["tone"]>> = {};
-  for (const action of actions) {
-    const current = worst[action.area];
-    if (!current || rank[action.tone] < rank[current]) worst[action.area] = action.tone;
-  }
-  return worst;
+function formatRelative(value: string): string {
+  const seconds = Math.round((new Date(value).getTime() - Date.now()) / 1000);
+  if (seconds <= 0) return formatAgo(value);
+  if (seconds < 3_600) return `in ${Math.max(1, Math.round(seconds / 60))}m`;
+  if (seconds < 86_400) return `in ${Math.round(seconds / 3_600)}h`;
+  return `in ${Math.round(seconds / 86_400)}d`;
 }
 
-/** One truthful facts line per Control area, all from the shared snapshot. */
-function areaFacts(report: DiagnosticsReport): Record<Exclude<ControlArea, "overview">, string> {
-  const { libraries, work } = report;
-  const queue = work.queue;
-  const unhealthy = report.plugins.filter((plugin) => !["healthy", "running"].includes(plugin.state)).length;
-  const incidents = report.recentIncidents.length;
+function count(value: number, one: string, many: string): string {
+  return `${value.toLocaleString()} ${value === 1 ? one : many}`;
+}
+
+type ScanTone = "active" | "quiet" | "degraded" | "blocked";
+type ScanView = { text: string; tone: ScanTone; time: string | null; detail: string | null; progress: number | null };
+
+function scanRowView(row: LibraryScanRow): ScanView {
+  const state = row.state;
+  switch (state.kind) {
+    case "scanning": {
+      const text = state.checked !== null
+        ? `Scanning · ${state.checked.toLocaleString()}${state.total !== null ? ` of ${state.total.toLocaleString()}` : ""} files`
+        : state.found !== null ? `Finding files · ${state.found.toLocaleString()} found`
+        : state.trigger === "manual" ? "Manual scan running" : "Scanning";
+      const progress = state.checked !== null && state.total ? Math.min(1, state.checked / state.total) : null;
+      return { text, tone: "active", time: state.startedAt ? `started ${formatAgo(state.startedAt)}` : null, detail: null, progress };
+    }
+    case "finished":
+      return { text: state.withErrors ? "Scanned with errors" : "Scanned", tone: state.withErrors ? "degraded" : "quiet", time: formatAgo(state.at), detail: null, progress: null };
+    case "failed":
+      return {
+        text: { failed: "Scan failed", interrupted: "Scan interrupted", blocked: "Scan blocked" }[state.result],
+        tone: "blocked",
+        time: state.at ? formatAgo(state.at) : null,
+        detail: state.reason,
+        progress: null,
+      };
+    case "skipped":
+      return { text: "Library disabled", tone: "quiet", time: null, detail: null, progress: null };
+    case "none":
+      return { text: row.nextRunAt ? "First scan scheduled" : "No scan on record", tone: "quiet", time: row.nextRunAt ? formatRelative(row.nextRunAt) : null, detail: null, progress: null };
+  }
+}
+
+function SectionLink({ children, onClick }: { children: string; onClick: () => void }) {
+  return <button type="button" className="overview-link" onClick={onClick}>{children}</button>;
+}
+
+/** The live lamp: a small square that is lit only while work is running. */
+function Lamp({ tone = "live" }: { tone?: "live" | HealthTone }) {
+  return <span className={`desk-lamp desk-lamp--${tone}`} aria-hidden="true" />;
+}
+
+/** A library whose last scan did not finish needs a rescan or a fix. */
+function scanActions(rows: readonly LibraryScanRow[]): Action[] {
+  return rows.flatMap((row): Action[] => {
+    if (row.state.kind !== "failed") return [];
+    const verb = { failed: "failed", interrupted: "was interrupted", blocked: "is blocked" }[row.state.result];
+    return [{
+      title: `${row.name} scan ${verb}`,
+      detail: row.state.reason ?? "Open the library to scan it again.",
+      area: "media",
+      child: "libraries",
+      label: "Open Libraries",
+      tone: row.state.result === "blocked" ? "blocked" : "degraded",
+    }];
+  });
+}
+
+/**
+ * Open issues behind the sidebar badges, as one task for each page. An
+ * acknowledged issue is no longer a task. The button opens the first issue.
+ */
+function issueAction(issues: readonly OpenIssue[], total: number, page: "jobs" | "downloads"): Action[] {
+  const open = issues.filter((issue) => !issue.acknowledged);
+  const first = open[0];
+  if (!first) return [];
+  const name = (issue: OpenIssue) => page === "downloads" ? releaseName(issue.source)
+    : issue.scope && issue.scope !== "System" ? `${issue.source} (${issue.scope})` : issue.source;
+  const area = page === "jobs" ? "jobs" : "acquisition";
+  const child = page === "jobs" ? undefined : "downloads";
+  const shared = { area, child, href: issueHref(area, child, first.id), tone: "degraded" } as const;
+  const many = Math.max(total, open.length);
+  if (many === 1) {
+    return [{ ...shared, title: `${name(first)}: ${first.status.toLowerCase()}`, detail: first.detail, label: page === "jobs" ? "Review job" : "Review download" }];
+  }
+  const names = open.slice(0, 3).map(name);
+  return [{
+    ...shared,
+    title: `${many.toLocaleString()} ${page} need attention`,
+    detail: `${names.join(", ")}${many > names.length ? ` and ${many - names.length} more` : ""}`,
+    label: `Review ${page}`,
+  }];
+}
+
+// ---- Overview: live work --------------------------------------------------
+
+const RUNNING_JOBS_QUERY = "?filter_state=running&sort=startedAt&desc=true&page=1&pageSize=25";
+const LIVE_POLL_MS = 4_000;
+const IDLE_POLL_MS = 15_000;
+
+function useActiveDownloads() {
+  // The header indicator uses the same key, so one poll serves both.
+  return useQuery({
+    queryKey: ["admin", "queue", "activity"],
+    queryFn: () => api.activeDownloads(),
+    retry: false,
+    refetchInterval: (query) => (query.state.data?.total ?? 0) > 0 ? LIVE_POLL_MS : IDLE_POLL_MS,
+    refetchIntervalInBackground: false,
+  });
+}
+
+/**
+ * Failed downloads, jobs and library scans. Overview and System Health both
+ * use this rule, so they always name the same problems.
+ */
+function useOpenIssues(report: DiagnosticsReport | undefined) {
+  const scans = useLibraryScans(report?.libraries.lastScanAt ?? null);
+  const downloads = useActiveDownloads();
+  // The sidebar badges use the same key, so this adds no poll.
+  const jobIssues = useQuery({ queryKey: ["jobs", "attention"], queryFn: () => api.jobAttention(), retry: false });
+  const queue = downloads.data;
+  // The issue list names each failed download and respects acknowledgements, so it replaces the plain count.
+  const status = report?.work.queue && queue?.issues
+    ? { ...report, work: { ...report.work, queue: { ...report.work.queue, failed: 0 } } }
+    : report;
+  // A failed scan already has its own row, with the name of the library.
+  const failedScans = new Set(scans.summary.rows.filter((row) => row.state.kind === "failed").map((row) => row.libraryId));
+  const jobs = (jobIssues.data?.issues ?? []).filter((issue) => !issue.acknowledged && !failedScans.has(issue.libraryId ?? ""));
+  const acknowledgedScans = new Set((jobIssues.data?.issues ?? []).filter((issue) => issue.acknowledged).map((issue) => issue.libraryId));
   return {
-    media: libraries.configured === null
-      ? libraries.unavailableReason ?? "Library counts are unavailable"
-      : `${libraries.configured} ${libraries.configured === 1 ? "library" : "libraries"} · ${libraries.catalog ? `${libraries.catalog.items} titles` : "catalog unavailable"} · scanned ${formatAgo(libraries.lastScanAt)}`,
-    acquisition: queue
-      ? `${queue.downloading} downloading · ${queue.queued} queued · ${queue.failed} failed`
-      : work.queueUnavailableReason ?? "Queue state is unavailable",
-    integrations: "API keys, webhooks and MCP",
-    jobs: "Schedules, run history and file maintenance",
-    extensions: report.plugins.length === 0
-      ? "No extensions mounted"
-      : `${report.plugins.length} mounted · ${unhealthy === 0 ? "all running" : `${unhealthy} not running`}`,
-    people: "Users, roles and library access",
-    playback: [
-      work.activeStreams === null ? "Streams unavailable" : `${work.activeStreams} active ${work.activeStreams === 1 ? "stream" : "streams"}`,
-      work.activeTranscodes === null ? "transcodes unavailable" : `${work.activeTranscodes} transcoding`,
-      report.transcoder.ffmpegAvailable ? "FFmpeg available" : "FFmpeg missing",
-    ].join(" · "),
-    audit: report.eventCount === null
-      ? "Event history is unavailable"
-      : `${report.eventCount} recorded events${incidents > 0 ? ` · ${incidents} recent ${incidents === 1 ? "incident" : "incidents"}` : ""}`,
-    system: `Up ${formatDuration(report.resources.uptimeSeconds)} · ${report.versions.tantalar.label}`,
+    status,
+    scans,
+    actions: [
+      ...issueAction(queue?.issues ?? [], (queue?.failed ?? 0) + (queue?.imports?.failed ?? 0) + (queue?.spaceWait ?? 0), "downloads"),
+      ...issueAction(jobs, jobs.length, "jobs"),
+      ...(scans.pending || jobIssues.isPending ? [] : scanActions(scans.summary.rows.filter((row) => !acknowledgedScans.has(row.libraryId)))),
+    ],
+    refetch: () => {
+      scans.refetch();
+      void downloads.refetch();
+      void jobIssues.refetch();
+    },
   };
 }
 
-function ActivityItem({ label, value, detail, open }: { label: string; value: string; detail?: string; open: () => void }) {
+/**
+ * Live work from the sources that the header indicator and Playback already
+ * use. Each source loads and fails alone, so one slow request hides nothing else.
+ */
+function useLiveWork(report: DiagnosticsReport | undefined) {
+  const downloads = useActiveDownloads();
+  const jobs = useQuery({
+    queryKey: ["admin", "overview", "running-jobs"],
+    queryFn: () => api.jobRuns(RUNNING_JOBS_QUERY),
+    retry: false,
+    refetchInterval: (query) => (query.state.data?.runs.length ?? 0) > 0 ? LIVE_POLL_MS : IDLE_POLL_MS,
+    refetchIntervalInBackground: false,
+  });
+  // The playback snapshot also probes FFmpeg. Read it only while diagnostics count a stream.
+  const streaming = (report?.work.activeStreams ?? 0) + (report?.work.activeTranscodes ?? 0) > 0;
+  const playback = useQuery({
+    queryKey: ["admin", "playback"],
+    queryFn: ({ signal }) => api.playbackAdmin({ signal }),
+    enabled: streaming,
+    retry: false,
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
+  });
+  return {
+    downloads,
+    jobs,
+    playback,
+    streaming,
+    refetch: () => {
+      void downloads.refetch();
+      void jobs.refetch();
+      if (streaming) void playback.refetch();
+    },
+  };
+}
+
+/** A readable name from a release name: "The.Film.2026.2160p" becomes "The Film (2026)". */
+export function releaseHeadline(release: string): string {
+  const spaced = release.replace(/[._]+/g, " ").replace(/\s+/g, " ").trim();
+  const episode = /^(.+?)\s+(S\d{1,2}E\d{1,3})\b/i.exec(spaced);
+  if (episode) return `${episode[1]} · ${episode[2]!.toUpperCase()}`;
+  // A year in brackets wins. Otherwise the last year wins, so "Blade Runner 2049 2017" keeps 2049 in the name.
+  const film = /^(.+?)\s+\(((?:19|20)\d{2})\)/.exec(spaced) ?? /^(.+)\s+((?:19|20)\d{2})(?:\s|$)/.exec(spaced);
+  if (film) return `${film[1]} (${film[2]})`;
+  return spaced || release;
+}
+
+function percentOf(value: number): number {
+  return Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
+}
+
+function etaText(etaAt: string | null): string | null {
+  const ms = etaAt ? Date.parse(etaAt) - Date.now() : NaN;
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  const minutes = Math.ceil(ms / 60_000);
+  return minutes < 60 ? `${minutes} min left` : `${Math.round(minutes / 60)} h left`;
+}
+
+function downloadFacts(job: ActiveDownload): string {
+  const parts = [`${Math.round(percentOf(job.progressPercent))}%`];
+  if (job.sizeBytes > 0) parts.push(`${formatBytes(job.receivedBytes)} of ${formatBytes(job.sizeBytes)}`);
+  const eta = etaText(job.etaAt);
+  if (eta) parts.push(eta);
+  return parts.join(" · ");
+}
+
+function clock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3_600);
+  const m = Math.floor((total % 3_600) / 60);
+  const s = total % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function Meter({ percent, label }: { percent: number | null; label: string }) {
+  if (percent === null) return null;
   return (
-    <button type="button" className="health-activity__item" onClick={open}>
-      <span className="health-activity__label">{label}</span>
-      <span className="health-activity__value">{value}</span>
-      {detail ? <span className="health-activity__detail">{detail}</span> : null}
-    </button>
+    <span className="live-meter" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
+      <span style={{ transform: `scaleX(${percent / 100})` }} />
+    </span>
   );
 }
 
-function ActionList({ actions, onNavigate }: { actions: readonly Action[]; onNavigate: Navigate }) {
-  if (actions.length === 0) {
-    return <div className="health-all-clear"><Status tone="healthy" /> No operator action is required.</div>;
-  }
+function LiveItem({ testId, title, subtitle, percent, facts, meterLabel }: {
+  testId?: string; title: string; subtitle?: string | null; percent: number | null; facts: string; meterLabel: string;
+}) {
   return (
-    <ol className="health-actions">
-      {actions.map((action) => (
-        <li key={`${action.area}:${action.child ?? ""}:${action.title}`}>
-          <div><strong>{action.title}</strong><span>{action.detail}</span></div>
-          <button type="button" aria-label={`${action.title}: open`} onClick={() => onNavigate(action.area, action.child)}>Review</button>
-        </li>
-      ))}
-    </ol>
+    <li className="live-item" data-testid={testId}>
+      <span className="live-item__name">
+        <span className="live-item__title" title={title}>{title}</span>
+        {subtitle ? <span className="live-item__subtitle" title={subtitle}>{subtitle}</span> : null}
+      </span>
+      <span className="live-item__progress">
+        <Meter percent={percent} label={meterLabel} />
+        <span className="live-item__facts">{facts}</span>
+      </span>
+    </li>
+  );
+}
+
+function LiveGroup({ title, meta, action, children, hideHeading }: { title: string; hideHeading?: boolean; meta?: string | null; action?: React.ReactNode; children: React.ReactNode }) {
+  const id = useId();
+  return (
+    <section className="live-group" aria-labelledby={id}>
+      <header className="live-group__head" hidden={hideHeading}>
+        <span className="live-group__label">
+          <h3 id={id}>{title}</h3>
+          {meta ? <span className="live-group__meta">{meta}</span> : null}
+        </span>
+        {action}
+      </header>
+      {children}
+    </section>
+  );
+}
+
+function LiveNote({ children, retry }: { children: string; retry?: () => void }) {
+  return (
+    <p className="live-note">
+      <span>{children}</span>
+      {retry ? <SectionLink onClick={retry}>Retry</SectionLink> : null}
+    </p>
+  );
+}
+
+function sessionFacts(session: PlaybackAdminSession): string {
+  const mode = session.state === "transcoding" || session.mode === "hls" ? "Transcoding" : "Direct play";
+  const position = session.durationMs > 0 ? `${clock(session.positionMs)} of ${clock(session.durationMs)}` : clock(session.positionMs);
+  return `${position} · ${mode}`;
+}
+
+function RunningNow({ report, reportPending, live, scans, scansPending, onNavigate }: {
+  report: DiagnosticsReport | undefined;
+  reportPending: boolean;
+  live: ReturnType<typeof useLiveWork>;
+  scans: LibraryScanSummary;
+  scansPending: boolean;
+  onNavigate: Navigate;
+}) {
+  const downloads = live.downloads.data;
+  const queue = report?.work.queue ?? null;
+  const downloadTotal = Math.max(downloads?.total ?? 0, downloads?.jobs.length ?? 0);
+  const waiting = queue ? queue.queued + queue.paused : 0;
+  const scanning = scans.rows.filter((row) => row.state.kind === "scanning");
+  const jobs = runningJobs(live.jobs.data?.runs ?? []).filter((job) => job.libraryId === null);
+  const sessions = (live.playback.data?.sessions ?? []).filter((session) => session.state !== "ended");
+  const playbackUnknown = report !== undefined && (report.work.activeStreams === null || report.work.activeTranscodes === null);
+
+  const imports = downloads?.imports;
+  const showDownloads = Boolean(imports?.total) || downloadTotal > 0 || waiting > 0 || live.downloads.isError;
+  const showPlayback = live.streaming || playbackUnknown;
+  const showScans = scanning.length > 0;
+  const showJobs = jobs.length > 0 || live.jobs.isError;
+  const firstLoad = live.downloads.isPending || live.jobs.isPending || scansPending || reportPending;
+  const downloadsOnly = showDownloads && !showPlayback && !showScans && !showJobs;
+  const idle = !firstLoad && !showDownloads && !showPlayback && !showScans && !showJobs;
+
+  return (
+    <section className="overview-panel" aria-labelledby="overview-live-heading" data-testid="overview-live" aria-busy={firstLoad || undefined}>
+      <header className="overview-section__head">
+        <Group align="baseline" gap="sm">
+          <Title order={2} id="overview-live-heading">Running now</Title>
+          {downloadsOnly && downloadTotal > 0 && !waiting && !imports?.total ? <span className="live-group__meta">{downloadTotal} downloading</span> : null}
+        </Group>
+        {downloadsOnly ? <SectionLink onClick={() => onNavigate("acquisition", "downloads")}>Open Downloads</SectionLink> : null}
+      </header>
+
+      {showDownloads ? (
+        <LiveGroup
+          title="Downloads"
+          hideHeading={downloadsOnly && !waiting && !imports?.total}
+          meta={[
+            imports?.total ? count(imports.total, "import", "imports") : null,
+            downloadTotal > 0 ? `${downloadTotal.toLocaleString()} downloading` : null,
+            queue && queue.queued > 0 ? `${queue.queued.toLocaleString()} queued` : null,
+            queue && queue.paused > 0 ? `${queue.paused.toLocaleString()} paused` : null,
+          ].filter(Boolean).join(" · ") || null}
+          action={!downloadsOnly && <SectionLink onClick={() => onNavigate("acquisition", "downloads")}>Open Downloads</SectionLink>}
+        >
+          {live.downloads.isError ? <LiveNote retry={() => void live.downloads.refetch()}>Downloads did not load.</LiveNote> : null}
+          {imports?.jobs.length ? (
+            <ul className="live-list" aria-label="Imports">
+              {imports.jobs.map(job => {
+                const { detail, percent } = importStatus(job);
+                return <LiveItem key={job.jobId} testId={`overview-import-${job.jobId}`} title={releaseHeadline(job.title)}
+                  facts={detail} percent={percent} meterLabel={`${releaseHeadline(job.title)}: import progress`} />;
+              })}
+            </ul>
+          ) : null}
+          {downloads && downloads.jobs.length > 0 ? (
+            <ul className="live-list" aria-label="Active downloads">
+              {downloads.jobs.map((job) => (
+                <LiveItem key={job.jobId} testId={`overview-download-${job.jobId}`} title={releaseHeadline(job.title)}
+                  percent={percentOf(job.progressPercent)} facts={downloadFacts(job)} meterLabel={`${releaseHeadline(job.title)}: download progress`} />
+              ))}
+            </ul>
+          ) : null}
+          {downloads && downloadTotal > downloads.jobs.length ? (
+            <LiveNote>{`And ${count(downloadTotal - downloads.jobs.length, "more download", "more downloads")}`}</LiveNote>
+          ) : null}
+          {downloads && downloadTotal === 0 && waiting > 0 ? <LiveNote>Nothing is downloading now.</LiveNote> : null}
+        </LiveGroup>
+      ) : null}
+
+      {showPlayback ? (
+        <LiveGroup title="Playback" action={<SectionLink onClick={() => onNavigate("playback")}>Open Playback</SectionLink>}>
+          {playbackUnknown && !live.streaming ? <LiveNote>Playback status is unavailable.</LiveNote> : null}
+          {live.playback.isError ? <LiveNote retry={() => void live.playback.refetch()}>Playback sessions did not load.</LiveNote> : null}
+          {live.streaming && live.playback.isPending ? <Skeleton height={44} radius="sm" /> : null}
+          {sessions.length > 0 ? (
+            <ul className="live-list" aria-label="Playback sessions">
+              {sessions.map((session) => (
+                <LiveItem key={session.sessionId} testId={`overview-session-${session.sessionId}`} title={session.title}
+                  subtitle={[session.viewer, session.client].filter(Boolean).join(" · ")}
+                  percent={session.durationMs > 0 ? percentOf((session.positionMs / session.durationMs) * 100) : null}
+                  facts={sessionFacts(session)} meterLabel={`${session.title}: playback position`} />
+              ))}
+            </ul>
+          ) : null}
+          {live.streaming && live.playback.isSuccess && sessions.length === 0 ? <LiveNote>The sessions are ending.</LiveNote> : null}
+        </LiveGroup>
+      ) : null}
+
+      {showScans ? (
+        <LiveGroup title="Library scans" action={<SectionLink onClick={() => onNavigate("media", "libraries")}>Open Libraries</SectionLink>}>
+          <ul className="live-list" aria-label="Running library scans">
+            {scanning.map((row) => {
+              const view = scanRowView(row);
+              return (
+                <LiveItem key={row.libraryId} testId={`overview-live-scan-${row.libraryId}`} title={row.name} subtitle={view.time}
+                  percent={view.progress === null ? null : view.progress * 100} facts={view.text} meterLabel={`${row.name} scan progress`} />
+              );
+            })}
+          </ul>
+        </LiveGroup>
+      ) : null}
+
+      {showJobs ? (
+        <LiveGroup title="Jobs" action={<SectionLink onClick={() => onNavigate("jobs")}>Open Jobs</SectionLink>}>
+          {live.jobs.isError ? <LiveNote retry={() => void live.jobs.refetch()}>Running jobs did not load.</LiveNote> : null}
+          {jobs.length > 0 ? (
+            <ul className="live-list" aria-label="Running jobs">
+              {jobs.map((job) => (
+                <LiveItem key={job.jobKey} title={job.name} subtitle={job.scope} percent={null} facts={`Started ${formatAgo(job.startedAt)}`} meterLabel={`${job.name} progress`} />
+              ))}
+            </ul>
+          ) : null}
+        </LiveGroup>
+      ) : null}
+
+      {firstLoad && !showDownloads && !showScans && !showJobs ? (
+        <div className="live-loading" role="status" aria-label="Loading running work">
+          <Skeleton height={14} width="40%" radius="sm" />
+          <Skeleton height={14} width="70%" radius="sm" />
+        </div>
+      ) : null}
+
+      {idle ? (
+        <div className="live-idle">
+          <p>Nothing is downloading, playing or scanning.</p>
+          <div className="overview-links">
+            <SectionLink onClick={() => onNavigate("acquisition", "downloads")}>Downloads</SectionLink>
+            <SectionLink onClick={() => onNavigate("playback")}>Playback</SectionLink>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+// ---- Overview: attention and library -------------------------------------
+
+function AttentionList({ summary, onNavigate }: { summary: HealthSummary; onNavigate: Navigate }) {
+  const [showAll, setShowAll] = useState(false);
+  const rows = [...summary.faults, ...(summary.incidents ? [summary.incidents] : [])];
+  const shown = showAll ? rows : summary.incidents ? [...summary.faults.slice(0, 4), summary.incidents] : rows.slice(0, 5);
+  const baseId = useId();
+  return (
+    <section className="overview-panel attention" aria-labelledby="overview-problems-heading" data-testid="overview-attention">
+      <header className="overview-section__head">
+        <Title order={2} id="overview-problems-heading">Needs attention</Title>
+        <span className="overview-section__count" role="img" aria-label={count(rows.length, "task", "tasks")}>{rows.length}</span>
+      </header>
+      <ul className="attention-list">
+        {shown.map((action, index) => {
+          const titleId = `${baseId}-${index}`;
+          return (
+            <li key={`${action.area}:${action.child ?? ""}:${action.title}`} className="attention-item" data-kind={action.kind ?? "fault"}>
+              <span className="attention-item__lamp"><Lamp tone={action.kind === "incident" ? "unavailable" : action.tone} /></span>
+              <span className="attention-item__body">
+                <span className="attention-item__title" id={titleId}>{action.title}</span>
+                <span className="attention-item__detail">{action.detail}</span>
+              </span>
+              <Group className="attention-item__action" gap="xs">
+                {action.href
+                  ? <Button component="a" href={action.href} variant="default" size="xs" aria-describedby={titleId}>{action.label}</Button>
+                  : <Button variant="default" size="xs" aria-describedby={titleId}
+                    onClick={action.run ?? (() => onNavigate(action.area, action.child))}>
+                    {action.label}
+                  </Button>}
+                {action.aside}
+              </Group>
+            </li>
+          );
+        })}
+      </ul>
+      {rows.length > shown.length ? <SectionLink onClick={() => setShowAll(true)}>{`Show all ${rows.length}`}</SectionLink> : null}
+    </section>
+  );
+}
+
+function CatalogLedger({ report, scans }: { report: DiagnosticsReport; scans: LibraryScanSummary }) {
+  const { libraries } = report;
+  const catalog = libraries.catalog;
+  if (!catalog) {
+    return (
+      <div className="desk-catalog desk-catalog--unavailable" data-testid="overview-catalog">
+        <Status tone="unavailable">Catalog counts are unavailable</Status>
+        {libraries.unavailableReason ? <p>{libraries.unavailableReason}</p> : null}
+      </div>
+    );
+  }
+  if (catalog.items === 0) {
+    return (
+      <div className="desk-catalog desk-catalog--empty" data-testid="overview-catalog">
+        <p className="desk-catalog__headline">No titles yet</p>
+        <p className="desk-catalog__hint">
+          {scans.scanning > 0
+            ? "Titles appear here as the scan adds them."
+            : `Scan ${libraries.configured === 1 ? "the library" : "a library"} to add its movies and shows.`}
+        </p>
+      </div>
+    );
+  }
+  // Only non-zero counts: a mixed library or an unused kind adds no line.
+  const ledger: Array<[string, number]> = [
+    ["movies", catalog.movies],
+    ["TV", catalog.series],
+    ["mixed", catalog.mixed],
+    ["files", catalog.files],
+    [libraries.configured === 1 ? "library" : "libraries", libraries.configured ?? 0],
+  ];
+  return (
+    <div className="desk-catalog" data-testid="overview-catalog">
+      <p className="desk-catalog__figure">
+        <span className="desk-catalog__value">{catalog.items.toLocaleString()}</span>
+        <span className="desk-catalog__unit">{catalog.items === 1 ? "title" : "titles"}</span>
+      </p>
+      <dl className="desk-ledger" aria-label="Catalog breakdown">
+        {ledger.filter(([, value]) => value > 0).map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value.toLocaleString()}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+function ScanLanes({ scans, onNavigate }: { scans: LibraryScanSummary; onNavigate: Navigate }) {
+  const [open, setOpen] = useState(false);
+  const lanesId = useId();
+  const headline = scans.scanning > 0
+    ? `Scanning ${count(scans.scanning, "library", "libraries")}`
+    : scans.lastFinishedAt ? `Last scan finished ${formatAgo(scans.lastFinishedAt)}` : "No finished scan on record";
+  const schedule = !scans.scheduleAvailable
+    ? "The scan schedule is unavailable"
+    : scans.nextRunAt ? `Next scheduled scan ${formatRelative(scans.nextRunAt)}` : "No scan is scheduled";
+  return (
+    <div className="desk-scans" data-testid="overview-scans">
+      <div className="desk-scans__head">
+        <div className="desk-scans__summary">
+          <span className={scans.scanning > 0 ? "desk-scans__state desk-scans__state--active" : "desk-scans__state"}>
+            {scans.scanning > 0 ? <Lamp /> : null}
+            {headline}
+          </span>
+          <span>{schedule}</span>
+        </div>
+        <div className="overview-links">
+          {scans.rows.length > 0 ? (
+            <button type="button" className="overview-link" aria-expanded={open} aria-controls={lanesId} onClick={() => setOpen(!open)}>
+              {open ? "Hide scans" : "Show scans"}
+            </button>
+          ) : null}
+          <SectionLink onClick={() => onNavigate("jobs")}>Scan jobs</SectionLink>
+        </div>
+      </div>
+      {scans.rows.length > 0 ? (
+        <ul id={lanesId} hidden={!open} className="desk-lanes" aria-label="Library scans">
+          {scans.rows.map((row) => {
+            const view = scanRowView(row);
+            return (
+              <li key={row.libraryId} className="desk-lane" data-testid={`overview-scan-${row.libraryId}`} data-state={row.state.kind}>
+                <span className="desk-lane__name">{row.name}</span>
+                <span className={`desk-lane__status desk-lane__status--${view.tone}`}>
+                  {view.tone === "active" ? <Lamp /> : null}
+                  {view.text}
+                </span>
+                <span className="desk-lane__time">{view.time ?? ""}</span>
+                {view.detail ? <span className="desk-lane__detail">{view.detail}</span> : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+function LibrarySection({ report, reportFailed, onNavigate, scans, scansPending }: {
+  report: DiagnosticsReport | undefined;
+  reportFailed: boolean;
+  onNavigate: Navigate;
+  scans: LibraryScanSummary;
+  scansPending: boolean;
+}) {
+  const noLibraries = report?.libraries.configured === 0;
+  return (
+    <section className="overview-panel" aria-labelledby="overview-library-heading">
+      <header className="overview-section__head">
+        <Title order={2} id="overview-library-heading">Library</Title>
+        {noLibraries ? null : (
+          <nav className="overview-links" aria-label="Library destinations">
+            <SectionLink onClick={() => onNavigate("media", "discover")}>Discover</SectionLink>
+            <SectionLink onClick={() => onNavigate("media", "libraries")}>Libraries</SectionLink>
+          </nav>
+        )}
+      </header>
+      {noLibraries ? (
+        <div className="desk-empty" data-testid="overview-library-empty">
+          <p className="desk-empty__title">No libraries yet</p>
+          <p>Add a media folder. Tantalar scans it and lists its movies and shows here.</p>
+          <Button size="sm" onClick={() => onNavigate("media", "libraries")}>Add library</Button>
+        </div>
+      ) : (
+        <>
+          {/* Scan rows come from the job list, so they show while diagnostics are slow or failed. */}
+          {report ? <CatalogLedger report={report} scans={scans} />
+            : reportFailed ? (
+              <div className="desk-catalog desk-catalog--unavailable" data-testid="overview-catalog">
+                <Status tone="unavailable">Catalog counts are unavailable</Status>
+              </div>
+            ) : (
+              <div role="status" aria-label="Loading catalog counts" className="live-loading">
+                <Skeleton height={28} width="30%" radius="sm" />
+                <Skeleton height={14} width="60%" radius="sm" />
+              </div>
+            )}
+          {scansPending
+            ? <div role="status" aria-label="Loading scans" className="live-loading"><Skeleton height={44} radius="sm" /></div>
+            : <ScanLanes scans={scans} onNavigate={onNavigate} />}
+        </>
+      )}
+    </section>
   );
 }
 
 export function OverviewDashboard({ onNavigate }: { onNavigate: Navigate }) {
-  const query = useDiagnostics();
-  if (query.isPending) return <LoadingHealth />;
-  if (query.isError) return <LoadFailure message={(query.error as Error).message} retry={() => void query.refetch()} />;
-
+  const { query, vpnBlocked, refreshChecks } = useDiagnostics();
+  const dismissal = useIncidentDismissals();
+  const incidents = useIncidentReview(onNavigate, dismissal);
+  const issues = useOpenIssues(query.data);
+  const { status, scans } = issues;
+  const live = useLiveWork(query.data);
+  const client = useQueryClient();
+  const refresh = () => {
+    refreshChecks();
+    issues.refetch();
+    live.refetch();
+    void client.invalidateQueries({ queryKey: ["admin", "overview", "recent-activity"] });
+    void client.invalidateQueries({ queryKey: ["admin", "overview", "upcoming-jobs"] });
+  };
   const report = query.data;
-  const tone = overallTone(report);
-  const actions = requiredActions(report);
-  const facts = areaFacts(report);
-  const worst = worstAreaTones(actions);
-  const queue = report.work.queue;
+  // The Library section shows its own empty state, so that action is not repeated.
+  const recent = report ? incidentView(report, dismissal, incidents.open, ["#overview-problems-heading", "#overview-heading"]) : null;
+  const actions = status && recent
+    ? [...requiredActions(status, recent, vpnBlocked).filter((action) => action.id !== "no-libraries"), ...issues.actions]
+    : [];
+  const summary = status ? summarizeHealth(overallTone(status), actions, recent?.total ?? 0) : null;
+
   return (
     <div className="health-overview" data-testid="control-overview-dashboard">
+      {incidents.dialog}
       <header className="health-overview-toolbar">
-        <Title order={1}>Overview</Title>
+        <Title order={1} id="overview-heading">Overview</Title>
         <div className="health-overview-toolbar__controls">
-        <div className="health-overview-toolbar__state">
-          <Status tone={tone} />
-          <Text size="sm" c="var(--tantalar-color-text-dimmed)">
-            Updated {new Date(query.dataUpdatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-          </Text>
-        </div>
-        <Button variant="default" size="xs" aria-label="Refresh overview" onClick={() => void query.refetch()}>Refresh</Button>
+          <div className="health-overview-toolbar__state" data-testid="overview-status">
+            {summary ? (
+              <p className="status-line">
+                <Status tone={summary.tone} />
+                {summary.reason ? <span className="status-line__reason">{summary.reason}</span> : null}
+              </p>
+            ) : query.isError ? <Status tone="unavailable">Status unavailable</Status>
+              : <span role="status" aria-label="Checking status"><Skeleton height={12} width={112} radius="sm" /></span>}
+            {report ? (
+              <Text size="xs" c="var(--tantalar-color-text-dimmed)">
+                Updated {new Date(query.dataUpdatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+              </Text>
+            ) : null}
+          </div>
+          <Button variant="default" size="xs" aria-label="Refresh overview" onClick={refresh}>Refresh</Button>
         </div>
       </header>
 
-      <section className="health-activity" aria-labelledby="overview-activity-heading">
-        <div className="health-section-heading">
-          <Title order={2} id="overview-activity-heading">Active work</Title>
-        </div>
-        <div className="health-activity__strip">
-          <ActivityItem
-            label="Downloading"
-            value={queue ? String(queue.downloading) : "Unavailable"}
-            detail={queue ? `${queue.queued} queued · ${queue.failed} failed` : report.work.queueUnavailableReason ?? undefined}
-            open={() => onNavigate("acquisition", "downloads")}
-          />
-          <ActivityItem
-            label="Streams"
-            value={report.work.activeStreams === null ? "Unavailable" : String(report.work.activeStreams)}
-            detail={report.work.activeStreams === null ? report.work.activeStreamsReason ?? undefined : "Serving now"}
-            open={() => onNavigate("playback")}
-          />
-          <ActivityItem
-            label="Transcodes"
-            value={report.work.activeTranscodes === null ? "Unavailable" : String(report.work.activeTranscodes)}
-            detail={report.work.activeTranscodes === null ? report.work.activeTranscodesReason ?? undefined : "FFmpeg workers"}
-            open={() => onNavigate("playback")}
-          />
-          <ActivityItem
-            label="Last library scan"
-            value={formatAgo(report.libraries.lastScanAt)}
-            detail={report.libraries.lastScanAt ? formatDate(report.libraries.lastScanAt) : "No completed scan recorded"}
-            open={() => onNavigate("media")}
-          />
-        </div>
-      </section>
-
-      <div className="health-overview__columns">
-      <section className="health-priorities" aria-labelledby="overview-actions-heading">
-        <div className="health-section-heading">
-          <div>
-            <Title order={2} id="overview-actions-heading">{actions.length === 0 ? "All clear" : "Needs attention"}</Title>
-            <Text size="sm" c="var(--tantalar-color-text-dimmed)">
-              {actions.length === 0 ? "No action is required." : `${actions.length} open`}
-            </Text>
-          </div>
-        </div>
-        <ActionList actions={actions.slice(0, 5)} onNavigate={onNavigate} />
-        {actions.length > 5 ? <button type="button" className="health-text-action" onClick={() => onNavigate("system", "health")}>View all {actions.length} checks</button> : null}
-      </section>
-
-      <aside className="health-host" aria-labelledby="overview-host-heading">
-        <div className="health-section-heading"><Title order={2} id="overview-host-heading">Host</Title><button type="button" onClick={() => onNavigate("system", "health")}>Diagnostics</button></div>
-        <dl>
-          <div><dt>Version</dt><dd>{report.versions.tantalar.label}</dd></div>
-          <div><dt>Uptime</dt><dd>{formatDuration(report.resources.uptimeSeconds)}</dd></div>
-          <div><dt>Libraries</dt><dd>{report.libraries.configured ?? "Unavailable"}</dd></div>
-          <div><dt>Catalog</dt><dd>{report.libraries.catalog ? `${report.libraries.catalog.items} titles` : "Unavailable"}</dd></div>
-        </dl>
-      </aside>
-      </div>
-
-      <section className="health-directory" aria-labelledby="overview-directory-heading">
-        <div className="health-section-heading">
-          <Title order={2} id="overview-directory-heading">Services</Title>
-        </div>
-        <div className="health-directory__grid">
-          {CONTROL_AREAS.filter((area) => area.value !== "overview").map((area) => {
-            const AreaIcon = area.icon;
-            const fault = worst[area.value];
-            const detail = facts[area.value as Exclude<ControlArea, "overview">];
-            return (
-              <button
-                key={area.value}
-                type="button"
-                className="health-tile"
-                data-testid={`overview-tile-${area.value}`}
-                onClick={() => onNavigate(area.value)}
-              >
-                <span className="health-tile__title">
-                  <AreaIcon className="tantalar-nav-icon" fill="currentColor" aria-hidden="true" />
-                  <strong>{area.label}</strong>
-                  {fault ? <Status tone={fault} /> : null}
-                </span>
-                <span className="health-tile__facts" title={detail}>{detail}</span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
+      {query.isError ? <LoadFailure message={(query.error as Error).message} retry={refresh} /> : null}
+      <IncidentDismissalStatus dismissal={dismissal} />
+      {summary && (summary.faults.length > 0 || summary.incidents) ? <AttentionList summary={summary} onNavigate={onNavigate} /> : null}
+      <UpdateLine />
+      <OverviewTimeline onNavigate={onNavigate} />
+      <LibrarySection report={report} reportFailed={query.isError} onNavigate={onNavigate} scans={scans.summary} scansPending={scans.pending} />
+      <RunningNow report={report} reportPending={query.isPending} live={live} scans={scans.summary} scansPending={scans.pending} onNavigate={onNavigate} />
     </div>
   );
 }
+
+// ---- System Health -------------------------------------------------------
 
 function HealthTableHeader() {
   return (
@@ -355,34 +946,36 @@ function HealthTableHeader() {
   );
 }
 
-function HealthRow({ label, value, detail, tone = "healthy", kind = "value", action }: {
+function HealthRow({ id, label, value, detail, tone = "healthy", kind = "value", action }: {
+  id?: string;
   label: string;
   value: string;
   detail?: React.ReactNode;
   tone?: HealthTone;
   kind?: "value" | "status";
-  action?: { label: string; run: () => void };
+  action?: { label: string; run: () => void; ariaLabel?: string; disabled?: boolean };
 }) {
   return (
-    <div className="health-table__row" role="row" data-testid="health-row">
+    <div className="health-table__row" role="row" data-testid="health-row" id={id}>
       <strong className="health-table__name" role="cell">{label}</strong>
       <div className="health-table__detail" role="cell">{detail ?? <span aria-hidden="true">—</span>}</div>
       <div className="health-table__value" role="cell">
         {kind === "status" ? <Status tone={tone}>{value}</Status> : <span data-tone={tone}>{value}</span>}
       </div>
       <div className="health-table__action" role="cell">
-        {action ? <button type="button" onClick={action.run}>{action.label}</button> : <span aria-hidden="true">—</span>}
+        {action ? <button type="button" onClick={action.run} disabled={action.disabled} aria-label={action.ariaLabel}>{action.label}</button> : <span aria-hidden="true">—</span>}
       </div>
     </div>
   );
 }
 
-function HealthGroup({ title, summary, children }: { title: string; summary: string; children: React.ReactNode }) {
+function HealthGroup({ title, summary, action, children }: { title: string; summary: string; action?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="health-table-section" aria-labelledby={`health-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
       <header className="health-table-section__heading">
         <Title order={3} id={`health-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>{title}</Title>
         <Text size="xs" c="var(--tantalar-color-text-dimmed)">{summary}</Text>
+        {action}
       </header>
       <div className="health-table" role="table" aria-label={title}>
         <HealthTableHeader />
@@ -392,54 +985,190 @@ function HealthGroup({ title, summary, children }: { title: string; summary: str
   );
 }
 
+const PROBLEMS_ID = "health-problems-heading";
+
 function ProblemsTable({ actions, onNavigate }: { actions: readonly Action[]; onNavigate: Navigate }) {
-  const sorted = [...actions].sort((a, b) => ({ blocked: 0, unavailable: 1, degraded: 2 }[a.tone] - { blocked: 0, unavailable: 1, degraded: 2 }[b.tone]));
+  const sorted = rankActions(actions);
+  const faults = sorted.filter((action) => action.kind !== "incident").length;
+  const summary = sorted.length === 0 ? "No current problems."
+    : faults === 0 ? "No current problems. Recent incidents are listed for review."
+      : `${count(faults, "current problem", "current problems")}, highest impact first.`;
   return (
-    <section className="health-table-section health-problems" aria-labelledby="health-problems-heading">
+    <section className="health-table-section health-problems" aria-labelledby={PROBLEMS_ID}>
       <header className="health-table-section__heading">
-        <Title order={3} id="health-problems-heading">Problems</Title>
-        <Text size="xs" c="var(--tantalar-color-text-dimmed)">{sorted.length === 0 ? "No current problems." : `${sorted.length} item${sorted.length === 1 ? "" : "s"}, highest impact first.`}</Text>
+        <Title order={3} id={PROBLEMS_ID} tabIndex={-1}>Problems</Title>
+        <Text size="xs" c="var(--tantalar-color-text-dimmed)">{summary}</Text>
       </header>
       <div className="health-table" role="table" aria-label="Problems">
         <HealthTableHeader />
         <div role="rowgroup">
           {sorted.length === 0 ? (
             <div className="health-table__empty" role="row"><span role="cell">No operator action is required.</span></div>
-          ) : sorted.map((action) => (
-            <div className="health-table__row" role="row" data-testid="health-problem-row" key={`${action.area}:${action.child ?? ""}:${action.title}`}>
-              <strong className="health-table__name" role="cell">{action.title}</strong>
-              <div className="health-table__detail" role="cell">{action.detail}</div>
-              <div className="health-table__value" role="cell"><Status tone={action.tone} /></div>
-              <div className="health-table__action" role="cell"><button type="button" onClick={() => onNavigate(action.area, action.child)}>Open</button></div>
-            </div>
-          ))}
+          ) : sorted.map((action) => {
+            // An action that points at this page has its evidence in the tables below.
+            const here = action.area === "system" && action.child === "health" && !action.run;
+            return (
+              <div className="health-table__row" role="row" data-testid="health-problem-row" data-kind={action.kind ?? "fault"} key={`${action.area}:${action.child ?? ""}:${action.title}`}>
+                <strong className="health-table__name" role="cell">{action.title}</strong>
+                <div className="health-table__detail" role="cell">{action.detail}</div>
+                <div className="health-table__value" role="cell">
+                  {action.kind === "incident" ? <Status tone="unavailable">Past</Status> : <Status tone={action.tone} />}
+                </div>
+                <div className="health-table__action" role="cell">
+                  {here ? <span aria-hidden="true">—</span>
+                    : action.href ? <a href={action.href}>{action.label}</a>
+                      : <button type="button" onClick={action.run ?? (() => onNavigate(action.area, action.child))}>{action.label}</button>}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
     </section>
   );
 }
 
+const STORAGE_ROW_ID = "health-database-storage";
+
+/** Tone of a finished storage check. A check that did not run adds no tone. */
+function storageTone(view: StorageCheckView): HealthTone | null {
+  if (view.state === "failed") return "unavailable";
+  if (view.state !== "done") return null;
+  const tones: Record<typeof view.result.status, HealthTone> = { ok: "healthy", warning: "degraded", error: "blocked" };
+  return tones[view.result.status];
+}
+
+/** The database storage row. The check runs only when the administrator selects Check. */
+function DatabaseStorageRow({ view, check }: { view: StorageCheckView; check: () => void }) {
+  const tone = storageTone(view) ?? "unavailable";
+  const value = view.state === "done" ? STORAGE_STATUS_LABEL[view.result.status]
+    : { idle: "Not checked", checking: "Checking", unavailable: "Not available", failed: "Check failed" }[view.state];
+  const detail = view.state === "done" ? <><span>{storageSummary(view.result)}</span><StorageIssues issues={view.result.issues} /></>
+    : view.state === "failed" ? view.message
+      : view.state === "unavailable" ? "This server does not report database storage."
+        : view.state === "checking" ? "Checking the database location, access and free space."
+          : "Checks the database location, access and free space. It runs only when you select Check.";
+  return (
+    <HealthRow id={STORAGE_ROW_ID} label="Database storage" value={value} detail={detail} tone={tone} kind="status"
+      action={{ label: "Check", ariaLabel: "Check database storage", run: check, disabled: view.state === "checking" }} />
+  );
+}
+
+/** Technical identity of a plugin, shown on request with a labelled button. */
+function ExtensionDetail({ plugin }: { plugin: DiagnosticsReport["plugins"][number] }) {
+  const [open, setOpen] = useState(false);
+  const regionId = useId();
+  const name = humanize(plugin.id);
+  return (
+    <div className="health-extension-detail">
+      <span>{plugin.restarts} restart{plugin.restarts === 1 ? "" : "s"}</span>
+      <button type="button" className="health-reveal" aria-expanded={open} aria-controls={regionId}
+        aria-label={`${open ? "Hide" : "Show"} technical details for ${name}`} onClick={() => setOpen((value) => !value)}>
+        {open ? "Hide technical details" : "Show technical details"}
+      </button>
+      {open ? (
+        <dl className="health-extension-detail__facts" id={regionId}>
+          <div><dt>ID</dt><dd><code>{plugin.id}</code></dd></div>
+          <div><dt>Version</dt><dd>{plugin.version}</dd></div>
+          <div><dt>Provides</dt><dd>{plugin.provides.join(", ") || "No declared capabilities"}</dd></div>
+        </dl>
+      ) : null}
+    </div>
+  );
+}
+
+function AdvancedDiagnostics({ report }: { report: DiagnosticsReport }) {
+  const [open, setOpen] = useState(false);
+  const regionId = useId();
+  return (
+    <section className="health-advanced" aria-labelledby="health-advanced-heading">
+      <header className="health-table-section__heading">
+        <Title order={3} id="health-advanced-heading">Advanced diagnostics</Title>
+        <button type="button" className="health-reveal" aria-expanded={open} aria-controls={regionId} onClick={() => setOpen((value) => !value)}>
+          {open ? "Hide advanced diagnostics" : "Show advanced diagnostics"}
+        </button>
+      </header>
+      {open ? (
+        <div className="health-table" role="table" aria-label="Advanced diagnostics" id={regionId}>
+          <HealthTableHeader />
+          <div role="rowgroup">
+            <HealthRow label="Tantalar" value={report.versions.tantalar.label} />
+            <HealthRow label="Runtime" value={report.versions.node} detail={`${report.versions.platform} · ${report.versions.arch}`} />
+            <HealthRow label="Recorded events" value={report.eventCount === null ? "Unavailable" : String(report.eventCount)} tone={report.eventCount === null ? "unavailable" : "healthy"} />
+            <HealthRow label="Missing capabilities" value={report.missingCapabilities.length === 0 ? "None" : String(report.missingCapabilities.length)} detail={report.missingCapabilities.join(", ") || undefined} tone={report.missingCapabilities.length === 0 ? "healthy" : "blocked"} />
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function focusProblems() {
+  const heading = document.getElementById(PROBLEMS_ID);
+  heading?.scrollIntoView?.({ block: "start" });
+  heading?.focus({ preventScroll: true });
+}
+
 export function SystemHealthDashboard({ onNavigate }: { onNavigate: Navigate }) {
-  const query = useDiagnostics();
+  const { query, vpnBlocked, refreshChecks } = useDiagnostics();
+  const dismissal = useIncidentDismissals();
+  const incidents = useIncidentReview(onNavigate, dismissal);
+  const issues = useOpenIssues(query.data);
+  const storage = useStorageCheck({ auto: false });
   if (query.isPending) return <LoadingHealth />;
   if (query.isError) return <LoadFailure message={(query.error as Error).message} retry={() => void query.refetch()} />;
 
   const report = query.data;
-  const tone = overallTone(report);
-  const actions = requiredActions(report);
+  const storageResult = storage.view.state === "done" ? storage.view.result : null;
+  const status = issues.status ?? report;
+  const reportTone = overallTone(status);
+  // An acknowledged failure stays in the count, but it needs no action.
+  const failedDownloads = (status.work.queue?.failed ?? 0) > 0 || issues.actions.some((action) => action.child === "downloads");
+  const baseTone = storageResult?.status === "error" ? "blocked"
+    : storageResult?.status === "warning" && reportTone === "healthy" ? "degraded" : reportTone;
+  const recent = incidentView(report, dismissal, incidents.open, ["#health-problems-heading"]);
+  const actions = [...requiredActions(status, recent, vpnBlocked), ...issues.actions];
+  if (storageResult && storageResult.status !== "ok") {
+    actions.push({
+      id: "database-storage",
+      title: storageResult.status === "error" ? "Database storage needs action" : "Database storage has warnings",
+      detail: storageResult.issues[0]?.message ?? storageSummary(storageResult),
+      area: "system",
+      child: "health",
+      label: "Show storage check",
+      tone: storageResult.status === "error" ? "blocked" : "degraded",
+      run: () => {
+        const row = document.getElementById(STORAGE_ROW_ID);
+        row?.scrollIntoView?.({ block: "center" });
+        row?.querySelector("button")?.focus({ preventScroll: true });
+      },
+    });
+  }
+  const summary = summarizeHealth(baseTone, actions, recent.total);
   const volume = report.storage.dataVolume;
   const pluginTone = (state: string): HealthTone => ["healthy", "running"].includes(state) ? "healthy" : state === "failed" ? "blocked" : "degraded";
   return (
     <Stack gap="md" className="system-health-console" data-testid="system-health-dashboard">
+      {incidents.dialog}
       <div className="health-toolbar" data-testid="health-toolbar">
         <div className="health-toolbar__state">
           <span>Overall</span>
-          <Status tone={tone} />
-          <small>{actions.length === 0 ? "No operator action required" : `${actions.length} problem${actions.length === 1 ? "" : "s"}`}</small>
+          <Status tone={summary.tone} />
+          <small>
+            {summary.faults.length > 0 ? summary.reason
+              : summary.incidents ? `No current problems · ${summary.reason}`
+                : "No operator action required"}
+          </small>
         </div>
-        <Button variant="default" size="compact-xs" onClick={() => void query.refetch()}>Refresh checks</Button>
+        <div className="health-toolbar__actions">
+          {summary.faults.length > 0 ? <Button variant="default" size="compact-xs" onClick={focusProblems}>View problems</Button>
+            : summary.incidents ? <Button variant="default" size="compact-xs" onClick={() => incidents.open(recent.incidents, true)}>Review incidents</Button>
+              : null}
+          <Button variant="default" size="compact-xs" onClick={() => { refreshChecks(); issues.refetch(); }}>Refresh checks</Button>
+        </div>
       </div>
 
+      <IncidentDismissalStatus dismissal={dismissal} />
       <ProblemsTable actions={actions} onNavigate={onNavigate} />
 
       <div className="health-groups">
@@ -451,30 +1180,40 @@ export function SystemHealthDashboard({ onNavigate }: { onNavigate: Navigate }) 
         </HealthGroup>
 
         <HealthGroup title="Storage and libraries" summary="Data-volume capacity and durable catalog counts.">
+          <DatabaseStorageRow view={storage.view} check={storage.check} />
           <HealthRow label="Tantalar data volume" value={formatBytes(volume.usedBytes)} detail={volume.unavailableReason ?? `${formatBytes(volume.freeBytes)} free of ${formatBytes(volume.totalBytes)}`} tone={volume.usedBytes === null ? "unavailable" : "healthy"} kind={volume.usedBytes === null ? "status" : "value"} />
           <HealthRow label="Configured libraries" value={report.libraries.configured === null ? "Unavailable" : String(report.libraries.configured)} detail={report.libraries.byKind ? `${report.libraries.byKind.movie} movie · ${report.libraries.byKind.series} series · ${report.libraries.byKind.mixed} mixed` : report.libraries.unavailableReason ?? undefined} tone={report.libraries.configured === null ? "unavailable" : report.libraries.configured === 0 ? "degraded" : "healthy"} kind={report.libraries.configured === null ? "status" : "value"} action={{ label: "Manage", run: () => onNavigate("media") }} />
-          <HealthRow label="Catalog" value={report.libraries.catalog ? `${report.libraries.catalog.items} titles` : "Unavailable"} detail={report.libraries.catalog ? `${report.libraries.catalog.files} files` : report.libraries.unavailableReason ?? undefined} tone={report.libraries.catalog ? "healthy" : "unavailable"} kind={report.libraries.catalog ? "value" : "status"} />
+          <HealthRow label="Catalog" value={report.libraries.catalog ? count(report.libraries.catalog.items, "title", "titles") : "Unavailable"} detail={report.libraries.catalog ? count(report.libraries.catalog.files, "file", "files") : report.libraries.unavailableReason ?? undefined} tone={report.libraries.catalog ? "healthy" : "unavailable"} kind={report.libraries.catalog ? "value" : "status"} />
           <HealthRow label="Known media size" value="Unavailable" detail={report.storage.catalogKnownBytesReason} tone="unavailable" kind="status" />
           <HealthRow label="Last library scan" value={formatDate(report.libraries.lastScanAt)} tone={report.libraries.lastScanAt ? "healthy" : "degraded"} />
         </HealthGroup>
 
         <HealthGroup title="Media pipeline" summary="Playback dependencies and durable playback evidence.">
-          <HealthRow label="FFmpeg transcoding" value={report.transcoder.ffmpegAvailable ? "Available" : "Missing"} detail={report.transcoder.ffmpegAvailable ? "Transcoding can be started when required." : "Only directly compatible files can play."} tone={report.transcoder.ffmpegAvailable ? "healthy" : "blocked"} kind="status" action={{ label: "Manage", run: () => onNavigate("playback") }} />
+          <HealthRow label="FFmpeg transcoding" value={report.transcoder.ffmpegAvailable ? "Available" : "Check failed"} detail={report.transcoder.ffmpegAvailable ? "Transcoding can be started when required." : ffmpegAdvice(report.transcoder.ffmpegStatus)} tone={report.transcoder.ffmpegAvailable ? "healthy" : "blocked"} kind="status" action={{ label: "Manage", run: () => onNavigate("playback") }} />
           <HealthRow label="Playback starts" value={report.work.playbackStarts === null ? "Unavailable" : String(report.work.playbackStarts)} detail="Durable lifetime count" tone={report.work.playbackStarts === null ? "unavailable" : "healthy"} kind={report.work.playbackStarts === null ? "status" : "value"} />
           <HealthRow label="Active streams" value={report.work.activeStreams === null ? "Unavailable" : String(report.work.activeStreams)} detail={report.work.activeStreamsReason ?? "Current serving sessions"} tone={report.work.activeStreams === null ? "unavailable" : "healthy"} kind={report.work.activeStreams === null ? "status" : "value"} action={{ label: "Manage", run: () => onNavigate("playback") }} />
           <HealthRow label="Active transcodes" value={report.work.activeTranscodes === null ? "Unavailable" : String(report.work.activeTranscodes)} detail={report.work.activeTranscodesReason ?? "Current FFmpeg workers"} tone={report.work.activeTranscodes === null ? "unavailable" : "healthy"} kind={report.work.activeTranscodes === null ? "status" : "value"} action={{ label: "Manage", run: () => onNavigate("playback") }} />
         </HealthGroup>
 
         <HealthGroup title="Acquisition and network" summary="Queue state and mounted search, download and protection capabilities.">
-          <HealthRow label="Download queue" value={report.work.queue ? `${report.work.queue.downloading} active` : "Unavailable"} detail={report.work.queue ? `${report.work.queue.queued} queued · ${report.work.queue.paused} paused · ${report.work.queue.failed} failed` : report.work.queueUnavailableReason ?? undefined} tone={!report.work.queue ? "unavailable" : report.work.queue.failed > 0 ? "degraded" : "healthy"} kind={report.work.queue ? "value" : "status"} action={{ label: "Open queue", run: () => onNavigate("acquisition", "downloads") }} />
+          <HealthRow label="Download queue" value={report.work.queue ? `${report.work.queue.downloading} active` : "Unavailable"} detail={report.work.queue ? `${report.work.queue.queued} queued · ${report.work.queue.paused} paused · ${report.work.queue.failed} failed` : report.work.queueUnavailableReason ?? undefined} tone={!report.work.queue ? "unavailable" : failedDownloads ? "degraded" : "healthy"} kind={report.work.queue ? "value" : "status"} action={{ label: "Open queue", run: () => onNavigate("acquisition", "downloads") }} />
           <HealthRow label="Indexers" value={report.capabilities.indexerMounted ? "Mounted" : "Not mounted"} tone={report.capabilities.indexerMounted ? "healthy" : "blocked"} kind="status" action={{ label: "Configure", run: () => onNavigate("acquisition", "indexers") }} />
-          <HealthRow label="Native torrent" value={report.capabilities.torrentEngineMounted ? "Mounted" : "Not mounted"} detail="Mounted does not imply configured or network-ready." tone={report.capabilities.torrentEngineMounted ? "healthy" : "blocked"} kind="status" action={{ label: "Configure", run: () => onNavigate("acquisition", "torrent") }} />
-          <HealthRow label="Native Usenet" value={report.capabilities.usenetEngineMounted ? "Mounted" : "Not mounted"} detail="Mounted does not imply configured or account-ready." tone={report.capabilities.usenetEngineMounted ? "healthy" : "blocked"} kind="status" action={{ label: "Configure", run: () => onNavigate("acquisition", "usenet") }} />
-          <HealthRow label="VPN binding" value={report.capabilities.vpnMounted ? "Mounted" : "Not mounted"} detail="This reports capability presence, not tunnel enforcement." tone={report.capabilities.vpnMounted ? "healthy" : "blocked"} kind="status" action={{ label: "Review", run: () => onNavigate("acquisition", "vpn") }} />
+          {(["torrent", "usenet"] as const).map(client => {
+            const mounted = client === "torrent" ? report.capabilities.torrentEngineMounted : report.capabilities.usenetEngineMounted;
+            const blocked = vpnBlocked[client];
+            return <HealthRow key={client} label={client === "torrent" ? "Native torrent" : "Native Usenet"}
+              value={blocked ? "Waiting for VPN" : mounted ? "Mounted" : "Not mounted"}
+              detail={blocked ? "The downloader needs the VPN to start." : mounted ? "Check the downloader settings for connection details." : "Check the downloader settings and plugin status."}
+              tone={mounted ? "healthy" : "blocked"} kind="status"
+              action={{ label: blocked ? "Open VPN" : "Configure", run: () => onNavigate("acquisition", blocked ? "vpn" : client) }} />;
+          })}
+          {vpnBlocked.usenet || vpnBlocked.torrent
+            ? <HealthRow label="VPN binding" value="Blocked" detail="The VPN manager is running, but the tunnel is down." tone="blocked" kind="status" action={{ label: "Review", run: () => onNavigate("acquisition", "vpn") }} />
+            : <HealthRow label="VPN binding" value={report.capabilities.vpnMounted ? "Mounted" : "Not mounted"} detail="This reports capability presence, not tunnel enforcement." tone={report.capabilities.vpnMounted ? "healthy" : "blocked"} kind="status" action={{ label: "Review", run: () => onNavigate("acquisition", "vpn") }} />}
         </HealthGroup>
 
-        <HealthGroup title="Extensions" summary="Human names first; technical identities remain available on demand.">
-          {report.plugins.length === 0 ? <HealthRow label="Mounted extensions" value="None" tone="blocked" kind="status" action={{ label: "Extensions", run: () => onNavigate("extensions") }} /> : report.plugins.map((plugin) => (
+        <HealthGroup title="Plugins" summary="Human names first; technical identities remain available on demand.">
+          {report.plugins.length === 0 ? <HealthRow label="Mounted plugins" value="None" tone="blocked" kind="status" action={{ label: "Plugins", run: () => onNavigate("extensions") }} /> : report.plugins.map((plugin) => (
             <HealthRow
               key={plugin.id}
               label={humanize(plugin.id)}
@@ -482,35 +1221,21 @@ export function SystemHealthDashboard({ onNavigate }: { onNavigate: Navigate }) 
               tone={pluginTone(plugin.state)}
               kind="status"
               action={{ label: "Manage", run: () => onNavigate("extensions") }}
-              detail={(
-                <div className="health-extension-detail">
-                  <span>{plugin.restarts} restart{plugin.restarts === 1 ? "" : "s"}</span>
-                  <details><summary>Technical details</summary><code>{plugin.id}</code><span>v{plugin.version}</span><span>{plugin.provides.join(", ") || "No declared capabilities"}</span></details>
-                </div>
-              )}
+              detail={<ExtensionDetail plugin={plugin} />}
             />
           ))}
         </HealthGroup>
 
-        <HealthGroup title="Recent incidents" summary="Latest durable plugin, download, import and browser-client failures.">
-          {report.incidentsUnavailableReason ? <HealthRow label="Incident history" value="Unavailable" detail={report.incidentsUnavailableReason} tone="unavailable" kind="status" /> : report.recentIncidents.length === 0 ? <HealthRow label="Incident history" value="Clear" detail="No recent incident records were found." kind="status" /> : report.recentIncidents.map((incident) => (
-            <HealthRow key={incident.id} label={humanize(incident.type)} value="Incident" detail={`${incident.subject ?? "No affected subject recorded"} · ${formatDate(incident.occurredAt)}`} tone="degraded" kind="status" action={{ label: "Audit", run: () => onNavigate("audit", "log") }} />
-          ))}
+        <HealthGroup title="Recent incidents" summary={recent.total > recent.incidents.length ? `The newest ${recent.incidents.length} of ${recent.total} incidents from the past seven days.` : "Incidents from the past seven days that you have not dismissed."}
+          action={recent.total > 1 && <DismissAllIncidents incidents={recent.incidents} total={recent.total} dismissal={dismissal} className="health-section-action" focusTo={["#health-recent-incidents"]} />}>
+          {report.incidentsUnavailableReason ? <HealthRow label="Incident history" value="Unavailable" detail={report.incidentsUnavailableReason} tone="unavailable" kind="status" /> : recent.incidents.length === 0 ? <HealthRow label="Incident history" value="Clear" detail="No incidents need review." kind="status" /> : (
+            <IncidentRows incidents={recent.incidents} dismissal={dismissal} onView={(incident) => incidents.open([incident])} />
+          )}
         </HealthGroup>
       </div>
 
-      <details className="health-advanced">
-        <summary>Advanced diagnostics</summary>
-        <div className="health-table" role="table" aria-label="Advanced diagnostics">
-          <HealthTableHeader />
-          <div role="rowgroup">
-            <HealthRow label="Tantalar" value={report.versions.tantalar.label} detail={report.versions.tantalar.version} />
-            <HealthRow label="Runtime" value={report.versions.node} detail={`${report.versions.platform} · ${report.versions.arch}`} />
-            <HealthRow label="Recorded events" value={report.eventCount === null ? "Unavailable" : String(report.eventCount)} tone={report.eventCount === null ? "unavailable" : "healthy"} />
-            <HealthRow label="Missing capabilities" value={report.missingCapabilities.length === 0 ? "None" : String(report.missingCapabilities.length)} detail={report.missingCapabilities.join(", ") || undefined} tone={report.missingCapabilities.length === 0 ? "healthy" : "blocked"} />
-          </div>
-        </div>
-      </details>
+      <AdvancedDiagnostics report={report} />
+      <SupportBundle />
     </Stack>
   );
 }

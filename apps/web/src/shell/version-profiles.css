@@ -1,0 +1,80 @@
+/* One short table for all version profiles. The built-in Default is a plain row, not a panel. */
+.tantalar-version-intro {
+  text-wrap: pretty;
+}
+
+.tantalar-version-table {
+  --table-border-color: var(--tantalar-color-border, #2c3143);
+}
+
+.tantalar-version-table :is(th, td) {
+  padding: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 5);
+}
+
+.tantalar-version-table tbody tr {
+  height: calc(var(--tantalar-space-unit, 4px) * 12);
+}
+
+.tantalar-version-table thead th {
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+/* A long name wraps, but a short one such as "Default" never breaks inside the word. */
+.tantalar-version-table tbody th {
+  min-width: 5rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tantalar-version-library {
+  overflow-wrap: anywhere;
+}
+
+.tantalar-version-library[data-inherited],
+.tantalar-version-library--folded {
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+}
+
+.tantalar-version-library--folded {
+  display: none;
+}
+
+.tantalar-version-table :is(th, td):last-child {
+  width: 1%;
+  padding-inline-start: 0;
+  text-align: end;
+  white-space: nowrap;
+}
+
+.tantalar-version-quality {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tantalar-space-unit, 4px) calc(var(--tantalar-space-unit, 4px) * 2);
+}
+
+@media (max-width: 40em) {
+  .tantalar-version-table :is(th, td) {
+    padding-inline: calc(var(--tantalar-space-unit, 4px) * 3);
+  }
+
+  /* The library moves under the quality, so the table fits without scrolling. */
+  .tantalar-version-library {
+    display: none;
+  }
+
+  .tantalar-version-library--folded {
+    display: block;
+    margin-top: var(--tantalar-space-unit, 4px);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (pointer: coarse) {
+  .tantalar-version-actions .mantine-Button-root {
+    min-height: 44px;
+  }
+}

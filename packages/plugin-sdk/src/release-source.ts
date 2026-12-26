@@ -1,10 +1,67 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import type { LookupFunction } from "node:net";
 import { join } from "node:path";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { DownloadClientError } from "@tantalar/contracts";
+import { isPrivateLiteral, isPublicAddress, publicLookup } from "./public-address.js";
 
-/** Call only after the client's VPN gate. Private HTTP indexers are supported. */
-export async function cacheReleaseSource(source: string, root: string, extension: ".nzb" | ".torrent", maxBytes: number): Promise<string> {
+const DECODERS = { gzip: gunzipSync, "x-gzip": gunzipSync, br: brotliDecompressSync } as const;
+const tooLarge = () => new DownloadClientError("invalid_request", "Indexer release file exceeds the metadata size limit.");
+
+/** One request without redirects. The body of an answer other than 2xx is not read. */
+function get(url: URL, lookup: LookupFunction | undefined, maxBytes: number, signal: AbortSignal): Promise<{ response: http.IncomingMessage; address: string; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    let answered = false;
+    const call = (url.protocol === "https:" ? https : http).get(url, {
+      headers: { "user-agent": "Mozilla/5.0 (compatible; Tantalar)", accept: "*/*", "accept-encoding": "gzip, br" },
+      lookup, signal, agent: false,
+    }, (response) => {
+      answered = true;
+      const address = response.socket.remoteAddress ?? "";
+      const status = response.statusCode ?? 0;
+      if (status < 200 || status > 299) {
+        resolve({ response, address, body: Buffer.alloc(0) });
+        call.destroy();
+        return;
+      }
+      const stop = () => { reject(tooLarge()); call.destroy(); };
+      if (Number(response.headers["content-length"]) > maxBytes) return stop();
+      const chunks: Buffer[] = [];
+      let size = 0;
+      response.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > maxBytes) stop();
+        else chunks.push(chunk);
+      });
+      response.on("error", reject);
+      response.on("end", () => resolve({ response, address, body: Buffer.concat(chunks) }));
+    });
+    call.on("error", reject);
+    // An answer that changes the protocol gives no response and no error.
+    call.on("close", () => { if (!answered) reject(new Error("no answer")); });
+  });
+}
+
+function decode(body: Buffer, encoding: string | undefined, maxBytes: number): Buffer {
+  const decoder = DECODERS[encoding?.toLowerCase() as keyof typeof DECODERS];
+  if (!decoder) return body;
+  try {
+    return decoder(body, { maxOutputLength: maxBytes });
+  } catch (error) {
+    throw (error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE" ? tooLarge() : error;
+  }
+}
+
+/**
+ * Call only after the client's VPN gate. The source can be an indexer on the home
+ * network. A redirect can lead there only from such an indexer to its own name, so
+ * that a site cannot send a request into the home network. `publicOnly` also
+ * closes the home network for the source.
+ */
+export async function cacheReleaseSource(source: string, root: string, extension: ".nzb" | ".torrent", maxBytes: number, publicOnly = false): Promise<string> {
   if (!root || !lstatSync(root).isDirectory() || lstatSync(root).isSymbolicLink()) {
     throw new DownloadClientError("blocked", "configured download root is not a regular directory");
   }
@@ -12,40 +69,27 @@ export async function cacheReleaseSource(source: string, root: string, extension
   let body: Buffer | undefined;
   try {
     let url = new URL(source);
+    let homeName = publicOnly ? null : url.hostname;
     for (let redirects = 0; redirects <= 3; redirects++) {
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("invalid URL");
-      const response = await fetch(url, { redirect: "manual", signal });
-      if ([301, 302, 303, 307, 308].includes(response.status)) {
-        await response.body?.cancel();
-        const location = response.headers.get("location");
+      const mustBePublic = url.hostname !== homeName;
+      if (mustBePublic && isPrivateLiteral(url.hostname)) throw new Error("private address");
+      const answer = await get(url, mustBePublic ? publicLookup() : undefined, maxBytes, signal);
+      const status = answer.response.statusCode ?? 0;
+      if (!answer.address || isPublicAddress(answer.address.replace(/^::ffff:/i, ""))) homeName = null;
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        const location = answer.response.headers.location;
         if (!location) throw new Error("missing redirect");
         const next = new URL(location, url);
+        if (extension === ".torrent" && next.protocol === "magnet:" && next.href.startsWith("magnet:?")) {
+          return next.href;
+        }
         if (url.protocol === "https:" && next.protocol !== "https:") throw new Error("insecure redirect");
         url = next;
         continue;
       }
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new DownloadClientError("unavailable", `Indexer release fetch failed (HTTP ${response.status}).`);
-      }
-      if (!response.body || Number(response.headers.get("content-length")) > maxBytes) {
-        await response.body?.cancel();
-        throw new DownloadClientError("invalid_request", "Indexer release file exceeds the metadata size limit.");
-      }
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      const reader = response.body.getReader();
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        size += chunk.value.byteLength;
-        if (size > maxBytes) {
-          await reader.cancel();
-          throw new DownloadClientError("invalid_request", "Indexer release file exceeds the metadata size limit.");
-        }
-        chunks.push(chunk.value);
-      }
-      body = Buffer.concat(chunks);
+      if (status < 200 || status > 299) throw new DownloadClientError("unavailable", `Indexer release fetch failed (HTTP ${status}).`);
+      body = decode(answer.body, answer.response.headers["content-encoding"], maxBytes);
       break;
     }
     if (!body?.length) throw new Error("empty response or redirect limit");
@@ -64,6 +108,6 @@ export async function cacheReleaseSource(source: string, root: string, extension
     const stat = lstatSync(path);
     if (stat.isSymbolicLink() || !stat.isFile() || stat.size !== body.length || !readFileSync(path).equals(body)) throw new DownloadClientError("blocked", "release cache file failed verification");
   }
-  // ponytail: keep bounded source files for durable retry; add reference-based cleanup when cache size requires it.
+  // Limit: keep bounded source files for durable retry; add reference-based cleanup when cache size requires it.
   return path;
 }

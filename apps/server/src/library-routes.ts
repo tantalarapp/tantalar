@@ -1,10 +1,11 @@
 /**
- * Wave 3 (TAN-020/021) HTTP surface: /api/v1/libraries.
+ * HTTP surface: /api/v1/libraries.
  *
  * Guard chain (wired by http.ts, same discipline as admin routes):
  *  - every route requires authentication;
  *  - ALL mutations are admin-only and CSRF-checked for cookie sessions;
- *  - reads are available to any signed-in user.
+ *  - a viewer reads only the granted libraries, without folder paths;
+ *  - the files of the libraries are admin-only.
  *
  * Removal semantics mirror the service: DELETE /libraries/:id removes only
  * the definition; media deletion is a separate POST .../media/delete with
@@ -13,6 +14,9 @@
 import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
 import { LibraryError, type LibraryService } from "./library.js";
+import { browseFolders, FolderBrowseError, mediaRootsFromEnv } from "./library-folders.js";
+import type { LibraryScans } from "./library-scans.js";
+import type { CatalogRematch, RematchStatus } from "./catalog-rematch.js";
 
 export interface LibraryDeps {
   service: LibraryService;
@@ -24,15 +28,27 @@ export interface LibraryDeps {
     request: unknown,
     reply: unknown,
   ) => Promise<{ userId: string; role: string } | null>;
+  /** Library IDs that an administrator granted to this user. */
+  grantedLibraries: (userId: string) => Promise<readonly string[]>;
   csrfOk: (request: { method?: string; headers?: Record<string, unknown> }) => boolean;
+  /** Trusted folders the admin folder browser may list. Default: TANTALAR_MEDIA_ROOTS or /media. */
+  mediaRoots?: () => readonly string[];
+  /** Background scans. Absent when the server runs without a scheduler. */
+  scans?: LibraryScans;
+  /** Writes an entry about a library to the audit log. */
+  audit?: (userId: string, action: string, libraryId: string, detail: Record<string, unknown>) => Promise<void>;
+  /** Admin retry of automatic matching. Absent without a kernel. */
+  rematch?: Pick<CatalogRematch, "status" | "start">;
 }
 
-const CreateBody = Type.Object({
+const LibraryFields = {
   name: Type.String({ minLength: 1, maxLength: 120 }),
   rootPath: Type.String({ minLength: 1 }),
   kind: Type.Union([Type.Literal("series"), Type.Literal("movie"), Type.Literal("mixed")]),
-});
-const EditBody = Type.Partial(CreateBody);
+};
+/** `scan: true` starts a background scan after the library is saved. */
+const CreateBody = Type.Object({ ...LibraryFields, scan: Type.Optional(Type.Boolean()) });
+const EditBody = Type.Partial(Type.Object(LibraryFields));
 const EnabledBody = Type.Object({ enabled: Type.Boolean() });
 const MediaDeleteBody = Type.Object({ confirmDelete: Type.Boolean() });
 
@@ -48,25 +64,52 @@ function statusOf(err: unknown): number {
   return typeof code === "number" ? code : 500;
 }
 
+const SCAN_RUNNING = "A scan of this library is running. Wait for it to finish, then try again.";
+
 export function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): void {
   const id = (request: Req): string => String((request.params as { id?: string } | undefined)?.["id"] ?? "");
+  /** Removing a library or changing its root or type is unsafe while a scan runs. */
+  const scanRunning = async (libraryId: string): Promise<boolean> =>
+    deps.scans ? deps.scans.isRunning(libraryId) : deps.service.isBusy(libraryId);
+
+  /** An administrator sees each library. A viewer sees the granted, enabled ones without their folder paths. */
+  const visibleLibraries = async (auth: { userId: string; role: string }) => {
+    const libraries = await deps.service.list();
+    if (auth.role === "admin") return libraries;
+    const granted = new Set(await deps.grantedLibraries(auth.userId));
+    return libraries.filter(library => library.enabled && granted.has(library.id)).map(({ rootPath: _rootPath, ...library }) => library);
+  };
+  /** A library that the user may not see answers like one that does not exist. */
+  const visibleLibrary = async (auth: { userId: string; role: string }, libraryId: string) => {
+    const library = (await visibleLibraries(auth)).find(entry => entry.id === libraryId);
+    if (!library) throw Object.assign(new Error("unknown library"), { statusCode: 404 });
+    return library;
+  };
 
   app.get("/api/v1/libraries", async (request: any, reply: any) => {
     const auth = await deps.requireUser(request, reply);
     if (!auth) return;
-    return { libraries: await deps.service.list() };
+    return { libraries: await visibleLibraries(auth) };
   });
 
   app.post("/api/v1/libraries", { schema: { body: CreateBody } }, async (request: any, reply: any) => {
     const auth = await deps.requireAdmin(request, reply);
     if (!auth) return;
     if (!deps.csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
-    const body = request.body as { name: string; rootPath: string; kind: "series" | "movie" | "mixed" };
+    const { scan, ...body } = request.body as { name: string; rootPath: string; kind: "series" | "movie" | "mixed"; scan?: boolean };
+    let record;
     try {
-      const record = await deps.service.create(body);
-      return reply.code(201).send({ library: record });
+      record = await deps.service.create(body);
     } catch (err) {
       return reply.code(statusOf(err)).send({ error: (err as Error).message });
+    }
+    if (!scan || !deps.scans) return reply.code(201).send({ library: record });
+    // The library is saved. A scan that cannot start is reported, not an error.
+    try {
+      return reply.code(201).send({ library: record, scan: (await deps.scans.start(record.id)).scan });
+    } catch (err) {
+      request.log?.warn?.({ err, libraryId: record.id }, "library scan did not start after create");
+      return reply.code(201).send({ library: record, scanError: "Tantalar saved the library but could not start its scan. Start the scan again." });
     }
   });
 
@@ -74,7 +117,7 @@ export function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): 
     const auth = await deps.requireUser(request, reply);
     if (!auth) return;
     try {
-      return { library: await deps.service.get(id(request)) };
+      return { library: await visibleLibrary(auth, id(request)) };
     } catch (err) {
       return reply.code(statusOf(err)).send({ error: (err as Error).message });
     }
@@ -84,6 +127,10 @@ export function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): 
     const auth = await deps.requireAdmin(request, reply);
     if (!auth) return;
     if (!deps.csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
+    const patch = request.body as { rootPath?: string; kind?: string };
+    if ((patch.rootPath !== undefined || patch.kind !== undefined) && (await scanRunning(id(request)))) {
+      return reply.code(409).send({ error: SCAN_RUNNING, code: "scan_running" });
+    }
     try {
       const library = await deps.service.edit(id(request), request.body as Record<string, never>);
       return { library };
@@ -109,6 +156,7 @@ export function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): 
     const auth = await deps.requireAdmin(request, reply);
     if (!auth) return;
     if (!deps.csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
+    if (await scanRunning(id(request))) return reply.code(409).send({ error: SCAN_RUNNING, code: "scan_running" });
     try {
       return await deps.service.remove(id(request));
     } catch (err) {
@@ -122,6 +170,7 @@ export function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): 
     if (!auth) return;
     if (!deps.csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
     const body = request.body as { confirmDelete: boolean };
+    if (await scanRunning(id(request))) return reply.code(409).send({ error: SCAN_RUNNING, code: "scan_running" });
     try {
       return await deps.service.removeMedia(id(request), body.confirmDelete);
     } catch (err) {
@@ -129,11 +178,35 @@ export function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): 
     }
   });
 
+  // Admin folder browser for choosing a library root. Lists directories only,
+  // and only below the trusted media roots (see library-folders.ts).
+  app.get("/api/v1/libraries/folders", async (request: any, reply: any) => {
+    const auth = await deps.requireAdmin(request, reply);
+    if (!auth) return;
+    const path = request.query?.["path"];
+    const search = request.query?.["q"];
+    if ((path !== undefined && typeof path !== "string") || (search !== undefined && typeof search !== "string")) {
+      return reply.code(400).send({ error: "Send one path and one search.", code: "invalid_path" });
+    }
+    const roots = deps.mediaRoots?.() ?? mediaRootsFromEnv(process.env["TANTALAR_MEDIA_ROOTS"]);
+    try {
+      return await browseFolders(roots, path, search);
+    } catch (err) {
+      if (err instanceof FolderBrowseError) {
+        return reply.code(err.statusCode).send({ error: err.message, code: err.code });
+      }
+      request.log?.error?.({ err }, "library folder browse failed");
+      return reply.code(500).send({ error: "Tantalar could not list folders.", code: "unavailable" });
+    }
+  });
+
   app.get("/api/v1/libraries/validate", async (request: any, reply: any) => {
     const auth = await deps.requireAdmin(request, reply);
     if (!auth) return;
     try {
-      return { results: await deps.service.validate(request.query?.["libraryId"]) };
+      // `scope=root`: check the root folders only, without a check of each catalogued file.
+      const rootOnly = request.query?.["scope"] === "root";
+      return { results: await deps.service.validate(request.query?.["libraryId"], undefined, { rootOnly }) };
     } catch (err) {
       return reply.code(statusOf(err)).send({ error: (err as Error).message });
     }
@@ -144,25 +217,87 @@ export function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): 
     if (!auth) return;
     if (!deps.csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
     try {
-      return await deps.service.rescan(id(request));
+      const { missing: _missing, ...result } = await deps.service.rescan(id(request));
+      return result;
     } catch (err) {
       return reply.code(statusOf(err)).send({ error: (err as Error).message });
     }
+  });
+
+  // Background scan: returns after the run record exists, never after the scan.
+  // `removeMissingTitles` is the `list` of missing files that the administrator saw and confirmed as deleted.
+  app.post("/api/v1/libraries/:id/scan", async (request: any, reply: any) => {
+    const auth = await deps.requireAdmin(request, reply);
+    if (!auth) return;
+    if (!deps.csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
+    if (!deps.scans) return reply.code(503).send({ error: "Background scans are not available on this server." });
+    const list: unknown = request.body?.removeMissingTitles;
+    if (list !== undefined && (typeof list !== "string" || !list)) return reply.code(400).send({ error: "removeMissingTitles must be the list of a scan." });
+    try {
+      const last = list === undefined ? undefined : await deps.scans.status(id(request));
+      if (last && last.state !== "running" && last.missing?.list !== list) return reply.code(409).send({ error: "The list of missing titles changed. Look at the new list." });
+      const result = await deps.scans.start(id(request), list);
+      if (last && result.started) await deps.audit?.(auth.userId, "library.missing-titles.removed", id(request), { titles: last.missing?.titles });
+      return reply.code(202).send(result);
+    } catch (err) {
+      return reply.code(statusOf(err)).send({ error: (err as Error).message });
+    }
+  });
+
+  /** Latest scan of each library. Admin only: outcomes and errors can name paths. */
+  app.get("/api/v1/libraries/scans", async (request: any, reply: any) => {
+    const auth = await deps.requireAdmin(request, reply);
+    if (!auth) return;
+    if (!deps.scans) return { scans: [] };
+    return { scans: await deps.scans.list() };
   });
 
   app.get("/api/v1/libraries/:id/free-space", async (request: any, reply: any) => {
     const auth = await deps.requireUser(request, reply);
     if (!auth) return;
     try {
-      await deps.service.get(id(request)); // 404 when unknown
+      await visibleLibrary(auth, id(request)); // 404 when unknown
       return deps.service.freeSpace(id(request));
     } catch (err) {
       return reply.code(statusOf(err)).send({ error: (err as Error).message });
     }
   });
 
+  // Retry automatic matching of unmatched files in enabled libraries. Administrators only.
+  // Anchor the browser countdown to the same clock as the retry deadline.
+  const progress = (status: RematchStatus) => status.state === "running" ? { ...status, serverNow: Date.now() } : status;
+  app.get("/api/v1/catalog/rematch", async (request: any, reply: any) => {
+    const auth = await deps.requireAdmin(request, reply);
+    if (!auth) return;
+    if (!deps.rematch) return reply.code(503).send({ error: "Matching retry is unavailable." });
+    return progress(await deps.rematch.status(request.query.progress !== "1"));
+  });
+
+  app.post("/api/v1/catalog/rematch", async (request: any, reply: any) => {
+    const auth = await deps.requireAdmin(request, reply);
+    if (!auth) return;
+    if (!deps.csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
+    if (!deps.rematch) return reply.code(503).send({ error: "Matching retry is unavailable." });
+    const { started, status } = await deps.rematch.start();
+    return reply.code(started ? 202 : 200).send(progress(status));
+  });
+
+  // One catalog file, so a file issue can open the same match pane as the file grid. Administrators only.
+  app.get("/api/v1/catalog/items/:fileId", async (request: any, reply: any) => {
+    const auth = await deps.requireAdmin(request, reply);
+    if (!auth) return;
+    try {
+      const record = await deps.service.catalogFile((request.params as { fileId: string }).fileId);
+      const { sourceHash: _sourceHash, ...item } = record;
+      return { item: { ...item, matched: !record.itemKey.startsWith("existing:") } };
+    } catch (err) {
+      return reply.code(statusOf(err)).send({ error: (err as Error).message });
+    }
+  });
+
+  // Each row has a file name and a folder path. Administrators only.
   app.get("/api/v1/catalog", async (request: any, reply: any) => {
-    const auth = await deps.requireUser(request, reply);
+    const auth = await deps.requireAdmin(request, reply);
     if (!auth) return;
     return { items: await deps.service.catalogList(request.query?.["libraryId"]) };
   });

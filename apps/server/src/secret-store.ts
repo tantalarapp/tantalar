@@ -24,7 +24,10 @@ export class SecretStore {
 
   async get(owner: string, ref: string): Promise<string | null> {
     const document = await this.#read();
-    return document.secrets[owner]?.[ref] ?? null;
+    // Own keys only: a reference such as "constructor" must not read Object.prototype.
+    const values = Object.hasOwn(document.secrets, owner) ? document.secrets[owner] : undefined;
+    const value: unknown = values && Object.hasOwn(values, ref) ? values[ref] : undefined;
+    return typeof value === "string" ? value : null;
   }
 
   async has(owner: string, ref: string): Promise<boolean> {

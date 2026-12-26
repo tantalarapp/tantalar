@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ConfigurationBackup, ConfigurationImport } from "../src/components/ConfigurationBackup";
@@ -15,7 +15,6 @@ beforeEach(() => {
   cleanup(); vi.clearAllMocks();
   window.matchMedia = vi.fn().mockImplementation(query => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
   mock.backupSettings.mockResolvedValue(settings);
-  vi.spyOn(window, "confirm").mockReturnValue(true);
 });
 
 it("shows saved daily settings and persists an operator's changes", async () => {
@@ -35,6 +34,10 @@ it("validates an uploaded file and shows a persistent restart requirement", asyn
   Object.defineProperty(file, "text", { value: async () => '{"format":"tantalar-configuration"}' });
   fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
   fireEvent.click(screen.getByRole("button", { name: "Validate and import" }));
+  const dialog = await screen.findByRole("dialog", { name: "Replace this server's configuration?" });
+  expect(mock.importConfiguration).not.toHaveBeenCalled();
+  expect(document.activeElement?.textContent).toBe("Cancel");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Validate and import" }));
   await waitFor(() => expect(mock.importConfiguration).toHaveBeenCalledWith({ format: "tantalar-configuration" }));
   await screen.findByText("Restart required");
   fireEvent.click(screen.getByRole("button", { name: "Cancel pending import" }));
@@ -48,6 +51,7 @@ it("keeps malformed-file errors beside the import control", async () => {
   Object.defineProperty(file, "text", { value: async () => "invalid" });
   fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
   fireEvent.click(screen.getByRole("button", { name: "Validate and import" }));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Validate and import" }));
   await screen.findByText("Select a valid Tantalar configuration JSON file.");
   expect(mock.importConfiguration).not.toHaveBeenCalled();
 });

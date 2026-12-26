@@ -11,3 +11,6 @@ test-results/
 playwright-report/
 coverage/
 artifacts/
+
+# Docs site artifact unpacked for deployment
+docs-site/site/

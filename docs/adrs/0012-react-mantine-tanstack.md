@@ -1,7 +1,6 @@
 # ADR-0012 — Web UI: React, Mantine, TanStack stack
 
-Status: Accepted · 2026-08-22 · Phase 0
-Locked decision from the Tantalar implementation graph.
+Status: Accepted · 2026-08-22
 
 ## Context
 
@@ -13,4 +12,4 @@ React + Mantine + TanStack Router + TanStack Query + TanStack Table. Shared desi
 
 ## Consequences
 
-Builders implement against this contract without inventing alternatives. Changing this decision requires a superseding ADR.
+Changing this decision requires a superseding ADR.

@@ -131,10 +131,14 @@
 .tantalar-preset-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  /* Every card has the same size, also when a long name wraps. */
+  grid-auto-rows: 1fr;
   gap: 0.75rem;
 }
 
 .tantalar-preset {
+  position: relative;
+  overflow: hidden;
   min-width: 0;
   display: grid;
   gap: 0.5rem;
@@ -155,7 +159,37 @@
 
 .tantalar-preset[data-active] {
   border-color: var(--tantalar-color-primary, #4d8df6);
-  box-shadow: 0 0 0 1px var(--tantalar-color-primary, #4d8df6);
+}
+
+/* Selected and focus rings sit on an overlay above the sample, so the sample
+   cannot cover part of them, and inside the card, so no card grows and no
+   clipping parent cuts them. Focus uses the text colour; on the selected card
+   it sits inside the accent ring, so both stay visible. */
+.tantalar-preset-grid .tantalar-preset:focus-visible {
+  /* Forced colours can hide box shadows. Keep a system focus outline there. */
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+}
+
+.tantalar-preset[data-active]::after,
+.tantalar-preset:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.tantalar-preset[data-active]::after {
+  box-shadow: inset 0 0 0 2px var(--tantalar-color-primary, #4d8df6);
+}
+
+.tantalar-preset:focus-visible::after {
+  box-shadow: inset 0 0 0 2px var(--tantalar-color-text, #eef0f6);
+}
+
+.tantalar-preset[data-active]:focus-visible::after {
+  box-shadow: inset 0 0 0 2px var(--tantalar-color-primary, #4d8df6), inset 0 0 0 4px var(--tantalar-color-text, #eef0f6);
 }
 
 /* Miniature interface mock. Colours come inline from each preset's tokens so
@@ -251,7 +285,8 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 0.5rem;
-  padding-inline: 0.15rem;
+  /* Keep the label clear of the 2px selected ring. */
+  padding: 0 0.5rem 0.5rem;
 }
 
 .tantalar-preset__name {
@@ -729,4 +764,60 @@ button.tantalar-color-row {
   .tantalar-color-row__chevron {
     transition: none;
   }
+}
+
+/* ---- Guided setup ---------------------------------------------------------- */
+/* Setup sits in a narrow panel, so every part stacks in one column. */
+
+.tantalar-appearance-settings[data-variant="setup"] {
+  gap: 1.25rem;
+}
+
+/* Flow in source order. Grid areas would keep gaps for the closed editor. */
+.tantalar-appearance-settings[data-variant="setup"] .tantalar-appearance-layout {
+  grid-template-areas: none;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+}
+
+.tantalar-appearance-settings[data-variant="setup"] .tantalar-appearance-layout > *,
+.tantalar-appearance-settings[data-variant="setup"] .tantalar-appearance-main > * {
+  grid-area: auto;
+}
+
+.tantalar-appearance-settings[data-variant="setup"] .tantalar-appearance-aside {
+  position: static;
+}
+
+.tantalar-appearance-settings[data-variant="setup"] .tantalar-preset-grid {
+  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+}
+
+/* Shorter samples keep Continue in view on a laptop screen. */
+.tantalar-appearance-settings[data-variant="setup"] .tantalar-preset__mock {
+  aspect-ratio: 9 / 4;
+}
+
+/* The mode goes under the name, so a long name has the full width of the card. */
+.tantalar-appearance-settings[data-variant="setup"] .tantalar-preset__meta {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  padding-inline: 0.25rem;
+}
+
+/* Long names wrap. Each label stays directly under its sample. */
+.tantalar-appearance-settings[data-variant="setup"] .tantalar-preset {
+  align-content: start;
+}
+
+.tantalar-appearance-settings[data-variant="setup"] .tantalar-preset__name {
+  font-size: 0.8125rem;
+  white-space: normal;
+}
+
+.tantalar-appearance-make {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }

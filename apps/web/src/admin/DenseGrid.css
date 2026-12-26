@@ -42,20 +42,53 @@
   background: color-mix(in srgb, var(--tantalar-color-primary) 11%, transparent);
 }
 
+/* Toolbar: search fills the first row; sort, customize and layout stay one tap away beside it. */
 .tantalar-dense-grid__toolbar {
-  min-height: 2.25rem;
-  align-items: flex-start;
+  --tantalar-explorer-gap: calc(var(--tantalar-space-unit, 4px) * 2);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tantalar-explorer-gap);
+  margin-bottom: calc(var(--tantalar-space-unit, 4px) * 3);
 }
-
 .tantalar-explorer { min-width: 0; width: 100%; }
-.tantalar-explorer__search { width: 15rem; max-width: 100%; }
-.tantalar-explorer__controls { flex: 1; justify-content: flex-end; }
-.tantalar-explorer__layouts { flex-wrap: wrap; }
-.tantalar-explorer__layouts button { min-height: 1.5rem; height: 1.5rem; padding-inline: calc(var(--tantalar-space-unit, 4px) * 1.5); font-size: calc(var(--tantalar-font-size-base, 15px) * .8); font-weight: 500; }
-.tantalar-explorer__layouts button .mantine-Button-section { margin-inline-end: var(--tantalar-space-unit, 4px); }
-.tantalar-explorer__layouts button svg { width: .8rem; height: .8rem; }
-@media (pointer: coarse) { .tantalar-explorer__layouts button { min-height: 2rem; height: 2rem; } }
-.tantalar-explorer__layouts button[aria-pressed="true"] { border-color: color-mix(in srgb, var(--tantalar-color-text-dimmed) 45%, var(--tantalar-color-border)); background: color-mix(in srgb, var(--tantalar-color-text) 7%, var(--tantalar-color-surface-raised)); box-shadow: none; }
+.tantalar-explorer__primary { display: flex; flex: 1 1 18rem; flex-wrap: wrap; align-items: center; gap: var(--tantalar-explorer-gap); min-width: 0; }
+.tantalar-explorer__search { flex: 1 1 12rem; min-width: 0; max-width: 28rem; }
+.tantalar-explorer__search > * { width: 100%; }
+.tantalar-explorer__controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--tantalar-explorer-gap); min-width: 0; }
+.tantalar-explorer__control { padding-inline: calc(var(--tantalar-space-unit, 4px) * 3); }
+.tantalar-explorer__control .mantine-Button-section[data-position="left"] { margin-inline-end: calc(var(--tantalar-space-unit, 4px) * 2); }
+.tantalar-explorer__control .mantine-Button-section[data-position="right"] { margin-inline-start: var(--tantalar-space-unit, 4px); }
+.tantalar-explorer__control .mantine-Button-label { min-width: 0; }
+.tantalar-explorer__control-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 8rem; }
+.tantalar-explorer__menu { max-height: min(28rem, 70dvh); overflow-y: auto; }
+.tantalar-explorer__layouts { display: inline-flex; flex-wrap: nowrap; }
+.tantalar-explorer__layout { padding-inline: calc(var(--tantalar-space-unit, 4px) * 2.5); color: var(--tantalar-color-text-dimmed); }
+.tantalar-explorer__layouts > .tantalar-explorer__layout:not(:first-child) { border-start-start-radius: 0; border-end-start-radius: 0; margin-inline-start: -1px; }
+.tantalar-explorer__layouts > .tantalar-explorer__layout:not(:last-child) { border-start-end-radius: 0; border-end-end-radius: 0; }
+.tantalar-explorer__layout[aria-pressed="true"] { position: relative; z-index: 1; color: var(--tantalar-color-text); border-color: color-mix(in srgb, var(--tantalar-color-text-dimmed) 55%, var(--tantalar-color-border)); background: color-mix(in srgb, var(--tantalar-color-text) 9%, var(--tantalar-color-surface-raised)); }
+.tantalar-explorer__layout:focus-visible { position: relative; z-index: 2; }
+.tantalar-explorer__empty { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 3); padding-block: calc(var(--tantalar-space-unit, 4px) * 2); white-space: normal; }
+.tantalar-explorer__empty q { overflow-wrap: anywhere; }
+.tantalar-explorer__pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: calc(var(--tantalar-space-unit, 4px) * 2); margin-top: calc(var(--tantalar-space-unit, 4px) * 3); }
+.tantalar-explorer__page-controls { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
+.tantalar-explorer__page-size { display: inline-flex; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
+.tantalar-explorer__page-size select { width: 4.5rem; }
+@media (pointer: coarse) {
+  .tantalar-explorer__layout { min-width: 2.5rem; }
+  .tantalar-explorer__pagination .mantine-Button-root { min-height: 2.25rem; }
+}
+/* Phones: search takes a full row, the three menus share the next row, layouts span the last. */
+@media (max-width: 35.99em) {
+  .tantalar-explorer__primary { flex-basis: 100%; }
+  .tantalar-explorer__search { max-width: none; }
+  .tantalar-explorer__controls { flex: 1 1 100%; justify-content: stretch; }
+  .tantalar-explorer__controls > .tantalar-explorer__control { flex: 1 1 auto; min-height: 44px; padding-inline: 8px; }
+  .tantalar-explorer__layouts { flex: 1 1 100%; min-width: 0; }
+  .tantalar-explorer__layouts > .tantalar-explorer__layout { flex: 1 1 0; min-width: 0; padding-inline: 0; min-height: 44px; }
+  .tantalar-explorer__empty .mantine-Button-root { min-height: 44px; }
+  .tantalar-explorer__pagination { justify-content: space-between; }
+}
 .tantalar-explorer__filter-panel { min-width: 0; margin-bottom: calc(var(--tantalar-space-unit, 4px) * 3); padding: calc(var(--tantalar-space-unit, 4px) * 3); border: 1px solid var(--tantalar-color-border, #2c3143); border-radius: var(--tantalar-radius-md, 8px); background: var(--tantalar-color-surface, #191c27); }
 .tantalar-explorer__filter-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: calc(var(--tantalar-space-unit, 4px) * 3); padding-top: calc(var(--tantalar-space-unit, 4px) * 3); }
 .tantalar-explorer__filter-fields > * { min-width: 0; }
@@ -81,15 +114,24 @@
 .tantalar-explorer__field[data-primary] { font-weight: 600; }
 .tantalar-explorer__label { color: var(--tantalar-color-text-dimmed); font-size: 0.8em; }
 .tantalar-explorer__field[data-action] { margin-top: auto; }
+.tantalar-explorer__detail { flex: 0 0 auto; min-width: 0; }
+.tantalar-explorer[data-view="list"] .tantalar-explorer__detail { flex: 1 0 100%; }
 .tantalar-explorer__more { grid-column: 1 / -1; flex-basis: 100%; font-size: 0.9em; }
-.tantalar-explorer__more > summary { cursor: pointer; color: var(--tantalar-color-text-dimmed); }
-.tantalar-explorer__more[open] { display: grid; gap: calc(var(--tantalar-space-unit) * 3); }
+.tantalar-explorer__more > .tantalar-disclosure__content:not([hidden]) { display: grid; gap: calc(var(--tantalar-space-unit) * 3); }
+.tantalar-explorer__more-labels { display: inline-grid; gap: var(--tantalar-space-unit); }
 .tantalar-explorer__basics { display: flex; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit) * 3); color: var(--tantalar-color-text-dimmed); font-size: 0.875rem; }
 .tantalar-explorer__basics:empty { display: none; }
+/* A labelled value takes its own line, with the values of one card in one column. */
+.tantalar-explorer__basics > [data-labelled] { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr); flex: 1 0 100%; align-items: baseline; justify-items: start; gap: calc(var(--tantalar-space-unit) * 2); }
+.tantalar-explorer__basics > [data-labelled] > .tantalar-explorer__label { font-size: 0.75rem; }
 .tantalar-explorer__basics .tantalar-explorer__label-button { color: inherit; text-decoration: none; }
 .tantalar-explorer__basics .tantalar-explorer__label-button:hover { border-color: var(--tantalar-color-primary, #4d8df6); }
 .tantalar-explorer:is([data-view="columns"], [data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__fields { flex: 1; }
 .tantalar-explorer:is([data-view="columns"], [data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__field[data-primary] { font-size: 1.0625rem; line-height: 1.4; }
+/* Two title lines in every tile keep the tags and actions of one row on the same lines. */
+.tantalar-explorer:is([data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__field[data-primary] {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-height: calc(2em * 1.4);
+}
 .tantalar-explorer:is([data-view="columns"], [data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__field[data-action] { padding-top: calc(var(--tantalar-space-unit) * 2); }
 .tantalar-explorer__artwork { width: 100%; min-width: 0; }
 .tantalar-explorer__artwork > * { width: 100%; max-width: 100%; }
@@ -106,7 +148,6 @@
 .tantalar-explorer[data-view="list"] .tantalar-explorer__field[data-action] { margin-inline-start: auto; align-self: center; }
 .tantalar-explorer[data-density="comfortable"] .tantalar-explorer__item { padding: calc(var(--tantalar-space-unit) * 4); }
 @media (max-width: 48em) {
-  .tantalar-explorer__controls { justify-content: flex-start; }
   .tantalar-explorer[data-view="columns"] .tantalar-explorer__items { grid-template-columns: minmax(0, 1fr); }
   .tantalar-explorer[data-view="list"] .tantalar-explorer__fields { display: flex; align-items: stretch; }
 }
@@ -117,4 +158,77 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tantalar-grid-table td[data-action] { white-space: normal; }
+.tantalar-grid-table td[data-action] { white-space: normal; overflow: visible; }
+
+/* Columns that do not fit show their values in one line under the row. */
+.tantalar-grid-table td[data-lead] { white-space: normal; overflow-wrap: anywhere; }
+.tantalar-grid-folded { display: flex; flex-wrap: wrap; gap: 2px calc(var(--tantalar-space-unit, 4px) * 4); margin: 0; font-size: 0.75rem; line-height: 1.5; }
+.tantalar-grid-folded + * { margin-top: calc(var(--tantalar-space-unit, 4px) * 2); }
+.tantalar-grid-folded > div { display: inline-flex; align-items: baseline; gap: var(--tantalar-space-unit, 4px); min-width: 0; }
+.tantalar-grid-folded dt { flex: 0 0 auto; color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.tantalar-grid-folded dd { min-width: 0; margin: 0; }
+.tantalar-grid-folded dd * { font-size: inherit; }
+/* The label names the value, so the tag box adds nothing here. */
+.tantalar-grid-folded .tantalar-metadata-tag { padding: 0; border: 0; background: none; line-height: inherit; }
+
+/* A row message belongs to the row above it: no line between them. */
+.tantalar-grid-table tr[data-has-detail] { border-bottom: 0; }
+.tantalar-grid-table .tantalar-grid-detail > td { white-space: normal; overflow: visible; }
+.tantalar-grid-table tr[data-has-detail] > td { padding-bottom: 0 !important; }
+.tantalar-grid-table tr[data-has-detail]:hover + .tantalar-grid-detail,
+.tantalar-grid-table tr[data-has-detail]:has(+ .tantalar-grid-detail:hover) { background: var(--table-highlight-on-hover-color, var(--table-hover-color)); }
+
+.tantalar-download-title,
+.tantalar-download-failure { white-space: normal; overflow-wrap: anywhere; }
+
+/* A card that opens on click or Enter. Its own buttons and links keep their actions. */
+.tantalar-explorer__item[data-activatable] { cursor: pointer; transition-property: border-color, background-color; transition-duration: 150ms; transition-timing-function: ease; }
+.tantalar-explorer__item[data-activatable]:hover { border-color: color-mix(in srgb, var(--tantalar-color-primary) 45%, var(--tantalar-color-border)); }
+.tantalar-explorer__item[data-activatable]:focus-visible { outline: 2px solid var(--tantalar-color-primary); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .tantalar-explorer__item[data-activatable] { transition: none; } }
+
+/* Multi-select. The bar holds the count, the bulk actions and Clear selection.
+   It stays in view at the top while the rows scroll under it. */
+.tantalar-explorer__selection {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 3);
+  min-height: 2.75rem;
+  margin-bottom: calc(var(--tantalar-space-unit, 4px) * 3);
+  padding: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 3);
+  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface, #191c27);
+}
+.tantalar-explorer__selection[data-active] {
+  border-color: color-mix(in srgb, var(--tantalar-color-primary) 45%, var(--tantalar-color-border, #2c3143));
+  background: color-mix(in srgb, var(--tantalar-color-primary) 8%, var(--tantalar-color-surface, #191c27));
+}
+.tantalar-explorer__selection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
+.tantalar-explorer__selection-clear { margin-inline-start: auto; }
+.tantalar-explorer__check .mantine-Checkbox-input { cursor: pointer; }
+.tantalar-grid-table .tantalar-grid-select { width: 36px; vertical-align: middle; }
+.tantalar-grid-table tr[data-checked] > td { background: color-mix(in srgb, var(--tantalar-color-primary) 8%, transparent); }
+.tantalar-explorer__item[data-selectable] { position: relative; }
+.tantalar-explorer__item[data-checked] { border-color: color-mix(in srgb, var(--tantalar-color-primary) 60%, var(--tantalar-color-border)); background: color-mix(in srgb, var(--tantalar-color-primary) 8%, var(--tantalar-color-surface)); }
+/* Card checkbox sits on the artwork corner, on its own small surface so it reads on any poster. */
+.tantalar-explorer__select {
+  position: absolute;
+  z-index: 1;
+  top: calc(var(--tantalar-space-unit, 4px) * 4);
+  inset-inline-start: calc(var(--tantalar-space-unit, 4px) * 4);
+  display: grid;
+  place-items: center;
+  padding: 6px;
+  border-radius: calc(var(--tantalar-radius-md, 8px) - 2px);
+  background: color-mix(in srgb, var(--tantalar-color-surface, #191c27) 88%, transparent);
+}
+@media (pointer: coarse) {
+  .tantalar-explorer__check { --checkbox-size: 1.5rem; }
+  .tantalar-explorer__select { padding: 8px; }
+  .tantalar-grid-table .tantalar-grid-select { width: 40px; }
+}

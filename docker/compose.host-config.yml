@@ -1,0 +1,17 @@
+# Keep /config/tantalar.yaml in a host folder for the SQLite and PostgreSQL
+# Compose files. Private playback (docs/guides/private-playback.md) needs it:
+# the remote section is host-managed and must survive container recreation.
+# Do NOT add this file to the Unraid override: Unraid already maps /config.
+#
+#   TANTALAR_CONFIG_HOST_PATH  existing host folder that already holds
+#                              tantalar.yaml. Docker does not create it, so a
+#                              mistyped path stops the start instead of
+#                              writing a new starter config somewhere else.
+services:
+  tantalar:
+    volumes:
+      - type: bind
+        source: "${TANTALAR_CONFIG_HOST_PATH:?set TANTALAR_CONFIG_HOST_PATH to the existing host folder that holds tantalar.yaml}"
+        target: /config
+        bind:
+          create_host_path: false

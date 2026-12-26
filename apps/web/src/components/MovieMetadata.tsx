@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { IconFilm } from "symbols-react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { MoviePresentation } from "../api";
+import { VersionBadge } from "./VersionBadge";
 import { metadataLabel } from "../state-label";
 import "./movie-metadata.css";
 
@@ -16,7 +18,10 @@ export function MediaArtwork({ src, title, variant = "poster", compact = false }
     <div className="tantalar-movie-artwork" data-variant={variant} data-compact={compact}>
       {src && src !== failedSource ? (
         <img src={src} alt={label} loading="lazy" decoding="async" onError={() => setFailedSource(src)} />
-      ) : <span role="img" aria-label={`${label} unavailable`}>{variant === "poster" ? "No poster" : "No backdrop"}</span>}
+      ) : <span role="img" aria-label={`${label} unavailable`}>
+        <IconFilm className="tantalar-artwork-icon" aria-hidden="true" fill="currentColor" />
+        {variant === "poster" ? "No poster" : "No backdrop"}
+      </span>}
     </div>
   );
 }
@@ -27,15 +32,18 @@ export function movieSummary(item: MoviePresentation): string {
   return [item.episode?.airDate ?? year ?? "Year unavailable", runtime ? `${runtime} min${!item.episode && item.metadataSnapshot?.kind === "series" ? " typical episode" : ""}` : "Runtime unavailable"].join(" · ");
 }
 
-export function MovieDetails({ item }: { item: MoviePresentation & { title: string } }) {
+/** `media` omits the artwork, version and episode heading that the Media detail hero shows. */
+export function MovieDetails({ item, layout = "default" }: { item: MoviePresentation & { title: string }; layout?: "default" | "media" }) {
   const snapshot = item.metadataSnapshot;
+  const media = layout === "media";
   return (
-    <section className="tantalar-movie-details" aria-label={`${item.title} details`}>
-      <MediaArtwork src={item.backdropUrl} title={item.title} variant="backdrop" />
-      {item.episode ? <p><strong>{item.episode.episodeKey} · {item.episode.title}</strong></p> : null}
-      <p>{movieSummary(item)}{snapshot?.certification ? ` · ${snapshot.certification}` : ""}</p>
-      {snapshot?.tagline ? <p>{snapshot.tagline}</p> : null}
-      <p>{(item.episode?.overview ?? item.overview ?? snapshot?.overview) || "Overview unavailable."}</p>
+    <section className="tantalar-movie-details" data-layout={layout} aria-label={`${item.title} details`}>
+      {media ? null : <VersionBadge {...item} />}
+      {media ? null : <MediaArtwork src={item.backdropUrl} title={item.title} variant="backdrop" />}
+      {item.episode && !media ? <p><strong>{item.episode.episodeKey} · {item.episode.title}</strong></p> : null}
+      <p className="tantalar-movie-details__summary">{movieSummary(item)}{snapshot?.certification ? ` · ${snapshot.certification}` : ""}</p>
+      {snapshot?.tagline ? <p className="tantalar-movie-details__tagline">{snapshot.tagline}</p> : null}
+      <p className="tantalar-movie-details__overview">{(item.episode?.overview ?? item.overview ?? snapshot?.overview) || "Overview unavailable."}</p>
       <dl>
         <dt>Genres</dt><dd>{snapshot?.genres.length ? snapshot.genres.join(", ") : "Unavailable"}</dd>
         <dt>{snapshot?.kind === "series" ? "First aired" : "Release date"}</dt><dd>{snapshot?.releaseDate ?? "Unavailable"}</dd>

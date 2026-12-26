@@ -29,7 +29,7 @@ import {
   IconXmark,
   IconXmarkCircle,
 } from "symbols-react";
-import { api, type TrajectoryEvent, type NotificationHistoryEntry } from "./api";
+import { api, type TrajectoryEvent, type NotificationHistoryEntry, type NotificationSurface } from "./api";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CollectionUserContext, DenseGrid, type ExplorerQuery } from "./admin/DenseGrid";
 import { formatDateTime } from "./date";
@@ -50,6 +50,31 @@ export interface Notice {
   readonly durationMs?: number | null;
   readonly correlationId?: string;
   readonly createdAt?: string;
+  /** The caller already shows this notice beside its action. It is logged, never shown as a pop-up. */
+  readonly inline?: boolean;
+}
+
+/** One message in the activity panel. */
+export interface FeedEntry {
+  readonly id: string;
+  readonly notice: Notice;
+  readonly createdAt: string;
+  readonly count: number;
+  readonly read: boolean;
+}
+
+export interface NoticeFeed {
+  readonly entries: readonly FeedEntry[];
+  /** The unread count and the most severe unread severity. */
+  readonly unread: { readonly count: number; readonly severity: NoticeSeverity | null };
+  readonly markRead: () => void;
+  /** Remove one message from this surface's panel. Saved history keeps it. */
+  readonly dismiss: (id: string) => void;
+  /** Remove every message from this surface's panel. Saved history keeps them. */
+  readonly dismissAll: () => void;
+  readonly open: (route: Route) => void;
+  /** While an inbox is mounted, notices go to the feed only, never to a pop-up. */
+  readonly registerInbox: () => () => void;
 }
 
 export interface NotificationPreferences {
@@ -85,6 +110,7 @@ const CORNERS = new Set<NotificationCorner>(["top-left", "top-right", "bottom-le
 const SEVERITIES = new Set<NoticeSeverity>(["success", "warning", "error"]);
 const SEVERITY_RANK: Record<NoticeSeverity, number> = { success: 0, warning: 1, error: 2 };
 const MAX_QUEUED_NOTICES = 50;
+const MAX_FEED_ENTRIES = 20;
 const EVENT_DEDUPE_LIMIT = 1_000;
 
 function record(value: unknown): Record<string, unknown> {
@@ -194,24 +220,24 @@ export function noticeForLiveEvent(
         title: event.type === EVENT_TYPES.pluginMounted ? "Plugin started" : "Plugin restarted",
         message: "The plugin is ready.",
         route: { name: "admin", area: "extensions" },
-        actionLabel: "Open Extensions",
+        actionLabel: "Open Plugins",
       }) : null;
     case EVENT_TYPES.pluginUnmounted:
     case EVENT_TYPES.pluginCrashed:
       return preferences.events.plugins ? eventNotice(event, {
         severity: "warning",
         title: event.type === EVENT_TYPES.pluginCrashed ? "Plugin crashed" : "Plugin stopped",
-        message: "Open Extensions to review its state.",
+        message: "Open Plugins to review its state.",
         route: { name: "admin", area: "extensions" },
-        actionLabel: "Open Extensions",
+        actionLabel: "Open Plugins",
       }) : null;
     case EVENT_TYPES.pluginFailed:
       return preferences.events.plugins ? eventNotice(event, {
         severity: "error",
         title: "Plugin failed",
-        message: "Open Extensions for recovery actions.",
+        message: "Open Plugins for recovery actions.",
         route: { name: "admin", area: "extensions" },
-        actionLabel: "Open Extensions",
+        actionLabel: "Open Plugins",
       }) : null;
     case EVENT_TYPES.tunnelHealthChanged: {
       if (!preferences.events.vpn) return null;
@@ -298,6 +324,23 @@ interface NotificationContextValue {
 }
 
 const NotificationContext = createContext<NotificationContextValue | null>(null);
+const NoticeFeedContext = createContext<NoticeFeed | null>(null);
+
+/** The message feed for the activity panel, or null outside the provider. */
+export function useNoticeFeed(): NoticeFeed | null {
+  return useContext(NoticeFeedContext);
+}
+
+export function unreadSummary(entries: readonly FeedEntry[]): NoticeFeed["unread"] {
+  let severity: NoticeSeverity | null = null;
+  let count = 0;
+  for (const entry of entries) {
+    if (entry.read) continue;
+    count++;
+    if (severity === null || SEVERITY_RANK[entry.notice.severity] > SEVERITY_RANK[severity]) severity = entry.notice.severity;
+  }
+  return { count, severity };
+}
 
 export function useNotifications(): NotificationContextValue {
   const value = useContext(NotificationContext);
@@ -333,8 +376,10 @@ function NoticeCard({
       : IconXmarkCircle;
 
   useEffect(() => {
+    // Changed feedback is a new result, even when it reuses the same key.
+    // Identical repeats keep their original deadline.
     remaining.current = durationMs ?? 0;
-  }, [durationMs]);
+  }, [durationMs, item.notice.message, item.notice.severity, item.notice.title]);
 
   useEffect(() => {
     if (durationMs === null || hovered || focused || item.closing) return;
@@ -344,7 +389,7 @@ function NoticeCard({
       window.clearTimeout(timer);
       remaining.current = Math.max(0, remaining.current - (Date.now() - startedAt));
     };
-  }, [durationMs, focused, hovered, item.closing]);
+  }, [durationMs, focused, hovered, item.closing, item.notice.message, item.notice.severity, item.notice.title]);
 
   const severityLabel = item.notice.severity === "success"
     ? "Success"
@@ -395,15 +440,24 @@ function NoticeCard({
   );
 }
 
+const EMPTY_FEEDS: Readonly<Record<NotificationSurface, readonly FeedEntry[]>> = { media: [], control: [] };
+
+/**
+ * One provider for the signed-in app. Media and Control each keep their own
+ * message feed and history; `surface` names the one on screen. Operational
+ * events always belong to Control, so they never appear in Media.
+ */
 export function NotificationProvider({
   userId,
   isAdmin,
   navigate,
+  surface = "control",
   children,
 }: {
   readonly userId: string | null;
   readonly isAdmin: boolean;
   readonly navigate: (route: Route) => void;
+  readonly surface?: NotificationSurface;
   readonly children: ReactNode;
 }) {
   const [preferences, setPreferences] = useState(DEFAULT_NOTIFICATION_PREFERENCES);
@@ -411,6 +465,11 @@ export function NotificationProvider({
   const [preferencesError, setPreferencesError] = useState(false);
   const [savingPreferences, setSavingPreferences] = useState(false);
   const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [feeds, setFeeds] = useState(EMPTY_FEEDS);
+  const surfaceRef = useRef(surface);
+  surfaceRef.current = surface;
+  const [inboxes, setInboxes] = useState(0);
+  const inboxCount = useRef(0);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [historyError, setHistoryError] = useState(false);
   const historyEntries = useRef(new Map<string, NotificationHistoryEntry>());
@@ -426,6 +485,7 @@ export function NotificationProvider({
     setPreferencesReady(false);
     setPreferencesError(false);
     setQueue([]);
+    setFeeds(EMPTY_FEEDS);
     historyEntries.current.clear();
     setHistoryError(false);
     seenEventIds.current.clear();
@@ -463,6 +523,8 @@ export function NotificationProvider({
 
   const enqueue = useCallback((notice: Notice, source: "local" | "event" = "local") => {
     if (!preferencesReady) return "";
+    const target: NotificationSurface = source === "event" ? "control" : surfaceRef.current;
+    const historyKey = `${target}:${notice.key}`;
     const now = Date.now();
     if (notice.correlationId) {
       const previous = correlations.current.get(notice.correlationId);
@@ -470,7 +532,7 @@ export function NotificationProvider({
       correlations.current.set(notice.correlationId, { source, at: now });
       if (correlations.current.size > 200) correlations.current.delete(correlations.current.keys().next().value!);
     }
-    const previous = historyEntries.current.get(notice.key);
+    const previous = historyEntries.current.get(historyKey);
     const repeat = previous && now - Date.parse(previous.createdAt) < 60_000;
     const entry: NotificationHistoryEntry = {
       id: repeat ? previous.id : source === "event" ? notice.key : noticeId(),
@@ -479,8 +541,9 @@ export function NotificationProvider({
       message: notice.message?.slice(0, 2000),
       createdAt: repeat ? previous.createdAt : notice.createdAt ?? new Date(now).toISOString(),
       count: repeat ? previous.count + 1 : 1,
+      surface: target,
     };
-    historyEntries.current.set(notice.key, entry);
+    historyEntries.current.set(historyKey, entry);
     if (historyEntries.current.size > MAX_QUEUED_NOTICES) historyEntries.current.delete(historyEntries.current.keys().next().value!);
     if (userId) {
       historyWrites.current = historyWrites.current.then(async () => {
@@ -493,7 +556,24 @@ export function NotificationProvider({
         }
       });
     }
-    if (!preferences.enabled || SEVERITY_RANK[notice.severity] < SEVERITY_RANK[preferences.minimumSeverity] || (source === "event" && now - Date.parse(entry.createdAt) > 30_000)) return entry.id;
+    const quiet = !preferences.enabled || SEVERITY_RANK[notice.severity] < SEVERITY_RANK[preferences.minimumSeverity] || (source === "event" && now - Date.parse(entry.createdAt) > 30_000);
+    setFeeds((all) => {
+      const current = all[target];
+      const previousEntry = current.find((item) => item.notice.key === notice.key);
+      const repeatEntry = previousEntry && now - Date.parse(previousEntry.createdAt) < 60_000
+        && previousEntry.notice.severity === notice.severity && previousEntry.notice.title === notice.title && previousEntry.notice.message === notice.message;
+      const next: FeedEntry = {
+        id: repeatEntry ? previousEntry.id : entry.id,
+        notice,
+        createdAt: repeatEntry ? previousEntry.createdAt : entry.createdAt,
+        count: repeatEntry ? previousEntry.count + 1 : 1,
+        // A notice already shown beside its action, or filtered out, does not raise the unread mark.
+        read: quiet || notice.inline === true,
+      };
+      return { ...all, [target]: [next, ...current.filter((item) => item !== previousEntry)].slice(0, MAX_FEED_ENTRIES) };
+    });
+    // Media keeps notices in its feed even when playback hides the header.
+    if (quiet || notice.inline || inboxCount.current > 0 || target === "media" || target !== surfaceRef.current) return entry.id;
     let resolvedId = entry.id;
     setQueue((current) => {
       const existingIndex = current.findIndex((item) => item.notice.key === notice.key);
@@ -531,10 +611,19 @@ export function NotificationProvider({
   const liveFeed = useLiveEventFeed({}, { enabled: eventsEnabled, limit: EVENT_DEDUPE_LIMIT });
   useEffect(() => {
     if (!eventsEnabled) return;
-    for (const event of liveFeed.events) {
+    const inFeed = new Set(liveFeed.events.map((event) => event.eventId));
+    // The feed is newest first. Handle events in the order in which they arrived.
+    for (const event of [...liveFeed.events].reverse()) {
       if (seenEventIds.current.has(event.eventId)) continue;
       seenEventIds.current.add(event.eventId);
-      if (seenEventIds.current.size > EVENT_DEDUPE_LIMIT) seenEventIds.current.delete(seenEventIds.current.keys().next().value!);
+      // Forget only an event that left the feed. An event in the feed would show its message again.
+      if (seenEventIds.current.size > EVENT_DEDUPE_LIMIT) {
+        for (const id of seenEventIds.current) {
+          if (inFeed.has(id)) continue;
+          seenEventIds.current.delete(id);
+          break;
+        }
+      }
       const notice = noticeForLiveEvent(event, preferences);
       if (notice) enqueue(notice, "event");
     }
@@ -562,6 +651,46 @@ export function NotificationProvider({
     }
   }, [userId]);
 
+  const markRead = useCallback(() => {
+    setFeeds((all) => {
+      const current = all[surfaceRef.current];
+      return current.some((item) => !item.read)
+        ? { ...all, [surfaceRef.current]: current.map((item) => item.read ? item : { ...item, read: true }) }
+        : all;
+    });
+  }, []);
+  const dismissMessage = useCallback((id: string) => {
+    setFeeds((all) => {
+      const current = all[surfaceRef.current];
+      return current.some((item) => item.id === id)
+        ? { ...all, [surfaceRef.current]: current.filter((item) => item.id !== id) }
+        : all;
+    });
+  }, []);
+  const dismissAllMessages = useCallback(() => {
+    setFeeds((all) => all[surfaceRef.current].length ? { ...all, [surfaceRef.current]: [] } : all);
+  }, []);
+  const registerInbox = useCallback(() => {
+    inboxCount.current++;
+    setInboxes(inboxCount.current);
+    // Notices already on screen move into the panel.
+    setQueue([]);
+    return () => {
+      inboxCount.current--;
+      setInboxes(inboxCount.current);
+    };
+  }, []);
+  const feed = feeds[surface];
+  const feedValue = useMemo<NoticeFeed>(() => ({
+    entries: feed,
+    unread: unreadSummary(feed),
+    markRead,
+    dismiss: dismissMessage,
+    dismissAll: dismissAllMessages,
+    open: navigate,
+    registerInbox,
+  }), [dismissAllMessages, dismissMessage, feed, markRead, navigate, registerInbox]);
+
   const contextValue = useMemo<NotificationContextValue>(() => ({
     historyVersion,
     historyError,
@@ -574,9 +703,10 @@ export function NotificationProvider({
     savePreferences,
   }), [enqueue, historyVersion, historyError, preferences, preferencesError, preferencesReady, savePreferences, savingPreferences]);
 
-  const visible = queue.slice(0, preferences.maxVisible);
+  const visible = surface === "media" || inboxes > 0 ? [] : queue.slice(0, preferences.maxVisible);
   return (
     <NotificationContext.Provider value={contextValue}>
+      <NoticeFeedContext.Provider value={feedValue}>
       <div
         className="tantalar-notice-viewport"
         data-corner={preferences.corner}
@@ -598,17 +728,18 @@ export function NotificationProvider({
         ))}
       </div>
       {children}
+      </NoticeFeedContext.Provider>
     </NotificationContext.Provider>
   );
 }
 
-export function NotificationsPage({ isAdmin }: { readonly isAdmin: boolean }) {
+export function NotificationsPage({ isAdmin, surface = "control" }: { readonly isAdmin: boolean; readonly surface?: NotificationSurface }) {
   const { historyVersion, historyError } = useNotifications();
   const userId = useContext(CollectionUserContext);
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<string | null>("history");
   const [query, setQuery] = useState<ExplorerQuery>({ page: 1, pageSize: 25, search: "", filters: {}, sort: "createdAt", desc: true });
-  const history = useQuery({ queryKey: ["notification-history", userId, query], queryFn: () => api.notificationHistory(query), enabled: tab === "history", placeholderData: previous => previous });
+  const history = useQuery({ queryKey: ["notification-history", userId, surface, query], queryFn: () => api.notificationHistory(query, surface), enabled: tab === "history", placeholderData: previous => previous });
   useEffect(() => { void queryClient.invalidateQueries({ queryKey: ["notification-history", userId] }); }, [historyVersion, queryClient, userId]);
   return <Stack gap="md">
     <Title order={1}>Notifications</Title>
@@ -676,8 +807,11 @@ export function NotificationPreferencesPage({ isAdmin }: { readonly isAdmin: boo
               label="Show in-app notifications"
               onChange={(event) => { const enabled = event.currentTarget.checked; setDraft(current => ({ ...current, enabled })); }}
             />
-            <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="md" verticalSpacing="md">
-              <NativeSelect
+            <Text size="sm" c="dimmed" mt="-md">
+              Messages collect in the activity panel at the top of the page.{isAdmin ? " Position and duration apply to pop-ups in Setup." : ""}
+            </Text>
+            <SimpleGrid cols={{ base: 1, sm: isAdmin ? 3 : 1 }} spacing="md" verticalSpacing="md">
+              {isAdmin ? <NativeSelect
                 name="notifications-position"
                 label="Position"
                 value={draft.corner}
@@ -688,8 +822,8 @@ export function NotificationPreferencesPage({ isAdmin }: { readonly isAdmin: boo
                   { value: "bottom-right", label: "Bottom right" },
                 ]}
                 onChange={(event) => { const corner = event.currentTarget.value as NotificationCorner; setDraft(current => ({ ...current, corner })); }}
-              />
-              <NumberInput
+              /> : null}
+              {isAdmin ? <NumberInput
                 name="notifications-maximum-visible"
                 label="Maximum visible"
                 value={draft.maxVisible}
@@ -697,7 +831,7 @@ export function NotificationPreferencesPage({ isAdmin }: { readonly isAdmin: boo
                 max={5}
                 allowDecimal={false}
                 onChange={(value) => setDraft((current) => ({ ...current, maxVisible: boundedInteger(value, current.maxVisible, 1, 5) }))}
-              />
+              /> : null}
               <NativeSelect
                 name="notifications-minimum-severity"
                 label="Minimum severity"
@@ -711,7 +845,7 @@ export function NotificationPreferencesPage({ isAdmin }: { readonly isAdmin: boo
               />
             </SimpleGrid>
 
-            <section aria-labelledby="notification-duration-heading">
+            {isAdmin ? <section aria-labelledby="notification-duration-heading">
               <Title order={2} id="notification-duration-heading" size="h4">Display duration</Title>
               <Text size="sm" c="dimmed" mb="sm">Seconds before an unpaused notice closes.</Text>
               <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="md" verticalSpacing="md">
@@ -728,7 +862,7 @@ export function NotificationPreferencesPage({ isAdmin }: { readonly isAdmin: boo
                   />
                 ))}
               </SimpleGrid>
-            </section>
+            </section> : null}
 
             <section aria-labelledby="notification-event-heading">
               <Title order={2} id="notification-event-heading" size="h4">Operational events</Title>

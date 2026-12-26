@@ -1,7 +1,8 @@
 # ADR-0003 — Fastify REST/WebSocket, generated OpenAPI
 
-Status: Accepted · 2026-08-22 · Phase 0
-Locked decision from the Tantalar implementation graph.
+Status: Accepted · 2026-08-22
+
+Implementation: `/openapi.json` is written by hand today and covers a small part of the API. It is not generated from the request schemas yet.
 
 ## Context
 
@@ -13,4 +14,4 @@ Fastify serves REST and WebSocket endpoints. OpenAPI is generated at runtime fro
 
 ## Consequences
 
-Builders implement against this contract without inventing alternatives. Changing this decision requires a superseding ADR.
+Changing this decision requires a superseding ADR.

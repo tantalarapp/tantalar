@@ -1,19 +1,25 @@
+import { ffmpegAdvice } from "../ffmpeg-status";
+import { QualityTag } from "../components/QualityTag";
+import { VersionBadge } from "../components/VersionBadge";
 /**
- * Admin views (phase 6, stories 25–27): queue, wanted, history, plugins,
+ * Admin views: queue, wanted, history, plugins,
  * users, settings/theme editor and system health. Every view implements the
  * full state set: loading, empty, error+retry, permission-denied and
  * degraded-service handling. All styling reads `--tantalar-*` tokens.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDebouncedValue, useMediaQuery } from "@mantine/hooks";
-import type { ColumnDef } from "@tanstack/react-table";
+import type { CellContext, ColumnDef } from "@tanstack/react-table";
 import {
+  ActionIcon,
   Alert,
   Box,
   Button,
-  Drawer,
+  Checkbox,
+  CopyButton,
   Group,
+  Menu,
   Modal,
   NativeSelect,
   Paper,
@@ -24,20 +30,34 @@ import {
   Text,
   TextInput,
   Title,
+  Tooltip,
 } from "@mantine/core";
-import { api, type DownloadJob, type AuditEntry, type TrajectoryEvent, type WantedLedgerItem } from "../api";
+import { IconChevronDown, IconPauseFill, IconPlayFill } from "symbols-react";
+import { api, type ApiError, type DownloadJob, type ClientDevice, type ClientListenerStatus, type ClientProtocol, type ClientRemoteStatus, type TrajectoryEvent, type WantedLedgerItem } from "../api";
 import { formatDateTime, formatShortDate } from "../date";
-import { useLiveEventFeed, type LiveFeedStatus } from "../live-event-feed";
+import { ACTIVITY_CATEGORIES, type ActivityCategory, type ActivityEntry } from "@tantalar/contracts";
+import { ActivityTimeline } from "./ActivityTimeline";
+import { readAllActivity, useActivityLog, type ActivityLog } from "./use-activity-log";
 import { DenseGrid, initialExplorerQuery, type GridLayout } from "./DenseGrid";
 import { MediaArtwork } from "../components/MovieMetadata";
 import { stateLabel } from "../state-label";
-import { DownloadProgress, downloadRate } from "./DownloadProgress";
+import { DownloadProgress, activityStatus, downloadRate } from "./DownloadProgress";
 import { useTheme } from "../theme/engine";
-import { DEFAULT_TOKENS, TOKEN_PREFIX, TOKEN_LABELS, sanitizeTokenOverrides } from "../theme/tokens";
+import { DEFAULT_TOKENS, TOKEN_PREFIX, TOKEN_LABELS, resolveThemeTokens, sanitizeTokenOverrides, validateThemeDraftContrast } from "../theme/tokens";
 import { assembleChains, reconstructDecision, type DecisionNarrative } from "../activity/trajectory";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { Disclosure } from "../components/Disclosure";
+import { SidePane } from "../components/SidePane";
 import "./audit.css";
+import "./client-apps.css";
+import "../shell/settings-panels.css";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
 import { UsersView } from "./PeoplePage";
+import { PageActions } from "../components/PageActions";
+import { RecordBar } from "../components/RecordBar";
+import { bulkSummary, nameRows, plural, runBulk } from "./bulk-actions";
+import { autoSearchMiss, deleteAndSearchAgain, replaceScope, type ReplaceSearchTarget } from "./queue-replace";
+import "./queue-actions.css";
 
 // ---- Shared state wrappers -------------------------------------------------
 
@@ -77,18 +97,162 @@ function useAdminQuery<T>(key: readonly unknown[], fn: () => Promise<T>) {
   return useQuery({ queryKey: key, queryFn: fn, retry: false });
 }
 
-// ---- Queue view (Wave 9, TAN-030: durable jobs + full actions) --------------
+// ---- Queue view (durable jobs + full actions) -------------------------------
 
-export function QueueView({ adminId }: { adminId: string | null }) {
+function DownloadTitle({ item }: { item: DownloadJob | WantedLedgerItem }) {
+  const { media } = item;
+  const facts = media ? [media.year, stateLabel(media.kind), media.episode] : "kind" in item ? [stateLabel(item.kind)] : [];
+  return <div className="tantalar-download-title">
+    <Text size="sm" fw={600}>{media?.title ?? item.title}</Text>
+    <VersionBadge {...item} />
+    {media?.quality && <QualityTag value={media.quality} />}
+    {facts.length > 0 && <Text size="xs" c="dimmed">{facts.filter(Boolean).join(" · ")}</Text>}
+  </div>;
+}
+
+type QueueBulkAction = "pause" | "resume" | "retry" | "remove";
+const downloadName = (item: DownloadJob | WantedLedgerItem) => item.media?.title ?? item.title;
+const canPauseDownload = (job: DownloadJob) => job.state === "downloading" || (job.state === "queued" && Boolean(job.spaceWait));
+const canRemoveDownload = (job: DownloadJob) => !job.removed && (job.state !== "completed" || Boolean(job.notImported));
+/** The bulk actions mirror the row buttons: a row offers an action only when its own button would. */
+const QUEUE_ACTIONS: ReadonlyArray<{ action: QueueBulkAction; label: string; past: string; applies: (job: DownloadJob) => boolean }> = [
+  { action: "retry", label: "Retry", past: "Retried", applies: job => job.state === "failed" && !job.removeOnly && !job.removed },
+  { action: "resume", label: "Resume", past: "Resumed", applies: job => job.state === "paused" },
+  { action: "pause", label: "Pause", past: "Paused", applies: canPauseDownload },
+  { action: "remove", label: "Remove", past: "Removed", applies: canRemoveDownload },
+];
+const queueSelectable = (job: DownloadJob) => !job.removed && !job.importProgress && QUEUE_ACTIONS.some(({ applies }) => applies(job));
+
+/** "Retry" when every selected row takes the action, "Retry 2 of 3" when only some do. */
+function BulkButton({ label, count, total, busy, disabled, danger, onClick }: {
+  label: string; count: number; total: number; busy: boolean; disabled: boolean; danger?: boolean; onClick: () => void;
+}) {
+  if (!count) return null;
+  return <Button size="compact-sm" variant={danger ? "light" : "default"} color={danger ? "red" : undefined} loading={busy} disabled={disabled} onClick={onClick}>
+    {count === total ? label : `${label} ${count} of ${total}`}
+  </Button>;
+}
+
+/** The search scope in words: the title, plus its episode or named version. */
+function replaceScopeLabel(job: DownloadJob, target: ReplaceSearchTarget): string {
+  const name = downloadName(job);
+  if (target.kind === "series") return `${name} ${target.episodeKey}`;
+  return job.versionName && job.versionId !== "default" ? `${name} (${job.versionName})` : name;
+}
+
+/**
+ * Advice only: PAR2 can still repair the download, so this is neutral text and not a failure.
+ * The Progress column shows the real count after the transfer misses an article.
+ */
+function availabilityNote({ availability, articles }: Pick<DownloadJob, "availability" | "articles">): string | undefined {
+  if (!availability?.missing || articles) return undefined;
+  return `${availability.missing} of ${availability.sampled} sampled articles ${availability.missing === 1 ? "is" : "are"} missing. PAR2 may still repair the download.`;
+}
+
+function DownloadFailure({ reason, spaceWait }: { reason: string | null; spaceWait?: string | undefined }) {
+  if (reason) return <Text size="xs" c="var(--tantalar-color-danger)" className="tantalar-download-failure">{reason}</Text>;
+  // A space wait is not a failure: neutral text, and the job continues by itself.
+  return spaceWait ? <Text size="xs" c="dimmed" className="tantalar-download-failure">{spaceWait}</Text> : null;
+}
+
+/** The row callbacks. They change on every render; the cell component that reads them does not. */
+const QueueRowActionsContext = createContext<{
+  act: (job: DownloadJob, action: "pause" | "resume" | "retry" | "remove") => void;
+  openReplace: (job: DownloadJob) => void;
+  onSearchReleases: ((target: NonNullable<DownloadJob["search"]>) => void) | undefined;
+  narrow: boolean;
+} | null>(null);
+
+function QueueActionsCell({ row }: CellContext<DownloadJob, unknown>) {
+  const { act, openReplace, onSearchReleases, narrow } = useContext(QueueRowActionsContext)!;
+  const j = row.original;
+  // History keeps the last transfer state. Only actionable rows get controls.
+  if (!queueSelectable(j)) return null;
+  const scope = replaceScope(j);
+  const name = downloadName(j);
+  const running = canPauseDownload(j);
+  return (
+    <Group key={j.jobId} gap={narrow ? "xs" : 4} wrap={narrow ? "wrap" : "nowrap"} className="tantalar-queue-actions">
+      {j.state === "failed" && !j.removeOnly && !j.removed ? (
+        <Button size="compact-xs" variant="default" data-testid={`retry-${j.jobId}`} onClick={() => act(j, "retry")}>
+          Retry
+        </Button>
+      ) : null}
+      {j.search && onSearchReleases ? (
+        <Button size="compact-xs" variant="default" className="tantalar-queue-search" data-testid={`search-${j.jobId}`} onClick={() => onSearchReleases(j.search!)}>
+          Search
+        </Button>
+      ) : null}
+      {canRemoveDownload(j) ? (
+        <Button.Group className="tantalar-queue-remove">
+          <Button size="compact-xs" variant="light" color="red" className="tantalar-queue-remove__main" data-testid={`remove-${j.jobId}`} onClick={() => act(j, "remove")}>
+            Remove
+          </Button>
+          <Menu position="bottom-end" shadow="md" width={252} withinPortal>
+            <Menu.Target>
+              <Button size="compact-xs" variant="light" color="red" className="tantalar-queue-remove__more"
+                data-testid={`remove-menu-${j.jobId}`} aria-label={`More remove options for ${name}`}>
+                <IconChevronDown aria-hidden="true" fill="currentColor" width={10} height={10} />
+              </Button>
+            </Menu.Target>
+            <Menu.Dropdown aria-label={`Remove options for ${name}`}>
+              <Menu.Item data-testid={`remove-option-${j.jobId}`} onClick={() => act(j, "remove")}>Remove…</Menu.Item>
+              <Menu.Item color="red" data-testid={`replace-${j.jobId}`} disabled={!("target" in scope)}
+                onClick={() => openReplace(j)}>
+                <span className="tantalar-queue-remove__label">Delete and search again…</span>
+                {"reason" in scope ? <Text size="xs" c="dimmed" component="span" className="tantalar-queue-remove__reason">{scope.reason}</Text> : null}
+              </Menu.Item>
+            </Menu.Dropdown>
+          </Menu>
+        </Button.Group>
+      ) : null}
+      {/* One pause or resume toggle, always last and pushed to the cell's right edge, so it lines up on every row. */}
+      {running || j.state === "paused" ? (
+        <Tooltip label={running ? "Pause" : "Resume"} openDelay={400} withinPortal>
+          <ActionIcon variant="default" size={22} className="tantalar-queue-toggle" data-state={running ? "running" : "paused"}
+            data-testid={`${running ? "pause" : "resume"}-${j.jobId}`} aria-label={`${running ? "Pause" : "Resume"} ${name}`}
+            onClick={() => act(j, running ? "pause" : "resume")}>
+            <IconPauseFill aria-hidden="true" fill="currentColor" className="tantalar-queue-toggle__pause" />
+            <IconPlayFill aria-hidden="true" fill="currentColor" className="tantalar-queue-toggle__play" />
+          </ActionIcon>
+        </Tooltip>
+      ) : null}
+    </Group>
+  );
+}
+
+export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearchReleases }: {
+  adminId: string | null;
+  /** Show only this download, also when it is in the history. */
+  downloadId?: string;
+  onDownloadClose?: () => void;
+  /** Release to find: it fills the search, and a new revision applies it again. */
+  show?: { title: string; revision: number } | null;
+  /** Opens release search for the row's managed title and version. It never grabs a release. */
+  onSearchReleases?: (target: NonNullable<DownloadJob["search"]>) => void;
+}) {
   const qc = useQueryClient();
   const [showHistory, setShowHistory] = useState(false);
+  const narrow = useMediaQuery("(max-width: 35em)");
   const [queueQuery, setQueueQuery] = useState(initialExplorerQuery);
+  const queueRef = useRef<HTMLDivElement>(null);
   const samples = useRef(new Map<string, { job: DownloadJob; rate: number | null; observedAt: number }>());
   const [note, setNote, noteSeverity, noteRevision] = useActionFeedback();
   const [removeTarget, setRemoveTarget] = useState<DownloadJob | null>(null);
   const [removing, setRemoving] = useState(false);
-  const q = useQuery({ queryKey: ["admin", "queue", showHistory, queueQuery], queryFn: async () => {
-    const response = await api.queue(showHistory, queueQuery);
+  // Off each time the dialog opens: blocking is a deliberate choice for one release.
+  const [blockRelease, setBlockRelease] = useState(false);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState<QueueBulkAction | null>(null);
+  // The rows to remove are fixed when the confirmation opens. A refetch, a new job or a page change cannot add to them.
+  const [removeBatch, setRemoveBatch] = useState<readonly DownloadJob[] | null>(null);
+  // "Delete and search again": the job and its exact search are fixed when the confirmation opens.
+  const [replaceTarget, setReplaceTarget] = useState<{ job: DownloadJob; target: ReplaceSearchTarget } | null>(null);
+  const [replacing, setReplacing] = useState(false);
+  // A second click before React re-renders must not start a second removal and search.
+  const replaceRunning = useRef(false);
+  const q = useQuery({ queryKey: ["admin", "queue", showHistory, queueQuery, downloadId], queryFn: async () => {
+    const response = await (downloadId ? api.queue(true, queueQuery, downloadId) : api.queue(showHistory, queueQuery));
     const next = new Map(response.jobs.map(job => {
       const previous = samples.current.get(job.jobId);
       const unchanged = previous?.job.updatedAt === job.updatedAt;
@@ -99,6 +263,12 @@ export function QueueView({ adminId }: { adminId: string | null }) {
     samples.current = next;
     return { ...response, rates };
   }, retry: false, refetchInterval: 2_000, placeholderData: previous => previous });
+  useEffect(() => {
+    if (!show) return;
+    const field = queueRef.current?.querySelector<HTMLInputElement>(".tantalar-explorer__search input");
+    field?.scrollIntoView?.({ block: "center" });
+    field?.focus({ preventScroll: true });
+  }, [show, q.isPending]);
 
   const act = async (
     job: DownloadJob,
@@ -106,6 +276,7 @@ export function QueueView({ adminId }: { adminId: string | null }) {
   ) => {
     setNote(null);
     if (action === "remove") {
+      setBlockRelease(false);
       setRemoveTarget(job);
       return;
     }
@@ -122,14 +293,47 @@ export function QueueView({ adminId }: { adminId: string | null }) {
     setRemoving(true);
     setNote(null);
     try {
-      const res = await api.queueAction(removeTarget.jobId, "remove", { deleteDataFiles });
-      setNote(res.note ?? "Removed.");
+      const blocks = blockRelease && removeTarget.releaseBlockable === true;
+      // A block names the state the user saw, so the server skips a job that changed since.
+      const res = await api.queueAction(removeTarget.jobId, "remove", { deleteDataFiles, ...(blocks ? { blockRelease: true, expectedState: removeTarget.state } : {}) });
+      setNote(res.note ?? "Removed.", blocks && res.releaseBlocked === false ? "warning" : undefined);
       setRemoveTarget(null);
       void qc.invalidateQueries({ queryKey: ["admin", "queue"] });
     } catch (err) {
+      if ((err as ApiError).status === 409) {
+        setRemoveTarget(null);
+        void qc.invalidateQueries({ queryKey: ["admin", "queue"] });
+      }
       setNote((err as Error).message, "error");
     } finally {
       setRemoving(false);
+    }
+  };
+
+  const openReplace = (job: DownloadJob) => {
+    const scope = replaceScope(job);
+    if (!("target" in scope)) return;
+    setNote(null);
+    setReplaceTarget({ job, target: scope.target });
+  };
+
+  const replace = async () => {
+    if (!replaceTarget || replaceRunning.current) return;
+    replaceRunning.current = true;
+    setReplacing(true);
+    setNote(null);
+    try {
+      const outcome = await deleteAndSearchAgain(replaceTarget.job, replaceTarget.target);
+      setNote(outcome.message, outcome.severity);
+    } finally {
+      setReplaceTarget(null);
+      setReplacing(false);
+      replaceRunning.current = false;
+      void Promise.all([
+        qc.invalidateQueries({ queryKey: ["admin", "queue"] }),
+        qc.invalidateQueries({ queryKey: ["admin", "wanted"] }),
+        qc.invalidateQueries({ queryKey: ["admin", "media", "managed"] }),
+      ]);
     }
   };
 
@@ -137,26 +341,45 @@ export function QueueView({ adminId }: { adminId: string | null }) {
   if (q.isError) return <ErrorState message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
 
   const jobs = q.data.jobs;
+  const selectedJobs = jobs.filter(job => selected.has(job.jobId) && queueSelectable(job));
+  const runQueueBulk = async (action: QueueBulkAction, targets: readonly DownloadJob[]) => {
+    const spec = QUEUE_ACTIONS.find(item => item.action === action)!;
+    if (!targets.length) return;
+    setBulkBusy(action);
+    setNote(null);
+    // Each action names the state the user saw, so the server skips a job that changed since.
+    const result = await runBulk(targets, job => api.queueAction(job.jobId, action, {
+      expectedState: job.state, ...(action === "remove" ? { deleteDataFiles: false } : {}),
+    }));
+    const { message, severity } = bulkSummary(spec.past, "download", result, downloadName, action === "remove" && result.done.length ? "Downloaded files were kept." : "");
+    setNote(message, severity);
+    // Rows that worked leave the selection. Rows that failed stay selected for another try.
+    setSelected(new Set(result.failed.map(({ item }) => item.jobId)));
+    setRemoveBatch(null);
+    setBulkBusy(null);
+    void qc.invalidateQueries({ queryKey: ["admin", "queue"] });
+  };
   const columns: ReadonlyArray<ColumnDef<DownloadJob, unknown>> = [
-    { id: "title", header: "Title", accessorFn: r => r.media?.title ?? r.title, cell: ({ row }) => <div><Text size="sm" fw={600}>{row.original.media?.title ?? row.original.title}</Text>{row.original.media ? <Text size="xs" c="dimmed">{[row.original.media.year, stateLabel(row.original.media.kind), row.original.media.episode].filter(Boolean).join(" · ")}</Text> : null}</div> },
-    { id: "source", header: "Engine", accessorFn: r => r.source, cell: ({ row }) => row.original.source === "usenet" ? "Usenet" : "Torrent", meta: { secondary: true } },
-    { id: "state", header: "Status", accessorFn: r => r.status ?? r.state, meta: { compact: true }, cell: ({ row }) => stateLabel(row.original.status ?? row.original.state) },
-    { id: "progressPercent", header: "Progress", accessorKey: "progressPercent", meta: { dataType: "number", compact: true }, cell: ({ row }) => <DownloadProgress job={row.original} bytesPerSecond={q.data.rates[row.original.jobId] ?? null} /> },
-    { id: "release", header: "Release", accessorFn: r => r.media && r.media.title !== r.title ? r.title : "", meta: { secondary: true } },
-    { id: "priority", header: "Priority", accessorKey: "priority", meta: { dataType: "number", secondary: true } },
-    { id: "retryCount", header: "Retries", accessorKey: "retryCount", meta: { dataType: "number", secondary: true } },
+    // With the selection column the defaults sum to 1236 px, the table width at 1540 px with the sidebar open,
+    // so three row actions fit on one line there. Widths keep each header and the "Downloading" badge whole.
+    { id: "title", header: "Title", size: narrow ? 190 : 196, accessorFn: r => r.media?.title ?? r.title, cell: ({ row }) => <DownloadTitle item={row.original} /> },
+    // An active stage replaces "Downloading" in the label only; state and row actions stay the provider's.
+    { id: "state", size: 103, header: "Status", accessorFn: r => r.spaceWait ? "waiting" : activityStatus(r) ?? r.status ?? r.state, meta: { compact: true }, cell: ({ row }) => stateLabel(row.original.spaceWait ? "waiting" : activityStatus(row.original) ?? row.original.status ?? row.original.state) },
+    { id: "source", header: "Engine", size: 76, accessorFn: r => r.source, cell: ({ row }) => stateLabel(row.original.source), meta: { secondary: true } },
+    { id: "progressPercent", header: "Progress", size: 130, accessorKey: "progressPercent", meta: { dataType: "number", compact: true }, cell: ({ row }) => <DownloadProgress job={row.original} bytesPerSecond={q.data.rates[row.original.jobId] ?? null} /> },
+    { id: "release", header: "Release", size: 90, accessorFn: r => r.media && r.media.title !== r.title ? r.title : "", meta: { secondary: true } },
+    { id: "priority", size: 70, header: "Priority", accessorKey: "priority", meta: { dataType: "number", secondary: true } },
+    { id: "retryCount", size: 64, header: "Retries", accessorKey: "retryCount", meta: { dataType: "number", secondary: true } },
     {
       id: "failure",
-      header: "Failure detail",
-      meta: { secondary: true },
-      accessorFn: (r) => r.failureReason ?? "",
-      cell: ({ row }) =>
-        row.original.failureReason ? (
-          <Text size="xs" c="var(--tantalar-color-danger)">{row.original.failureReason}</Text>
-        ) : null,
+      header: "Detail",
+      meta: { compact: true },
+      accessorFn: (r) => r.failureReason ?? r.spaceWait ?? r.notImported ?? availabilityNote(r) ?? "",
+      size: 144,
+      cell: ({ row }) => <DownloadFailure reason={row.original.failureReason} spaceWait={row.original.spaceWait ?? row.original.notImported ?? availabilityNote(row.original)} />,
     },
     {
-      id: "handoff",
+      id: "handoff", size: 118,
       header: "Import handoff",
       meta: { secondary: true },
       accessorFn: (r) => r.importHandoffPath ?? "",
@@ -168,48 +391,25 @@ export function QueueView({ adminId }: { adminId: string | null }) {
     {
       id: "actions",
       header: "Actions",
+      // Fits the widest set, Retry, Search and the Remove split button. A failed row has no toggle,
+      // and the toggle sits on the right edge by itself. Touch layouts keep a wider gap between targets.
+      size: (onSearchReleases ? 206 : 152) + (narrow ? 12 : 0),
       enableSorting: false,
-      cell: ({ row }) => {
-        const j = row.original;
-        return (
-          <Group gap="xs">
-            {j.state === "downloading" ? (
-              <Button size="compact-xs" variant="default" data-testid={`pause-${j.jobId}`} onClick={() => void act(j, "pause")}>
-                Pause
-              </Button>
-            ) : null}
-            {j.state === "paused" ? (
-              <Button size="compact-xs" variant="default" data-testid={`resume-${j.jobId}`} onClick={() => void act(j, "resume")}>
-                Resume
-              </Button>
-            ) : null}
-            {j.state === "failed" ? (
-              <Button size="compact-xs" variant="default" data-testid={`retry-${j.jobId}`} onClick={() => void act(j, "retry")}>
-                Retry
-              </Button>
-            ) : null}
-            {!j.removed && j.state !== "completed" ? (
-              <Button size="compact-xs" variant="light" color="red" data-testid={`remove-${j.jobId}`} onClick={() => void act(j, "remove")}>
-                Remove
-              </Button>
-            ) : null}
-          </Group>
-        );
-      },
+      cell: QueueActionsCell,
     },
   ];
 
   return (
     <Stack gap="sm">
-      <Group justify="space-between">
-        <Title order={4}>Queue</Title>
+      {/* The selected Queue tab names this view, so the option sits in the page heading row. */}
+      {downloadId ? <RecordBar title={jobs[0] ? downloadName(jobs[0]) : "Download"} detail={jobs[0]?.importHandoffPath ? "Imported" : undefined} allLabel="Show all downloads" onShowAll={onDownloadClose} /> : <PageActions>
         <Switch
           label="Show history"
           aria-label="Show download history"
           checked={showHistory}
           onChange={(e) => setShowHistory(e.currentTarget.checked)}
         />
-      </Group>
+      </PageActions>}
       <ActionNotice message={note} title="Downloads" severity={noteSeverity} revision={noteRevision} />
       <Modal
         opened={removeTarget !== null}
@@ -218,30 +418,104 @@ export function QueueView({ adminId }: { adminId: string | null }) {
         centered
       >
         <Stack gap="md">
-          <Text size="sm">Remove “{removeTarget?.title}” from the queue?</Text>
+          <Text size="sm" style={{ overflowWrap: "anywhere" }}>Remove “{removeTarget?.title}” from the queue?</Text>
+          {removeTarget?.releaseBlockable ? (
+            <Checkbox
+              data-testid="remove-block-release"
+              checked={blockRelease}
+              disabled={removing}
+              onChange={event => setBlockRelease(event.currentTarget.checked)}
+              label="Block this release"
+              description={`Searches skip this download link for ${downloadName(removeTarget)} until you allow it again in its release search. Other releases stay available.`}
+            />
+          ) : null}
           <Group justify="flex-end">
-            <Button variant="default" disabled={removing} onClick={() => setRemoveTarget(null)}>Cancel</Button>
+            <Button variant="default" data-autofocus disabled={removing} onClick={() => setRemoveTarget(null)}>Cancel</Button>
             <Button variant="default" loading={removing} onClick={() => void remove(false)}>Keep downloaded files</Button>
-            <Button color="red" loading={removing} onClick={() => void remove(true)}>Delete downloaded files</Button>
+            {!removeTarget?.removeOnly ? (
+              <Button color="red.9" className="tantalar-confirm__danger" loading={removing} onClick={() => void remove(true)}>Delete downloaded files</Button>
+            ) : null}
           </Group>
         </Stack>
       </Modal>
+      <ConfirmDialog
+        opened={replaceTarget !== null}
+        title="Delete and search again"
+        confirmLabel="Delete and search again"
+        busy={replacing}
+        onConfirm={() => void replace()}
+        onCancel={() => setReplaceTarget(null)}
+      >
+        {replaceTarget ? (
+          <Stack gap="xs" data-testid="replace-confirm">
+            <Text size="sm" style={{ overflowWrap: "anywhere" }}>Replace “{replaceTarget.job.title}” for {downloadName(replaceTarget.job)}?</Text>
+            <ul className="tantalar-queue-replace__effects">
+              <li>Deletes the downloaded files of this release.</li>
+              <li>Blocks this release for {downloadName(replaceTarget.job)}. Later searches skip it until you allow it again in the release search.</li>
+              <li>Searches again for {replaceScopeLabel(replaceTarget.job, replaceTarget.target)} only, with the current quality and indexer rules.</li>
+              <li>Deletion still applies if no other release qualifies or the title is no longer wanted.</li>
+            </ul>
+          </Stack>
+        ) : null}
+      </ConfirmDialog>
+      <ConfirmDialog
+        opened={removeBatch !== null}
+        title={`Remove ${plural(removeBatch?.length ?? 0, "download")}`}
+        confirmLabel="Remove and keep files"
+        busy={bulkBusy === "remove"}
+        onConfirm={() => removeBatch && void runQueueBulk("remove", removeBatch)}
+        onCancel={() => setRemoveBatch(null)}
+      >
+        <Stack gap="xs">
+          <Text size="sm" style={{ overflowWrap: "anywhere" }}>Remove {nameRows((removeBatch ?? []).map(job => `“${downloadName(job)}”`))} from the queue?</Text>
+          <Text size="sm" c="dimmed">Downloaded files stay on disk. To delete files, remove one download at a time.</Text>
+        </Stack>
+      </ConfirmDialog>
+      <QueueRowActionsContext.Provider value={{ act: (job, action) => void act(job, action), openReplace, onSearchReleases, narrow: Boolean(narrow) }}>
+      <div ref={queueRef}>
       <DenseGrid
+        key={show?.revision ?? 0}
+        initialQuery={show ? { ...initialExplorerQuery, search: show.title } : undefined}
         testId="queue-grid"
+        defaultView={narrow ? "list" : "details"}
+        ariaLabel="Downloads"
+        selection={{
+          rowId: job => job.jobId,
+          selected,
+          onChange: setSelected,
+          canSelect: queueSelectable,
+          rowLabel: downloadName,
+          busy: bulkBusy !== null || removeBatch !== null,
+          actions: QUEUE_ACTIONS.map(({ action, label, applies }) => <BulkButton key={action} label={label}
+            count={selectedJobs.filter(applies).length} total={selectedJobs.length}
+            busy={bulkBusy === action} disabled={bulkBusy !== null} danger={action === "remove"}
+            onClick={() => action === "remove" ? setRemoveBatch(selectedJobs.filter(applies)) : void runQueueBulk(action, selectedJobs.filter(applies))} />),
+        }}
         artwork={job => <MediaArtwork src={job.media?.artworkUrl} title={job.media?.title ?? job.title} />}
         onQueryChange={setQueueQuery}
         total={q.data.total ?? jobs.length}
-        filters={["state", "source"].map(id => ({ id, label: id === "state" ? "Status" : "Sources", options: (q.data.facets?.[id] ?? [...new Set(jobs.map(job => id === "state" ? job.status ?? job.state : job.source))]).sort().map(value => ({ value, label: stateLabel(value) })) }))}
+        filters={["state", "source"].map(id => ({ id, label: id === "state" ? "Status" : "Sources", options: (q.data.facets?.[id] ?? [...new Set(jobs.map(job => id === "state" ? (job.spaceWait ? "waiting" : activityStatus(job) ?? job.status ?? job.state) : job.source))]).sort().map(value => ({ value, label: stateLabel(value) })) }))}
         columns={columns}
         data={jobs}
-        emptyMessage={showHistory ? "No downloads yet." : "The download queue is empty."}
+        emptyMessage={downloadId ? "This download is no longer on record." : showHistory ? "No downloads yet." : "The download queue is empty."}
       />
+      </div>
+      </QueueRowActionsContext.Provider>
     </Stack>
   );
 }
 
 // ---- Wanted view ------------------------------------------------------------
 
+type WantedBulkAction = "search" | "resume" | "retry" | "remove";
+const WANTED_ACTIONS: ReadonlyArray<{ action: WantedBulkAction; label: string; past: string }> = [
+  { action: "search", label: "Auto search", past: "Searched" },
+  { action: "retry", label: "Retry", past: "Retried" },
+  { action: "resume", label: "Resume", past: "Resumed" },
+  { action: "remove", label: "Remove", past: "Removed" },
+];
+const wantedRowId = (item: WantedLedgerItem) => JSON.stringify([item.itemKey, item.versionId ?? null, item.episodeKey ?? null]);
+const wantedSelectable = (item: WantedLedgerItem) => Boolean(item.recovery && (item.recovery.action === "search" || item.recovery.jobId));
 export function WantedView({
   adminId,
   onSearchReleases,
@@ -252,7 +526,15 @@ export function WantedView({
   const qc = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote, noteSeverity, noteRevision] = useActionFeedback();
-  const q = useAdminQuery(["admin", "wanted"], api.wanted);
+  const narrow = useMediaQuery("(max-width: 35em)");
+  const [query, setQuery] = useState(initialExplorerQuery);
+  const [removeTarget, setRemoveTarget] = useState<WantedLedgerItem | null>(null);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState<WantedBulkAction | null>(null);
+  // Fixed when the confirmation opens, as in Queue.
+  const [removeBatch, setRemoveBatch] = useState<readonly WantedLedgerItem[] | null>(null);
+  const q = useQuery({ queryKey: ["admin", "wanted", query], queryFn: () => api.wanted(query),
+    retry: false, placeholderData: previous => previous });
 
   const recover = async (item: WantedLedgerItem) => {
     const recovery = item.recovery;
@@ -262,10 +544,11 @@ export function WantedView({
       return;
     }
     if (!recovery.jobId) return;
-    setBusy(item.itemKey);
+    setBusy(JSON.stringify([item.itemKey, item.versionId]));
     setNote(null);
     try {
-      await api.queueAction(recovery.jobId, recovery.action);
+      await api.queueAction(recovery.jobId, recovery.action, recovery.action === "remove" ? { deleteDataFiles: false } : {});
+      setRemoveTarget(null);
     } catch (error) {
       setNote((error as Error).message, "error");
     } finally {
@@ -280,32 +563,66 @@ export function WantedView({
   if (q.isPending) return <LoadState />;
   if (q.isError) return <ErrorState message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
 
+  const items = q.data.items;
+  const selectedItems = items.filter(item => selected.has(wantedRowId(item)) && wantedSelectable(item));
+  const runWantedBulk = async (action: WantedBulkAction, targets: readonly WantedLedgerItem[]) => {
+    if (!targets.length) return;
+    setBulkBusy(action);
+    setNote(null);
+    let summary: { message: string; severity: "success" | "warning" | "error" };
+    let failedIds: string[];
+    if (action === "search") {
+      // Automatic search queues the best release for each title, as Auto search does on Managed titles.
+      const result = await runBulk(targets, async item => {
+        const found = await api.autoSearchManaged(item.kind, item.id, { ...(item.episodeKey ? { episodeKey: item.episodeKey } : {}), ...(item.versionId ? { versionId: item.versionId } : {}) });
+        if (!found.attempts.some(attempt => attempt.outcome === "grabbed")) throw new Error(autoSearchMiss(found));
+      });
+      summary = result.failed.length
+        ? { severity: result.done.length ? "warning" : "error", message: `Queued a release for ${result.done.length} of ${plural(targets.length, "title")}. Not queued: ${nameRows(result.failed.map(({ item, message }) => `${downloadName(item)}: ${message}`), "; ")}. Use Search releases on a row to see each reason.` }
+        : { severity: "success", message: `Queued a release for ${plural(targets.length, "title")}.` };
+      failedIds = result.failed.map(({ item }) => wantedRowId(item));
+    } else {
+      const result = await runBulk(targets, item => api.queueAction(item.recovery!.jobId!, action, {
+        ...(item.state !== "missing" ? { expectedState: item.state } : {}),
+        ...(action === "remove" ? { deleteDataFiles: false } : {}),
+      }));
+      summary = bulkSummary(WANTED_ACTIONS.find(spec => spec.action === action)!.past, "download", result, downloadName, action === "remove" && result.done.length ? "Downloaded files were kept. You can now search for other releases." : "");
+      failedIds = result.failed.map(({ item }) => wantedRowId(item));
+    }
+    setNote(summary.message, summary.severity);
+    setSelected(new Set(failedIds));
+    setRemoveBatch(null);
+    setBulkBusy(null);
+    void Promise.all([
+      qc.invalidateQueries({ queryKey: ["admin", "wanted"] }),
+      qc.invalidateQueries({ queryKey: ["admin", "queue"] }),
+      ...(action === "search" ? [qc.invalidateQueries({ queryKey: ["admin", "media", "managed"] })] : []),
+    ]);
+  };
+
   const columns: ReadonlyArray<ColumnDef<WantedLedgerItem, unknown>> = [
-    { id: "title", header: "Item", accessorKey: "title" },
-    {
-      id: "kind",
-      header: "Type",
-      accessorFn: (item) => item.kind === "movie" ? "Movie" : `Series · ${item.episodeKey ?? "Episode"}`,
-    },
-    { id: "state", header: "State", accessorKey: "state" },
-    {
-      id: "failureDetail",
-      header: "Failure detail",
-      accessorFn: (item) => item.failureDetail ?? "",
-      cell: ({ row }) => row.original.failureDetail
-        ? <Text size="xs" c="var(--tantalar-color-danger)">{row.original.failureDetail}</Text>
-        : null,
-    },
+    { id: "title", header: "Title", size: narrow ? 190 : 218, accessorFn: item => item.media?.title ?? item.title, cell: ({ row }) => <DownloadTitle item={row.original} /> },
+    { id: "state", header: "Status", size: 103, accessorKey: "state", meta: { compact: true } },
+    { id: "source", header: "Engine", size: 84, accessorFn: item => item.source, cell: ({ row }) => stateLabel(row.original.source), meta: { secondary: true } },
+    { id: "failureDetail", header: "Failure detail", size: 208, accessorFn: item => item.failureDetail ?? "",
+      cell: ({ row }) => <DownloadFailure reason={row.original.failureDetail} /> },
     {
       id: "recovery",
-      header: "Next action",
+      header: "Actions",
+      size: 124,
       enableSorting: false,
       cell: ({ row }) => row.original.recovery ? (
         <Button
           size="compact-xs"
-          variant="default"
-          loading={busy === row.original.itemKey}
-          onClick={() => void recover(row.original)}
+          variant={row.original.recovery.action === "remove" ? "light" : "default"}
+          color={row.original.recovery.action === "remove" ? "red" : undefined}
+          loading={busy === JSON.stringify([row.original.itemKey, row.original.versionId])}
+          onClick={() => {
+            if (row.original.recovery?.action === "remove") {
+              setNote(null);
+              setRemoveTarget(row.original);
+            } else void recover(row.original);
+          }}
         >
           {row.original.recovery.label}
         </Button>
@@ -315,12 +632,51 @@ export function WantedView({
 
   return (
     <Stack gap="sm">
-      <Title order={4}>Wanted</Title>
-      <ActionNotice message={note} title="Wanted media" severity="error" revision={noteRevision} />
+      <ActionNotice message={note} title="Wanted media" severity={noteSeverity} revision={noteRevision} />
+      <ConfirmDialog
+        opened={removeBatch !== null}
+        title={`Remove ${plural(removeBatch?.length ?? 0, "download")}`}
+        confirmLabel="Remove and keep files"
+        busy={bulkBusy === "remove"}
+        onConfirm={() => removeBatch && void runWantedBulk("remove", removeBatch)}
+        onCancel={() => setRemoveBatch(null)}
+      >
+        <Stack gap="xs">
+          <Text size="sm" style={{ overflowWrap: "anywhere" }}>Remove {nameRows((removeBatch ?? []).map(item => `“${downloadName(item)}”`))} from the queue?</Text>
+          <Text size="sm" c="dimmed">Downloaded files stay on disk. You can then search for other releases.</Text>
+        </Stack>
+      </ConfirmDialog>
+      <ConfirmDialog opened={!!removeTarget} title="Remove download" busy={!!busy}
+        confirmLabel="Keep downloaded files" onConfirm={() => removeTarget && void recover(removeTarget)}
+        onCancel={() => setRemoveTarget(null)} error={note}>
+        {`Remove “${removeTarget?.media?.title ?? removeTarget?.title}” from the queue? You can then search for another release.`}
+      </ConfirmDialog>
       <DenseGrid
         testId="wanted-grid"
+        ariaLabel="Wanted media"
+        selection={{
+          rowId: wantedRowId,
+          selected,
+          onChange: setSelected,
+          canSelect: wantedSelectable,
+          rowLabel: downloadName,
+          busy: bulkBusy !== null || busy !== null || removeBatch !== null,
+          actions: WANTED_ACTIONS.map(({ action, label }) => {
+            const targets = selectedItems.filter(item => item.recovery?.action === action);
+            return <BulkButton key={action} label={label} count={targets.length} total={selectedItems.length}
+              busy={bulkBusy === action} disabled={bulkBusy !== null || busy !== null} danger={action === "remove"}
+              onClick={() => action === "remove" ? setRemoveBatch(targets) : void runWantedBulk(action, targets)} />;
+          }),
+        }}
+        artwork={item => <MediaArtwork src={item.media?.artworkUrl} title={item.media?.title ?? item.title} />}
+        onQueryChange={setQuery}
+        total={q.data.total ?? q.data.items.length}
+        filters={["state", "kind", "source"].map(id => ({
+          id, label: id === "state" ? "Status" : id === "kind" ? "Type" : "Sources",
+          options: (q.data.facets?.[id] ?? []).map(value => ({ value, label: stateLabel(value) })),
+        }))}
         columns={columns}
-        data={q.data.items}
+        data={items}
         emptyMessage="Nothing is missing — everything monitored is acquired."
       />
     </Stack>
@@ -362,116 +718,24 @@ export function HistoryView({ adminId }: { adminId: string | null }) {
   );
 }
 
-// ---- Plugins view (Wave 9, TAN-031: full management) ------------------------
+// ---- Plugins view (full management) -----------------------------------------
 
-function pluginDisplayName(id: string): string {
-  const slug = id.split(".plugin.").at(-1) ?? id;
-  const names: Record<string, string> = {
-    "indexer-torznab-newznab": "Torznab & Newznab Indexers",
-    "metadata-tmdb-tvdb": "TMDB & TVDB Metadata",
-    "torrent-native": "Native Torrent",
-    "usenet-native": "Native Usenet",
-    serving: "Media Serving",
-  };
-  if (names[slug]) return names[slug];
-  const acronyms: Record<string, string> = { mcp: "MCP", nntp: "NNTP", sabnzbd: "SABnzbd", tmdb: "TMDB", tvdb: "TVDB", vpn: "VPN" };
-  return slug
-    .split("-")
-    .map((word) => acronyms[word] ?? `${word.charAt(0).toUpperCase()}${word.slice(1)}`)
-    .join(" ");
-}
+export { PluginsView } from "./ExtensionsView";
+import { PluginsView } from "./ExtensionsView";
 
-export function PluginsView() {
-  const qc = useQueryClient();
-  const q = useAdminQuery(["admin", "plugins"], () => api.plugins());
-  const [note, setNote, noteSeverity, noteRevision] = useActionFeedback();
-
-  const act = async (id: string, action: "restart" | "disable") => {
-    setNote(null);
-    if (action === "disable") {
-      // Service impact is explained BEFORE the irreversible action.
-      try {
-        const detail = await api.pluginDetail(id);
-        const proceed = window.confirm(
-          detail.serviceImpact
-            ? `Disable ${id}?\n\n${detail.serviceImpact}`
-            : `Disable ${id}? Its capabilities become unavailable until re-enabled.`,
-        );
-        if (!proceed) return;
-      } catch {
-        /* fall through to the disable attempt */
-      }
-    }
-    try {
-      const res = await api.pluginAction(id, action);
-      setNote(res.impact ?? `${action} completed for ${id}.`);
-    } catch (err) {
-      setNote(`${id}: ${(err as Error).message}`, "error");
-    }
-    void qc.invalidateQueries({ queryKey: ["admin", "plugins"] });
-  };
-
-  if (q.isPending) return <LoadState />;
-  if (q.isError) return <ErrorState message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
-
-  return (
-    <Stack gap="sm">
-      <Group justify="space-between" align="flex-start" wrap="wrap">
-        <div>
-          <Title order={4}>Installed extensions</Title>
-          <Text size="sm" c="var(--tantalar-color-text-dimmed)">
-            First-party and community extensions use the same public plugin contract.
-          </Text>
-        </div>
-        <Button
-          variant="default"
-          disabled
-          title="Plugin package verification and installation are not available yet."
-        >
-          Import plugin
-        </Button>
-      </Group>
-      <Text size="xs" c="var(--tantalar-color-text-dimmed)">
-        Local archive import and a community directory are planned. Import stays disabled until packages can be verified and installed safely.
-      </Text>
-      <ActionNotice message={note} title="Plugins" severity={noteSeverity} revision={noteRevision} />
-      <DenseGrid testId="plugins-grid" ariaLabel="plugins" data={q.data.plugins} defaultView="list" rowTestId={p => `plugin-${p.manifest.id}`}
-        filters={[{ id: "state", label: "States", options: [...new Set(q.data.plugins.map(p => p.state))].map(value => ({ value, label: value })) }]}
-        columns={[
-          { id: "name", header: "Name", accessorFn: p => pluginDisplayName(p.manifest.id), size: 250 },
-          { id: "id", header: "ID", accessorFn: p => p.manifest.id, size: 300 },
-          { id: "version", header: "Version", accessorFn: p => p.manifest.version, size: 100 },
-          { id: "state", header: "State", accessorKey: "state", size: 100 },
-          { id: "restartCount", header: "Restarts", accessorKey: "restartCount", size: 90, meta: { dataType: "number" } },
-          { id: "actions", header: "Actions", enableHiding: false, size: 210, cell: ({ row: { original: p } }) => <Group gap="xs"><Button size="compact-xs" variant="default" data-testid={`restart-${p.manifest.id}`} onClick={() => void act(p.manifest.id, "restart")}>Restart</Button><Button size="compact-xs" variant="light" color="red" data-testid={`disable-${p.manifest.id}`} onClick={() => void act(p.manifest.id, "disable")}>Disable</Button></Group> },
-        ]}
-      />
-    </Stack>
-  );
-}
-
-// ---- Users view (Wave 9, TAN-032: full management + last-admin safeguard) ----
+// ---- Users view (full management + last-admin safeguard) ---------------------
 
 export { UsersView };
 
-// ---- Audit view (Wave 9, TAN-032: unified operations log) --------------------
+// ---- Audit view (unified operations log) -------------------------------------
 
-export const OPERATIONS_LOG_CATEGORIES = [
-  "Access",
-  "Extensions",
-  "Acquisition",
-  "Media",
-  "Playback",
-  "Automation",
-  "System",
-  "Other",
-] as const;
-
-export type OperationsLogCategory = (typeof OPERATIONS_LOG_CATEGORIES)[number];
+export const OPERATIONS_LOG_CATEGORIES = ACTIVITY_CATEGORIES;
+export type OperationsLogCategory = ActivityCategory;
+export type OperationsLogEntry = ActivityEntry;
 
 export const OPERATIONS_LOG_CATEGORY_COLORS: Readonly<Record<OperationsLogCategory, string>> = {
   Access: "violet",
-  Extensions: "grape",
+  Plugins: "grape",
   Acquisition: "orange",
   Media: "cyan",
   Playback: "blue",
@@ -479,37 +743,6 @@ export const OPERATIONS_LOG_CATEGORY_COLORS: Readonly<Record<OperationsLogCatego
   System: "gray",
   Other: "indigo",
 };
-
-const CATEGORY_PREFIXES: ReadonlyArray<readonly [OperationsLogCategory, readonly string[]]> = [
-  ["Access", ["user", "apikey", "auth"]],
-  ["Extensions", ["plugin", "capability"]],
-  ["Acquisition", ["acquisition", "queue", "download", "grab", "release", "indexer", "blacklist", "comparison", "tunnel", "client.dispatch"]],
-  ["Media", ["library", "import", "media", "metadata", "movie", "series"]],
-  ["Playback", ["playback", "transcode"]],
-  ["Automation", ["scheduler", "webhook", "mcp"]],
-  ["System", ["system", "server", "client.incident", "upgrade"]],
-];
-
-export function classifyOperationsLogAction(action: string): OperationsLogCategory {
-  const normalized = action.replace(/^dev\.tantalar\.event\./, "").toLowerCase();
-  for (const [category, prefixes] of CATEGORY_PREFIXES) {
-    if (prefixes.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}.`))) return category;
-  }
-  return "Other";
-}
-
-export interface OperationsLogEntry {
-  readonly id: string;
-  readonly category: OperationsLogCategory;
-  readonly source: "Audit" | "Event";
-  readonly occurredAt: string;
-  readonly actor: string;
-  readonly action: string;
-  readonly target: string;
-  readonly detail: Record<string, unknown>;
-  readonly correlationId?: string;
-  readonly causationId?: string;
-}
 
 const AUDIT_LAYOUT_KEY = "tantalar.audit-grid.layout.v2";
 const TRACE_LAYOUT_KEY = "tantalar.trace-grid.layout.v1";
@@ -560,169 +793,43 @@ function saveGridLayout(key: string, layout: GridLayout): void {
   }
 }
 
-function eventLogEntry(event: TrajectoryEvent): OperationsLogEntry {
+/** Export stops here. A larger log needs a shorter period or a filter. */
+const EXPORT_LIMIT = 10_000;
+const TRACE_LIMIT = 2_000;
+
+function useActivityExport(log: ActivityLog) {
+  const [note, setNote, severity, revision] = useActionFeedback();
+  const [exporting, setExporting] = useState(false);
+  const run = async () => {
+    setExporting(true);
+    setNote(null);
+    try {
+      const { entries, total } = await log.readAll(EXPORT_LIMIT);
+      downloadAuditLog(entries);
+      if (total > entries.length) {
+        setNote(`Exported ${entries.length.toLocaleString()} of ${total.toLocaleString()} entries. Select a shorter period to export the rest.`, "warning");
+      }
+    } catch (error) {
+      setNote(`Could not export the log: ${(error as Error).message}`, "error");
+    } finally {
+      setExporting(false);
+    }
+  };
   return {
-    id: `event:${event.eventId}`,
-    category: classifyOperationsLogAction(event.type),
-    source: "Event",
-    occurredAt: event.occurredAt,
-    actor: event.producer,
-    action: event.type,
-    target: event.subject ?? "—",
-    detail: event.payload,
-    correlationId: event.correlationId,
-    causationId: event.causationId,
+    button: <Button variant="default" loading={exporting} disabled={!log.list.data?.total} onClick={() => void run()}>Export JSON</Button>,
+    notice: <ActionNotice message={note} title="Log export" severity={severity} revision={revision} />,
   };
 }
 
-type TimelineWindowMinutes = 5 | 15 | 30 | 360 | 1_440;
-
-function AuditActivityMap({
-  entries,
-  selectedId,
-  onSelect,
-  windowMinutes,
-  onWindowMinutesChange,
-  liveStatus,
-}: {
-  readonly entries: readonly OperationsLogEntry[];
-  readonly selectedId?: string;
-  readonly onSelect: (entry: OperationsLogEntry) => void;
-  readonly windowMinutes: TimelineWindowMinutes;
-  readonly onWindowMinutesChange: (minutes: TimelineWindowMinutes) => void;
-  readonly liveStatus: LiveFeedStatus;
-}) {
-  const [now, setNow] = useState(Date.now);
+/** A bar with one event opens that event. The reader can still close it. */
+function useSingleEntry(log: ActivityLog, open: (entry: OperationsLogEntry) => void) {
+  const opened = useRef<unknown>(null);
+  const only = log.selection?.category && !log.listLoading && log.list.data?.total === 1 ? log.list.data.entries[0] : undefined;
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
-  }, []);
-  const windowStart = now - windowMinutes * 60_000;
-  const duration = Math.max(1_000, now - windowStart);
-  const visibleEntries = entries.filter((entry) => {
-    const occurredAt = Date.parse(entry.occurredAt);
-    return Number.isFinite(occurredAt) && occurredAt >= windowStart && occurredAt <= now;
-  });
-  const byCategory = OPERATIONS_LOG_CATEGORIES.map((category) => ({
-    category,
-    entries: visibleEntries.filter((entry) => entry.category === category),
-  })).filter((lane) => lane.entries.length > 0);
-  return (
-    <section
-      className="tantalar-activity-map"
-      aria-label="Activity timeline"
-      data-testid="audit-activity-map"
-      data-live={liveStatus === "live" || undefined}
-    >
-      <Group justify="space-between" gap="xs" mb="xs">
-        <Group gap="xs">
-          <Text fw={600}>Timeline</Text>
-          <span
-            className="tantalar-activity-map__connection"
-            data-state={liveStatus}
-            role="status"
-            aria-label={`Timeline connection: ${liveStatus}`}
-          >
-            {liveStatus === "live"
-              ? null
-              : liveStatus === "unavailable"
-                ? "Unavailable"
-                : liveStatus === "connecting"
-                  ? "Connecting…"
-                  : "Feed disconnected. Retrying…"}
-          </span>
-        </Group>
-        <Group gap="xs">
-          <Text size="xs" c="dimmed" className="tantalar-tabular">{visibleEntries.length} events</Text>
-          <NativeSelect
-            aria-label="Activity window"
-            value={String(windowMinutes)}
-            onChange={(event) => onWindowMinutesChange(Number(event.currentTarget.value) as TimelineWindowMinutes)}
-            data={[
-              { value: "5", label: "5 min" },
-              { value: "15", label: "15 min" },
-              { value: "30", label: "30 min" },
-              { value: "360", label: "6 hr" },
-              { value: "1440", label: "24 hr" },
-            ]}
-            size="xs"
-          />
-        </Group>
-      </Group>
-      {byCategory.length === 0 ? (
-        <div className="tantalar-activity-map__empty">No activity in this window</div>
-      ) : (
-        <div className="tantalar-activity-map__lanes">
-          {byCategory.map((lane) => (
-            <div className="tantalar-activity-map__lane" key={lane.category}>
-              <span>{lane.category}</span>
-              <div>
-                {lane.entries.map((entry) => {
-                  const color = OPERATIONS_LOG_CATEGORY_COLORS[entry.category];
-                  const left = Math.max(0, Math.min(100, ((Date.parse(entry.occurredAt) - windowStart) / duration) * 100));
-                  return (
-                    <button
-                      type="button"
-                      key={entry.id}
-                      className="tantalar-activity-map__event"
-                      data-selected={selectedId === entry.id || undefined}
-                      style={{ backgroundColor: `var(--mantine-color-${color}-6)`, left: `${left}%` }}
-                      aria-label={`${entry.category}: ${entry.action} at ${formatDateTime(entry.occurredAt)}`}
-                      title={`${entry.action}\n${formatDateTime(entry.occurredAt)}`}
-                      onClick={() => onSelect(entry)}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-      <div className="tantalar-activity-map__axis" aria-hidden="true">
-        <span>{new Date(windowStart).toLocaleTimeString()}</span>
-        <span>now</span>
-      </div>
-    </section>
-  );
-}
-
-function mergeOperationsLog(
-  auditEntries: readonly AuditEntry[],
-  events: readonly TrajectoryEvent[],
-): OperationsLogEntry[] {
-  return [
-    ...auditEntries.map((entry) => ({
-      id: `audit:${entry.id}`,
-      category: classifyOperationsLogAction(entry.action),
-      source: "Audit" as const,
-      occurredAt: entry.occurredAt,
-      actor: entry.actorUsername ?? "system",
-      action: entry.action,
-      target: `${entry.targetType}:${entry.targetId}`,
-      detail: entry.detail,
-    })),
-    ...events.map((event) => ({
-      id: `event:${event.eventId}`,
-      category: classifyOperationsLogAction(event.type),
-      source: "Event" as const,
-      occurredAt: event.occurredAt,
-      actor: event.producer,
-      action: event.type,
-      target: event.subject ?? "—",
-      detail: event.payload,
-      correlationId: event.correlationId,
-      causationId: event.causationId,
-    })),
-  ].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
-}
-
-function mergeTimelineEntries(
-  snapshot: readonly OperationsLogEntry[],
-  streamed: readonly OperationsLogEntry[],
-): OperationsLogEntry[] {
-  const byId = new Map(snapshot.map((entry) => [entry.id, entry]));
-  for (const entry of streamed) byId.set(entry.id, entry);
-  return [...byId.values()].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+    if (!only || opened.current === log.selection) return;
+    opened.current = log.selection;
+    open(only);
+  }, [only, log.selection]);
 }
 
 export function downloadAuditLog(entries: readonly OperationsLogEntry[]): void {
@@ -811,47 +918,21 @@ export function OperationsLogInspector({
 
 export function AuditView({ typePrefix = "" }: { readonly typePrefix?: string } = {}) {
   const normalizedTypePrefix = typePrefix.trim();
-  const [category, setCategory] = useState<"All" | OperationsLogEntry["category"]>("All");
+  const [category, setCategory] = useState<"All" | OperationsLogCategory>("All");
   const [selectedEntry, setSelectedEntry] = useState<OperationsLogEntry | null>(null);
   const [layout, setLayout] = useState<GridLayout>(() => loadGridLayout(AUDIT_LAYOUT_KEY, DEFAULT_AUDIT_LAYOUT));
-  const [windowMinutes, setWindowMinutes] = useState<TimelineWindowMinutes>(1_440);
-  const live = useLiveEventFeed(normalizedTypePrefix ? { typePrefix: normalizedTypePrefix } : {});
   const narrowInspector = useMediaQuery("(max-width: 74.99em)") ?? false;
-  const q = useQuery({
-    queryKey: ["admin", "operations-log", normalizedTypePrefix],
-    queryFn: async ({ signal }) => {
-      const [audit, operations] = await Promise.all([
-        api.auditLog(200, { signal }),
-        api.events({
-          ...(normalizedTypePrefix ? { typePrefix: normalizedTypePrefix } : {}),
-          limit: 500,
-        }, { signal }),
-      ]);
-      const merged = mergeOperationsLog(audit.entries, operations.events);
-      return normalizedTypePrefix
-        ? merged.filter((entry) => entry.action.startsWith(normalizedTypePrefix))
-        : merged;
-    },
-    retry: false,
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
+  const narrowTimeline = useMediaQuery("(max-width: 47.99em)", undefined, { getInitialValueInEffect: false }) ?? false;
+  const log = useActivityLog({
+    typePrefix: normalizedTypePrefix,
+    // Audit actions never start with an event type, so a filtered view reads events only.
+    audit: !normalizedTypePrefix,
+    ...(category === "All" ? {} : { category }),
+    bucketCount: narrowTimeline ? 24 : 96,
+    layout,
   });
-  const entries = useMemo(
-    () => category === "All" ? (q.data ?? []) : (q.data ?? []).filter((entry) => entry.category === category),
-    [category, q.data],
-  );
-  const liveEntries = useMemo(
-    () => live.events
-      .filter((event) => !normalizedTypePrefix || event.type.startsWith(normalizedTypePrefix))
-      .map(eventLogEntry),
-    [live.events, normalizedTypePrefix],
-  );
-  const timelineEntries = useMemo(
-    () => mergeTimelineEntries(entries, category === "All" ? liveEntries : liveEntries.filter((entry) => entry.category === category)),
-    [category, entries, liveEntries],
-  );
-  if (q.isPending) return <LoadState />;
-  if (q.isError) return <ErrorState message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
+  const logExport = useActivityExport(log);
+  useSingleEntry(log, setSelectedEntry);
 
   const columns: ReadonlyArray<ColumnDef<OperationsLogEntry, unknown>> = [
     {
@@ -891,35 +972,34 @@ export function AuditView({ typePrefix = "" }: { readonly typePrefix?: string } 
       <Group justify="flex-end" gap="xs">
         <Button variant="default" onClick={() => {
           setSelectedEntry(null);
-          void q.refetch();
+          log.refresh();
         }}>Refresh</Button>
-        <Button variant="default" disabled={entries.length === 0} onClick={() => downloadAuditLog(entries)}>
-          Export JSON
-        </Button>
+        {logExport.button}
       </Group>
-      <AuditActivityMap
-        entries={timelineEntries}
-        selectedId={selectedEntry?.id}
-        onSelect={setSelectedEntry}
-        windowMinutes={windowMinutes}
-        onWindowMinutesChange={setWindowMinutes}
-        liveStatus={live.status}
-      />
+      {logExport.notice}
+      <ActivityTimeline log={log} colors={OPERATIONS_LOG_CATEGORY_COLORS} narrow={narrowTimeline} />
+      {log.list.isError ? <ErrorState message={log.list.error.message} onRetry={() => void log.list.refetch()} /> : null}
       <div className="tantalar-audit-workspace" data-inspector-open={Boolean(selectedEntry) || undefined}>
         <Box className="tantalar-audit-workspace__log">
           <DenseGrid
             testId="audit-grid"
             columns={columns}
-            data={entries}
+            data={log.list.data?.entries ?? []}
+            total={log.list.data?.total ?? 0}
+            onQueryChange={log.setGridQuery}
             layout={layout}
             onLayoutChange={(next) => {
               setLayout(next);
               saveGridLayout(AUDIT_LAYOUT_KEY, next);
             }}
+            loading={log.listLoading}
             ariaLabel="operations log"
-            emptyMessage={category === "All" ? "No loaded records yet." : `No loaded ${category.toLowerCase()} records yet.`}
+            emptyMessage={log.selection || log.zoomed ? "No events in this period."
+              : normalizedTypePrefix === "dev.tantalar.event.mcp.call" ? "No MCP calls recorded yet."
+                : normalizedTypePrefix ? "No matching records yet."
+                  : category === "All" ? "No records yet." : `No ${category.toLowerCase()} records yet.`}
             pagination
-            paginationResetKey={category}
+            paginationResetKey={log.listKey}
             onRowActivate={setSelectedEntry}
             isRowSelected={(entry) => entry.id === selectedEntry?.id}
             rowAriaLabel={(entry) => `Inspect ${entry.action}`}
@@ -929,6 +1009,7 @@ export function AuditView({ typePrefix = "" }: { readonly typePrefix?: string } 
                 value={category}
                 onChange={(event) => {
                   setCategory(event.currentTarget.value as typeof category);
+                  log.select(null);
                   setSelectedEntry(null);
                 }}
                 data={[
@@ -948,15 +1029,15 @@ export function AuditView({ typePrefix = "" }: { readonly typePrefix?: string } 
           </aside>
         ) : null}
       </div>
-      <Drawer
+      <SidePane
         opened={narrowInspector && selectedEntry !== null}
         onClose={() => setSelectedEntry(null)}
-        position="right"
-        size="100%"
+        size="lg"
         title="Inspect operation"
+        closeLabel="Close inspector"
       >
         {selectedEntry ? <OperationsLogInspector entry={selectedEntry} onClose={() => setSelectedEntry(null)} /> : null}
-      </Drawer>
+      </SidePane>
     </Stack>
   );
 }
@@ -967,15 +1048,37 @@ export function SettingsView({ adminId }: { adminId: string | null }) {
   const theme = useTheme();
   const qc = useQueryClient();
   const [name, setName] = useState("");
+  const keepNameOnRevert = useRef(false);
   const [values, setValues] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<ReadonlyArray<string>>([]);
+  const [contrastErrors, setContrastErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<string | null>(null);
+
+  // This editor previews on the live page. A remote selection replaces that
+  // preview, so its form must also discard the no-longer-applied draft.
+  useEffect(() => {
+    setValues({});
+    setName("");
+    setErrors([]);
+    setContrastErrors({});
+    setStatus(null);
+  }, [theme.externalRevision]);
+
+  useEffect(() => {
+    if (theme.preview === null) {
+      setValues({});
+      setContrastErrors({});
+      if (!keepNameOnRevert.current) setName("");
+      keepNameOnRevert.current = false;
+    }
+  }, [theme.preview]);
 
   const tokenKeys = Object.keys(DEFAULT_TOKENS);
 
   const previewToken = (key: string, value: string) => {
     const next = { ...values, [`--tantalar-${key}`]: value };
     setValues(next);
+    setContrastErrors({});
     const res = theme.applyPreview(next);
     setErrors(res.ok ? [] : (res.errors ?? []));
   };
@@ -993,8 +1096,14 @@ export function SettingsView({ adminId }: { adminId: string | null }) {
       setErrors(check.errors);
       return;
     }
+    const contrast = validateThemeDraftContrast(resolveThemeTokens(theme.scheme, theme.saved, check.tokens), check.tokens);
+    setContrastErrors(contrast);
+    if (Object.keys(contrast).length) {
+      setErrors([...new Set(Object.values(contrast))]);
+      return;
+    }
     try {
-      await theme.save(name || "custom", check.tokens);
+      if (!await theme.save(name || "custom", check.tokens)) return;
       setStatus("Theme saved.");
       setName("");
       setValues({});
@@ -1008,8 +1117,8 @@ export function SettingsView({ adminId }: { adminId: string | null }) {
     <Stack gap="md" data-testid="settings-view">
       <Title order={4}>Settings · Theme editor</Title>
       <Text size="sm" c="var(--tantalar-color-text-dimmed)">
-        Overrides apply to both the admin UI and the player immediately. Values accept plain CSS token values only —
-        colors like <code>#4d8df6</code> or lengths like <code>6px</code>. Scripts, URLs and at-rules are rejected.
+        Overrides apply to both the admin UI and the player immediately. Colour roles need <code>#RRGGBB</code>,
+        such as <code>#4d8df6</code>. Lengths accept values such as <code>6px</code>. Scripts, URLs and at-rules are rejected.
       </Text>
 
       <Stack gap="xs" data-testid="theme-editor">
@@ -1026,6 +1135,7 @@ export function SettingsView({ adminId }: { adminId: string | null }) {
             label={TOKEN_LABELS[key] ?? key}
             value={values[`${TOKEN_PREFIX}${key}`] ?? ""}
             placeholder={DEFAULT_TOKENS[key]}
+            error={contrastErrors[key]}
             onChange={(e) => previewToken(key, e.currentTarget.value)}
           />
         ))}
@@ -1042,9 +1152,11 @@ export function SettingsView({ adminId }: { adminId: string | null }) {
             variant="default"
             data-testid="revert-theme"
             onClick={() => {
+              keepNameOnRevert.current = theme.preview !== null;
               theme.revert();
               setValues({});
               setErrors([]);
+              setContrastErrors({});
               setStatus(null);
             }}
           >
@@ -1053,6 +1165,406 @@ export function SettingsView({ adminId }: { adminId: string | null }) {
         </Group>
         {status ? <Text size="sm" c="var(--tantalar-color-success)">{status}</Text> : null}
       </Stack>
+    </Stack>
+  );
+}
+
+// ---- Jellyfin and Emby clients -------------------------------------------------
+
+/** The words that differ between the pages for Jellyfin and for Emby apps. */
+const CLIENT_APPS: Record<ClientProtocol, { readonly name: string; readonly article: string; readonly install: string; readonly limit?: { readonly name: string; readonly help: string } }> = {
+  jellyfin: {
+    name: "Jellyfin",
+    article: "a",
+    install: "Install a Jellyfin app: Zuno, Infuse or Swiftfin on Apple devices, the official Jellyfin app on Android TV, or Findroid on Android phones.",
+  },
+  emby: {
+    name: "Emby",
+    article: "an",
+    install: "Install an Emby app, for example the official Emby app on an Android phone or Android TV.",
+    limit: { name: "Emby Premiere", help: "Some official Emby apps play only a short part of a title until you unlock the app or have Emby Premiere. Emby sells both, and Tantalar cannot change this." },
+  },
+};
+
+const LOOPBACK_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[?::1\]?)$/i;
+
+function urlHost(host: string): string {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+}
+
+type ClientAddress =
+  | { readonly kind: "listener" | "page"; readonly url: string }
+  | { readonly kind: "loopback"; readonly url: string }
+  | { readonly kind: "unknown"; readonly url: string };
+
+/**
+ * Address that an app should use. A wildcard bind answers on every
+ * address of the host, so the address of this page is the best guess, except
+ * when this page itself runs on the same computer.
+ */
+export function clientAppAddress(status: ClientListenerStatus, pageHost = window.location.hostname): ClientAddress {
+  const port = status.portSetting?.scope === "address" ? status.portSetting.port : status.port;
+  const wildcard = status.host === "0.0.0.0" || status.host === "::" || status.host === "";
+  if (!wildcard) {
+    const url = `http://${urlHost(status.host)}:${port}`;
+    return LOOPBACK_HOST.test(status.host) ? { kind: "loopback", url } : { kind: "listener", url };
+  }
+  if (pageHost && !LOOPBACK_HOST.test(pageHost)) return { kind: "page", url: `http://${urlHost(pageHost)}:${port}` };
+  return { kind: "unknown", url: `http://<server address>:${port}` };
+}
+
+function clientListenerState(status: ClientListenerStatus): { tone: "success" | "warning" | "neutral"; label: string } {
+  if (!status.enabled) return { tone: "neutral", label: "Off" };
+  return status.listening ? { tone: "success", label: `Listening on port ${status.port}${status.portSetting?.scope === "address" ? " in Docker" : ""}` } : { tone: "warning", label: "Not listening" };
+}
+
+const CLIENT_ADDRESS_HELP: Record<ClientAddress["kind"], string> = {
+  listener: "Type this address in the app.",
+  page: "This address uses the address of this page. If an app cannot connect, use the IP address of the computer that runs Tantalar.",
+  loopback: "The listener accepts connections only from the computer that runs Tantalar. Other devices cannot connect.",
+  unknown: "Replace <server address> with the IP address or host name of the computer that runs Tantalar, for example 192.168.1.20.",
+};
+
+type ClientRemoteState = { readonly tone: "success" | "warning" | "neutral"; readonly label: string };
+
+/**
+ * Summary of private remote playback. A request from the registered proxy is
+ * the strongest fact the server has. It never proves that a device outside the
+ * home network can connect, so no state claims that.
+ */
+export function clientRemoteState(status: ClientListenerStatus, remote: ClientRemoteStatus): ClientRemoteState {
+  if (!remote.enabled) return { tone: "neutral", label: "Off" };
+  if (!remoteHttpsAddress(remote)) return { tone: "warning", label: "No HTTPS address" };
+  if (!status.enabled) return { tone: "warning", label: "Listener off" };
+  if (!status.listening) return { tone: "warning", label: "Listener failed" };
+  if (!remote.lastRequestAt) return { tone: "warning", label: "No proxy requests" };
+  return { tone: "success", label: "Proxy requests received" };
+}
+
+/** Configured HTTPS origin, or null when it is missing or is not HTTPS. */
+function remoteHttpsAddress(remote: ClientRemoteStatus): string | null {
+  const address = remote.publicUrl;
+  if (!address || !/^https:\/\/[^/?#\s@*\\]+\/?$/i.test(address)) return null;
+  try {
+    return new URL(address).origin;
+  } catch {
+    return null;
+  }
+}
+
+function ClientRemotePanel({ protocol, status, remote }: { protocol: ClientProtocol; status: ClientListenerStatus; remote: ClientRemoteStatus }) {
+  const { name, article } = CLIENT_APPS[protocol];
+  const [helpOpen, setHelpOpen] = useState(false);
+  const state = clientRemoteState(status, remote);
+  const address = remoteHttpsAddress(remote);
+  return (
+    <section className="tantalar-settings-panel client-apps__remote" aria-labelledby={`${protocol}-remote-heading`} data-testid={`${protocol}-remote`}>
+      <div className="tantalar-settings-panel__head">
+        <h2 id={`${protocol}-remote-heading`}>Remote playback</h2>
+        <Text component="span" className="tantalar-inline-state" data-tone={state.tone} data-testid={`${protocol}-remote-state`}>{state.label}</Text>
+      </div>
+      <p className="tantalar-settings-panel__lead">
+        Invited people use a private HTTPS address to play your library away from home. Control stays on your local network.
+      </p>
+      <dl className="tantalar-settings-rows">
+        <div className="tantalar-settings-row">
+          <dt>HTTPS address</dt>
+          <dd>
+            {remote.enabled && address ? (
+              <>
+                <span className="tantalar-settings-address">
+                  <code data-testid={`${protocol}-remote-address`}>{address}</code>
+                  <CopyButton value={address}>
+                    {({ copied, copy }) => <Button variant="default" size="compact-xs" onClick={copy} aria-label={copied ? "HTTPS address copied" : "Copy HTTPS address"}>{copied ? "Copied" : "Copy"}</Button>}
+                  </CopyButton>
+                </span>
+                <p className="tantalar-settings-help">
+                  Use this address in the {name} app outside your home network. With the Tailscale setup, the device must join your tailnet first.
+                </p>
+              </>
+            ) : remote.enabled ? (
+              <>
+                <span>No HTTPS address set</span>
+                <p className="tantalar-settings-help">
+                  Set <code>{`remote.${protocol}.publicUrl`}</code> in <code>tantalar.yaml</code> to the HTTPS address of your proxy, then restart Tantalar.
+                </p>
+              </>
+            ) : (
+              <>
+                <span>Off</span>
+                <p className="tantalar-settings-help">
+                  Edit <code>/config/tantalar.yaml</code>. Register the proxy IP address in <code>remote.proxies</code> with remote playback still off, restart Tantalar and confirm that the proxy is refused.
+                  Then set <code>{`remote.${protocol}.enabled`}</code> and <code>{`remote.${protocol}.publicUrl`}</code> and restart again. Local playback does not need this.
+                </p>
+                <p className="tantalar-settings-help">
+                  The full steps are in <code>docs/guides/private-playback.md</code> in the <a href="https://github.com/tantalarapp/tantalar" target="_blank" rel="noreferrer">Tantalar repository on GitHub</a>.
+                </p>
+              </>
+            )}
+          </dd>
+        </div>
+        {remote.enabled ? (
+          <div className="tantalar-settings-row">
+            <dt>Proxy requests</dt>
+            <dd>
+              <span data-testid={`${protocol}-remote-last-request`}>
+                {remote.lastRequestAt ? `Last request ${formatDateTime(remote.lastRequestAt)}` : "None received"}
+              </span>
+              <p className="tantalar-settings-help">
+                {remote.lastRequestAt
+                  ? `The proxy reached Tantalar. This does not prove that a device outside your network can connect. To test, play a title in ${article} ${name} app on mobile data.`
+                  : !status.enabled ? `Enable the ${name} listener before testing remote playback.`
+                  : !status.listening ? `The listener failed to start. ${status.problem ?? `Check port ${status.port}.`} Correct this, then restart Tantalar.`
+                  : !address ? "Configure the HTTPS address before testing remote playback."
+                  : `Tantalar has not received a valid request from the registered proxy. Open the HTTPS address in ${article} ${name} app, then check this page again.`}
+              </p>
+            </dd>
+          </div>
+        ) : null}
+        {remote.enabled ? (
+          <div className="tantalar-settings-row">
+            <dt>End access</dt>
+            <dd>
+              <p className="tantalar-settings-help">
+                Revoke a device under Signed-in devices to stop its next request. A person who still has network access and a valid password can sign in again.
+                To end their access, also remove them from the private network or deactivate their account under People.
+              </p>
+            </dd>
+          </div>
+        ) : null}
+      </dl>
+      <div className="tantalar-settings-panel__foot">
+        <Button variant="default" size="compact-sm" aria-expanded={helpOpen} aria-controls={`${protocol}-remote-help`} onClick={() => setHelpOpen((open) => !open)}>
+          {helpOpen ? "Hide troubleshooting" : "Show troubleshooting"}
+        </Button>
+      </div>
+      <dl className="tantalar-settings-rows" id={`${protocol}-remote-help`} hidden={!helpOpen} aria-label="Remote playback troubleshooting">
+        <div className="tantalar-settings-row">
+          <dt>Listener off</dt>
+          <dd><p className="tantalar-settings-help">Set <code>{`${protocol}.enabled`}</code> in <code>tantalar.yaml</code> and restart Tantalar. The proxy forwards to port {status.port}.</p></dd>
+        </div>
+        <div className="tantalar-settings-row">
+          <dt>No proxy requests</dt>
+          <dd><p className="tantalar-settings-help">Check that the IP address in <code>remote.proxies</code> is the address that the proxy uses to reach Tantalar, and that the proxy sends the host name of the HTTPS address. Tantalar refuses other peers and host names.</p></dd>
+        </div>
+        <div className="tantalar-settings-row">
+          <dt>Certificate error</dt>
+          <dd><p className="tantalar-settings-help">The proxy owns the certificate. Check that it matches the host name of the HTTPS address and has not expired. With Tailscale, turn on HTTPS certificates for your tailnet. Do not change the app to HTTP.</p></dd>
+        </div>
+        <div className="tantalar-settings-row">
+          <dt>Network access denied</dt>
+          <dd><p className="tantalar-settings-help">Check that the device joined the private network and that its access rules allow the playback address. Change Tailscale grants in the Tailscale admin console. Tantalar never asks for a Tailscale key.</p></dd>
+        </div>
+      </dl>
+    </section>
+  );
+}
+
+/** Port that apps use. In Docker it corrects the shown address; elsewhere it moves the listener at the next start. */
+function ClientPortField({ protocol, status, setting }: { protocol: ClientProtocol; status: ClientListenerStatus; setting: NonNullable<ClientListenerStatus["portSetting"]> }) {
+  const qc = useQueryClient();
+  const [value, setValue] = useState(String(setting.port));
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const port = /^\d{1,5}$/.test(value.trim()) ? Number(value) : 0;
+  const docker = setting.scope === "address";
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (port < 1 || port > 65535) { setError("Enter a number from 1 to 65535."); return; }
+    setSaving(true);
+    setError(null);
+    try {
+      qc.setQueryData(["admin", protocol], await api.setClientPort(protocol, port));
+      setValue(String(port));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div className="tantalar-settings-row">
+      <dt><label htmlFor={`${protocol}-port`}>Port for apps</label></dt>
+      <dd>
+        <form className="client-apps__port" onSubmit={(event) => void save(event)} noValidate>
+          <TextInput id={`${protocol}-port`} size="sm" inputMode="numeric" autoComplete="off" maxLength={5} value={value}
+            error={error} aria-describedby={`${protocol}-port-help`} disabled={saving}
+            onChange={(event) => { setValue(event.currentTarget.value); setError(null); }} />
+          <Button type="submit" variant="default" size="sm" loading={saving} disabled={port === setting.port}>Save port</Button>
+        </form>
+        <p className="tantalar-settings-help" id={`${protocol}-port-help`} role="status">
+          {docker
+            ? "Tantalar runs in Docker, and Docker decides which port your network uses. Enter that port here to correct the address above. To open a different port, change it in your Docker settings."
+            : setting.restartRequired
+              ? `Port ${setting.port} is saved. Restart Tantalar to use it, then enter the new address in each app.`
+              : `A new port starts after you restart Tantalar. Then enter the new address in each app${status.remote?.enabled ? ", and change the port in your HTTPS proxy" : ""}.`}
+        </p>
+      </dd>
+    </div>
+  );
+}
+
+export function ClientAppsView({ protocol }: { readonly protocol: ClientProtocol }) {
+  const { name, article, install, limit } = CLIENT_APPS[protocol];
+  const qc = useQueryClient();
+  const q = useAdminQuery(["admin", protocol], () => api.clientListener(protocol));
+  const [revoking, setRevoking] = useState<string | null>(null);
+  const [technicalOpen, setTechnicalOpen] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState<ClientDevice | null>(null);
+  const [note, setNote, noteSeverity, noteRevision] = useActionFeedback();
+
+  if (q.isPending) return <LoadState />;
+  if (q.isError) {
+    const message = (q.error as Error).message;
+    return /admin/i.test(message) ? <PermissionState /> : <ErrorState message={message} onRetry={() => void q.refetch()} />;
+  }
+
+  const status = q.data;
+  const state = clientListenerState(status);
+  const address = clientAppAddress(status);
+  const copyable = status.enabled && status.listening && (address.kind === "listener" || address.kind === "page");
+  const active = status.devices.filter((device) => device.active).length;
+  const revoke = async (device: ClientDevice) => {
+    setRevoking(device.id);
+    setNote(null);
+    try {
+      qc.setQueryData(["admin", protocol], await api.revokeClientDevice(protocol, device.id));
+      setRevokeTarget(null);
+      setNote(`${device.deviceName} is signed out.`);
+    } catch (err) {
+      setNote(`Could not sign out ${device.deviceName}: ${(err as Error).message}`, "error");
+    } finally {
+      setRevoking(null);
+    }
+  };
+
+  return (
+    <Stack gap="lg" className="client-apps tantalar-task-width" data-testid={`${protocol}-clients`}>
+      <section className="tantalar-settings-panel client-apps__connect" aria-labelledby={`${protocol}-status-heading`}>
+        <div className="tantalar-settings-panel__head">
+          <h2 id={`${protocol}-status-heading`}>Connect {article} {name} app</h2>
+          <Text component="span" className="tantalar-inline-state" data-tone={state.tone} data-testid={`${protocol}-state`}>{state.label}</Text>
+        </div>
+        <p className="tantalar-settings-panel__lead">Use {article} {name} app to watch your Tantalar library. You do not need a separate {name} server.</p>
+        <ol className="tantalar-settings-steps" aria-label="How to connect">
+          <li>{install}</li>
+          <li>In the app, add a server with the address below.</li>
+          <li>Sign in with your Tantalar user name and password.</li>
+        </ol>
+        <dl className="tantalar-settings-rows">
+          <div className="tantalar-settings-row">
+            <dt>{status.remote?.enabled ? "Local address" : "Server address"}</dt>
+            <dd>
+              {status.enabled ? (
+                <>
+                  <span className="tantalar-settings-address">
+                    <code data-testid={`${protocol}-address`}>{address.url}</code>
+                    {copyable ? (
+                      <CopyButton value={address.url}>
+                        {({ copied, copy }) => <Button variant="default" size="compact-xs" onClick={copy} aria-label={copied ? "Address copied" : status.remote?.enabled ? "Copy local address" : "Copy server address"}>{copied ? "Copied" : "Copy"}</Button>}
+                      </CopyButton>
+                    ) : null}
+                  </span>
+                  <p className="tantalar-settings-help">
+                    {status.listening ? `${CLIENT_ADDRESS_HELP[address.kind]}${status.portSetting?.scope === "address" && status.portSetting.port === status.port ? " If the address opens a different server, Docker uses another port. Enter it below." : ""}` : `The listener did not start. ${status.problem ?? `Check that no other program uses port ${status.port}.`} Correct this, then restart Tantalar.`}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <span>Not available while the listener is off</span>
+                  <p className="tantalar-settings-help">
+                    To turn the listener on, set <code>{`${protocol}.enabled`}</code> in <code>tantalar.yaml</code> and restart Tantalar.
+                  </p>
+                </>
+              )}
+            </dd>
+          </div>
+          {status.enabled && status.portSetting ? <ClientPortField protocol={protocol} status={status} setting={status.portSetting} /> : null}
+          {limit ? (
+            <div className="tantalar-settings-row">
+              <dt>{limit.name}</dt>
+              <dd><p className="tantalar-settings-help" data-testid={`${protocol}-app-note`}>{limit.help}</p></dd>
+            </div>
+          ) : null}
+        </dl>
+        <div className="tantalar-settings-panel__foot">
+          <Button variant="default" size="compact-sm" aria-expanded={technicalOpen} aria-controls={`${protocol}-technical-details`} onClick={() => setTechnicalOpen((open) => !open)}>
+            {technicalOpen ? "Hide technical details" : "View technical details"}
+          </Button>
+        </div>
+        <dl className="tantalar-settings-rows" id={`${protocol}-technical-details`} hidden={!technicalOpen}>
+          <div className="tantalar-settings-row"><dt>Server name</dt><dd>{status.serverName}</dd></div>
+          <div className="tantalar-settings-row"><dt>Reported version</dt><dd className="tantalar-settings-mono">{status.reportedVersion || "Not reported"}</dd></div>
+          <div className="tantalar-settings-row"><dt>Server ID</dt><dd className="tantalar-settings-mono">{status.serverId ?? "Created on first start"}</dd></div>
+          <div className="tantalar-settings-row"><dt>Listener</dt><dd>
+            <span className="tantalar-settings-mono">{urlHost(status.host || "0.0.0.0")}:{status.port}</span>
+            <p className="tantalar-settings-help">The <code>{protocol}</code> section in <code>tantalar.yaml</code> turns the listener on or off. Restart Tantalar after a change.</p>
+          </dd></div>
+        </dl>
+      </section>
+
+      {status.remote ? <ClientRemotePanel protocol={protocol} status={status} remote={status.remote} /> : null}
+
+      <section className="client-apps__devices" aria-labelledby={`${protocol}-devices-heading`}>
+        <div className="client-apps__devices-head">
+          <Title order={3} id={`${protocol}-devices-heading`}>Signed-in devices</Title>
+          <Text size="sm" c="var(--tantalar-color-text-dimmed)" className="client-apps__count">
+            {active} active · {status.devices.length - active} revoked
+          </Text>
+        </div>
+        <Text size="sm" c="var(--tantalar-color-text-dimmed)">
+          Each app installation signs in with its own token. Revoking it stops the next request from that device, also during playback.
+        </Text>
+        <DenseGrid<ClientDevice>
+          testId={`${protocol}-devices`}
+          ariaLabel={`Signed-in ${name} devices`}
+          defaultView="list"
+          data={status.devices}
+          rowTestId={(device) => `${protocol}-device-${device.id}`}
+          emptyMessage={`No devices have signed in yet. Add this server in ${article} ${name} app to see it here.`}
+          filters={[{ id: "status", label: "Status", options: [{ value: "Active", label: "Active" }, { value: "Revoked", label: "Revoked" }] }]}
+          columns={[
+            { id: "device", header: "Device", accessorKey: "deviceName", size: 180 },
+            { id: "user", header: "User", accessorFn: (device) => device.username ?? "Deleted user", size: 140 },
+            { id: "client", header: "App", accessorFn: (device) => `${device.client} ${device.clientVersion}`.trim(), size: 180 },
+            { id: "lastSeenAt", header: "Last seen", accessorKey: "lastSeenAt", size: 170, cell: ({ row }) => formatDateTime(row.original.lastSeenAt), meta: { dataType: "time" } },
+            { id: "status", header: "Status", accessorFn: (device) => (device.active ? "Active" : "Revoked"), size: 110,
+              cell: ({ row }) => (
+                <Text component="span" className="tantalar-inline-state" data-tone={row.original.active ? "success" : "neutral"}>
+                  {row.original.active ? "Active" : "Revoked"}
+                </Text>
+              ) },
+            { id: "actions", header: "Actions", enableHiding: false, enableSorting: false, size: 120,
+              cell: ({ row }) => row.original.active ? (
+                <Button
+                  color="red"
+                  variant="subtle"
+                  size="compact-xs"
+                  loading={revoking === row.original.id}
+                  disabled={revoking !== null && revoking !== row.original.id}
+                  aria-label={`Revoke ${row.original.deviceName} for ${row.original.username ?? "deleted user"}`}
+                  onClick={() => { setNote(null); setRevokeTarget(row.original); }}
+                >
+                  Revoke
+                </Button>
+              ) : (
+                <Text size="xs" c="var(--tantalar-color-text-dimmed)">{row.original.revokedAt ? `Since ${formatShortDate(row.original.revokedAt)}` : "Signed out"}</Text>
+              ) },
+          ]}
+        />
+      </section>
+      <ActionNotice message={note} title={`${name} clients`} severity={noteSeverity} revision={noteRevision} />
+      <ConfirmDialog
+        opened={revokeTarget !== null}
+        title={`Sign out ${revokeTarget?.deviceName ?? "this app"}?`}
+        confirmLabel="Sign out app"
+        busy={revokeTarget !== null && revoking === revokeTarget.id}
+        error={noteSeverity === "error" ? note : undefined}
+        onCancel={() => setRevokeTarget(null)}
+        onConfirm={() => { if (revokeTarget) void revoke(revokeTarget); }}
+      >
+        {revokeTarget ? `${revokeTarget.client} for ${revokeTarget.username ?? "this user"} stops working until it signs in again.` : ""}
+      </ConfirmDialog>
     </Stack>
   );
 }
@@ -1069,7 +1581,7 @@ export function SystemHealthView() {
   const runtimeDegraded = q.data.ready === false || q.data.eventCount === null || unhealthyPlugins.length > 0;
   const setupLimitations = [
     ...q.data.missingCapabilities.map((capability) => `Missing capability: ${capability}`),
-    ...(!q.data.transcoder.ffmpegAvailable ? ["FFmpeg is unavailable; transcoding cannot run."] : []),
+    ...(!q.data.transcoder.ffmpegAvailable ? [ffmpegAdvice(q.data.transcoder.ffmpegStatus)] : []),
     ...(!q.data.network.vpnCapabilityMounted ? ["VPN control is not mounted; protected routing is unavailable."] : []),
     ...(fixturePlugins.length > 0
       ? [`Development fixtures are active: ${fixturePlugins.map((plugin) => plugin.id).join(", ")}.`]
@@ -1098,7 +1610,7 @@ export function SystemHealthView() {
           <Group key={p.id} justify="space-between">
             <Text size="sm">{p.id}</Text>
             <Text size="sm" c={p.state === "healthy" || p.state === "running" ? "var(--tantalar-color-success)" : "var(--tantalar-color-warning)"}>
-              {p.state} · {p.restarts} restarts
+              {p.state} · {plural(p.restarts, "restart")}
             </Text>
           </Group>
         ))}
@@ -1109,55 +1621,57 @@ export function SystemHealthView() {
 
 // ---- Activity / Trajectory view ---------------------------------------------
 
+/** The Source column of Trace shows the producer. */
+const TRACE_SORT_KEYS = { source: "actor" };
+
+function traceEvent(entry: OperationsLogEntry): TrajectoryEvent {
+  return {
+    eventId: entry.id.replace(/^event:/, ""), type: entry.action, occurredAt: entry.occurredAt, producer: entry.actor, payload: entry.detail,
+    ...(entry.target === "—" ? {} : { subject: entry.target }),
+    ...(entry.correlationId ? { correlationId: entry.correlationId } : {}),
+    ...(entry.causationId ? { causationId: entry.causationId } : {}),
+  };
+}
+
 export function ActivityView() {
   const [typePrefix, setTypePrefix] = useState("");
   const [subject, setSubject] = useState("");
   const [correlationId, setCorrelationId] = useState(() => new URLSearchParams(window.location.hash.split("?")[1]).get("correlationId") ?? "");
-  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+  const [selectedEntry, setSelectedEntry] = useState<OperationsLogEntry | null>(null);
   const [layout, setLayout] = useState<GridLayout>(() => loadGridLayout(TRACE_LAYOUT_KEY, DEFAULT_TRACE_LAYOUT));
-  const [windowMinutes, setWindowMinutes] = useState<TimelineWindowMinutes>(1_440);
   const narrowInspector = useMediaQuery("(max-width: 74.99em)") ?? false;
+  const narrowTimeline = useMediaQuery("(max-width: 47.99em)", undefined, { getInitialValueInEffect: false }) ?? false;
   const [debouncedTypePrefix] = useDebouncedValue(typePrefix.trim(), 300);
   const [debouncedSubject] = useDebouncedValue(subject.trim(), 300);
   const [debouncedCorrelationId] = useDebouncedValue(correlationId.trim(), 300);
-  const live = useLiveEventFeed({
-    ...(debouncedTypePrefix ? { typePrefix: debouncedTypePrefix } : {}),
-    ...(debouncedSubject ? { subject: debouncedSubject } : {}),
-    ...(debouncedCorrelationId ? { correlationId: debouncedCorrelationId } : {}),
+  const log = useActivityLog({
+    typePrefix: debouncedTypePrefix,
+    subject: debouncedSubject,
+    correlationId: debouncedCorrelationId,
+    bucketCount: narrowTimeline ? 24 : 96,
+    layout,
+    sortKeys: TRACE_SORT_KEYS,
   });
-
-  const q = useQuery({
-    queryKey: ["admin", "trace", debouncedTypePrefix, debouncedSubject, debouncedCorrelationId],
-    queryFn: ({ signal }) =>
-      api.events({
-        ...(debouncedTypePrefix ? { typePrefix: debouncedTypePrefix } : {}),
-        ...(debouncedSubject ? { subject: debouncedSubject } : {}),
-        ...(debouncedCorrelationId ? { correlationId: debouncedCorrelationId } : {}),
-        limit: 500,
-      }, { signal }),
-    retry: false,
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-  });
+  const logExport = useActivityExport(log);
+  useSingleEntry(log, setSelectedEntry);
 
   useEffect(() => {
-    setSelectedEventId(null);
+    setSelectedEntry(null);
   }, [debouncedTypePrefix, debouncedSubject, debouncedCorrelationId]);
 
-  const entries = useMemo(() => (q.data?.events ?? []).map(eventLogEntry), [q.data]);
-  const liveEntries = useMemo(() => live.events.map(eventLogEntry), [live.events]);
-  const timelineEntries = useMemo(() => mergeTimelineEntries(entries, liveEntries), [entries, liveEntries]);
-  const selectedEntry = [...entries, ...liveEntries].find((entry) => entry.id === `event:${selectedEventId}`) ?? null;
-  const chains = useMemo(() => {
-    const events = new Map<string, TrajectoryEvent>();
-    for (const event of [...(q.data?.events ?? []), ...live.events]) events.set(event.eventId, event);
-    return assembleChains([...events.values()]);
-  }, [live.events, q.data?.events]);
-  const selectedChain = selectedEntry?.correlationId
-    ? chains.find((chain) => chain.correlationId === selectedEntry.correlationId)
-    : undefined;
-  const narrative = selectedChain ? reconstructDecision(selectedChain) : null;
-  const selectEntry = (entry: OperationsLogEntry) => setSelectedEventId(entry.id.replace(/^event:/, ""));
+  // Read the operation itself. The table can hold only a part of it.
+  const operationId = selectedEntry?.correlationId;
+  const operation = useQuery({
+    queryKey: ["admin", "trace-operation", operationId],
+    queryFn: ({ signal }) => readAllActivity({ correlationId: operationId!, sort: "occurredAt" }, TRACE_LIMIT, signal),
+    enabled: Boolean(operationId),
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const narrative = useMemo(() => {
+    const [chain] = operationId && operation.data ? assembleChains(operation.data.entries.map(traceEvent)) : [];
+    return chain ? reconstructDecision(chain) : null;
+  }, [operationId, operation.data]);
 
   const columns: ReadonlyArray<ColumnDef<OperationsLogEntry, unknown>> = [
     { id: "occurredAt", header: "When", accessorKey: "occurredAt", size: 150, cell: ({ row }) => <Text size="xs">{formatDateTime(row.original.occurredAt)}</Text>, meta: { dataType: "time" } },
@@ -1172,45 +1686,38 @@ export function ActivityView() {
     <Stack gap="sm" data-testid="activity-view" className="tantalar-trace-view">
       <Group justify="flex-end" gap="xs">
         <Button variant="default" onClick={() => {
-          setSelectedEventId(null);
-          void q.refetch();
+          setSelectedEntry(null);
+          log.refresh();
         }}>Refresh</Button>
-        <Button variant="default" disabled={entries.length === 0} onClick={() => downloadAuditLog(entries)}>
-          Export JSON
-        </Button>
+        {logExport.button}
       </Group>
-      <AuditActivityMap
-        entries={timelineEntries}
-        selectedId={selectedEntry?.id}
-        onSelect={selectEntry}
-        windowMinutes={windowMinutes}
-        onWindowMinutesChange={setWindowMinutes}
-        liveStatus={live.status}
-      />
-      {q.isError ? <ErrorState message={(q.error as Error).message} onRetry={() => void q.refetch()} /> : null}
+      {logExport.notice}
+      <ActivityTimeline log={log} colors={OPERATIONS_LOG_CATEGORY_COLORS} narrow={narrowTimeline} />
+      {log.list.isError ? <ErrorState message={log.list.error.message} onRetry={() => void log.list.refetch()} /> : null}
       <div className="tantalar-audit-workspace" data-inspector-open={Boolean(selectedEntry) || undefined}>
         <main className="tantalar-audit-workspace__log">
           <DenseGrid
             testId="trace-grid"
             columns={columns}
-            data={entries}
+            data={log.list.data?.entries ?? []}
+            total={log.list.data?.total ?? 0}
+            onQueryChange={log.setGridQuery}
             layout={layout}
             onLayoutChange={(next) => {
               setLayout(next);
               saveGridLayout(TRACE_LAYOUT_KEY, next);
             }}
-            loading={q.isPending}
+            loading={log.listLoading}
             ariaLabel="operation trace"
-            emptyMessage="No operations match those filters."
+            emptyMessage={log.selection || log.zoomed ? "No events in this period." : "No operations match those filters."}
             pagination
-            paginationResetKey={`${debouncedTypePrefix}:${debouncedSubject}:${debouncedCorrelationId}`}
-            onRowActivate={selectEntry}
+            paginationResetKey={log.listKey}
+            onRowActivate={setSelectedEntry}
             isRowSelected={(entry) => entry.id === selectedEntry?.id}
             rowAriaLabel={(entry) => `Inspect ${entry.action}`}
             toolbarStart={(
-              <details className="tantalar-trace-filters">
-                <summary>Trace filters</summary>
-                <Group wrap="wrap" mt="xs">
+              <Disclosure label="Trace filters" className="tantalar-trace-filters">
+                <Group wrap="wrap">
                   <TextInput
                     aria-label="Filter by event type prefix"
                     placeholder="Event type"
@@ -1233,29 +1740,29 @@ export function ActivityView() {
                     w={180}
                   />
                 </Group>
-              </details>
+              </Disclosure>
             )}
           />
         </main>
         {!narrowInspector ? (
         <aside className="tantalar-audit-workspace__inspector" aria-label="Trace inspector panel">
             {selectedEntry ? (
-              <OperationsLogInspector entry={selectedEntry} onClose={() => setSelectedEventId(null)} narrative={narrative} />
+              <OperationsLogInspector entry={selectedEntry} onClose={() => setSelectedEntry(null)} narrative={narrative} />
             ) : null}
           </aside>
         ) : null}
       </div>
-      <Drawer
+      <SidePane
         opened={narrowInspector && selectedEntry !== null}
-        onClose={() => setSelectedEventId(null)}
-        position="right"
-        size="100%"
+        onClose={() => setSelectedEntry(null)}
+        size="lg"
         title="Inspect event"
+        closeLabel="Close inspector"
       >
         {selectedEntry ? (
-          <OperationsLogInspector entry={selectedEntry} onClose={() => setSelectedEventId(null)} narrative={narrative} />
+          <OperationsLogInspector entry={selectedEntry} onClose={() => setSelectedEntry(null)} narrative={narrative} />
         ) : null}
-      </Drawer>
+      </SidePane>
     </Stack>
   );
 }

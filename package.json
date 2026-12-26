@@ -1,9 +1,9 @@
 {
   "name": "tantalar",
   "private": true,
-  "version": "0.0.1-alpha.1",
+  "version": "0.1.0-alpha.20261226.1370",
   "tantalarRelease": {
-    "label": "0.0.1 Alpha",
+    "label": "0.1.0 alpha.20261226.1370",
     "channel": "alpha"
   },
   "type": "module",
@@ -15,6 +15,7 @@
     "build": "tsc -b",
     "prebuild": "node scripts/version.mjs check",
     "test": "vitest run",
+    "test:changed": "node scripts/test-changed.mjs",
     "typecheck": "tsc -b --pretty false",
     "version:check": "node scripts/version.mjs check",
     "version:show": "node scripts/version.mjs show",
@@ -41,7 +42,7 @@
     "kysely": "^0.28.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "typescript": "^5.9.0",
+    "typescript": "^7.1.2",
     "vite": "^8.2.2",
     "vitest": "^3.2.0",
     "ws": "^8.21.3"

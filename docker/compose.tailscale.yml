@@ -1,0 +1,114 @@
+# Optional private HTTPS playback for Jellyfin clients through Tailscale.
+# Read docs/guides/private-playback.md first. Put this file after your
+# usual Compose files. SQLite and PostgreSQL also need compose.host-config.yml
+# so that tantalar.yaml persists; Unraid already maps /config. For example:
+#   docker compose -f docker/compose.sqlite.yml -f docker/compose.host-config.yml \
+#     -f docker/compose.tailscale.yml up -d
+#   docker compose -f docker/compose.sqlite.yml -f docker/compose.unraid.yml \
+#     -f docker/compose.vpn.yml -f docker/compose.tailscale.yml up -d
+#
+# Without `--profile private-playback`, Compose starts only Tantalar on the new
+# private bridge. Do the denial check in the guide before you add the profile.
+#
+# Required settings (put them in an .env file or the shell, never a key):
+#   TANTALAR_PLAYBACK_SUBNET    private bridge subnet, for example 172.31.240.0/24
+#   TANTALAR_PLAYBACK_APP_IP    Tantalar on that bridge, for example 172.31.240.10
+#   TANTALAR_PLAYBACK_PROXY_IP  proxy on that bridge, for example 172.31.240.2
+#                               (the address in remote.proxies of tantalar.yaml)
+#   TANTALAR_PLAYBACK_HOST      exact HTTPS host name, the full Tailscale DNS name
+#   TANTALAR_CONTROL_BIND       host address for Control port 8790: the LAN
+#                               address of this host, or 127.0.0.1
+#
+# These files cannot stop a companion from opening Control through the LAN
+# address of this host: Docker hides the source, so Tantalar sees a local
+# client. Add the host firewall rule of step 7 in the guide, or use 127.0.0.1.
+# Optional:
+#   Add compose.jellyfin-lan.yml after this file for direct LAN clients only.
+#   TANTALAR_JELLYFIN_PORT      Jellyfin listener port in the container, default 8096
+#   TANTALAR_PLAYBACK_PORT      port that the proxy uses, default TANTALAR_JELLYFIN_PORT;
+#                               8097 serves Emby apps in place of Jellyfin apps
+#   TANTALAR_TAILSCALE_IMAGE / TANTALAR_CADDY_IMAGE  pin the companion images
+#
+# This file holds no keys. Sign the node in once with
+# `docker compose ... exec tantalar-tailscale tailscale login` (the guide shows
+# the full command); its node key stays in the tantalar-tailscale-state volume.
+services:
+  tantalar:
+    # Replace the inherited host bindings, including the wildcard ones.
+    ports: !override
+      - "${TANTALAR_CONTROL_BIND:?set TANTALAR_CONTROL_BIND to the LAN address of this host or 127.0.0.1}:8790:8790"
+    environment:
+      # Tantalar refuses to start unless remote.proxies in tantalar.yaml lists
+      # this exact address. A missing or stale host file never becomes LAN traffic.
+      TANTALAR_PLAYBACK_PROXY_IP: "${TANTALAR_PLAYBACK_PROXY_IP:?set TANTALAR_PLAYBACK_PROXY_IP}"
+    networks:
+      # The original network keeps the gateway, DNS and the database.
+      default: {}
+      tantalar-playback:
+        ipv4_address: "${TANTALAR_PLAYBACK_APP_IP:?set TANTALAR_PLAYBACK_APP_IP}"
+
+  tantalar-tailscale:
+    profiles: ["private-playback"]
+    image: "${TANTALAR_TAILSCALE_IMAGE:-tailscale/tailscale:stable}"
+    hostname: "${TANTALAR_TAILSCALE_NODE_NAME:-tantalar-play}"
+    environment:
+      TS_USERSPACE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      # Tailscale watches the folder: mount the folder, not the file.
+      TS_SERVE_CONFIG: /serve/serve.json
+      TS_ACCEPT_DNS: "false"
+      TS_AUTH_ONCE: "true"
+    volumes:
+      - tantalar-tailscale-state:/var/lib/tailscale
+      - ./private-playback/serve:/serve:ro
+    networks:
+      tantalar-playback:
+        ipv4_address: "${TANTALAR_PLAYBACK_PROXY_IP:?set TANTALAR_PLAYBACK_PROXY_IP}"
+      tantalar-tailscale-egress: {}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  tantalar-playback-proxy:
+    profiles: ["private-playback"]
+    image: "${TANTALAR_CADDY_IMAGE:-caddy:2.10-alpine}"
+    # Loopback only: Tailscale Serve forwards to 127.0.0.1:18096 in this namespace.
+    network_mode: "service:tantalar-tailscale"
+    depends_on:
+      tantalar-tailscale:
+        condition: service_started
+        restart: true
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    environment:
+      TANTALAR_PLAYBACK_HOST: "${TANTALAR_PLAYBACK_HOST:?set TANTALAR_PLAYBACK_HOST to the exact Tailscale DNS name}"
+      TANTALAR_PLAYBACK_UPSTREAM: "${TANTALAR_PLAYBACK_APP_IP:?set TANTALAR_PLAYBACK_APP_IP}:${TANTALAR_PLAYBACK_PORT:-${TANTALAR_JELLYFIN_PORT:-8096}}"
+    volumes:
+      - ./private-playback/Caddyfile:/etc/caddy/Caddyfile:ro
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /config:size=1m,uid=65534,gid=65534
+      - /data:size=1m,uid=65534,gid=65534
+    cap_drop: [ALL]
+    # The official image marks /usr/bin/caddy with cap_net_bind_service=ep.
+    # Linux refuses to execute it if the bounding set excludes this capability.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+networks:
+  # Internal: no gateway and no route out. Only the proxy and Tantalar join it.
+  tantalar-playback:
+    internal: true
+    ipam:
+      config:
+        - subnet: "${TANTALAR_PLAYBACK_SUBNET:?set TANTALAR_PLAYBACK_SUBNET, for example 172.31.240.0/24}"
+  # A fixed bridge name, so that the firewall rule of the guide stays correct when Docker creates the network again.
+  tantalar-tailscale-egress:
+    driver_opts:
+      com.docker.network.bridge.name: tantalar-egress
+
+volumes:
+  tantalar-tailscale-state:

@@ -1,25 +1,29 @@
 name: CI
 
+# Pull requests start it. The Release workflow calls it.
 on:
-  push:
-    branches: [main, staging]
   pull_request:
   workflow_call:
 
+# Only the newest commit of a branch needs a result.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  check:
+  # The test jobs do not depend on each other, so they run at the same time.
+  server:
     runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
-        node: ["22"]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
-
       - uses: pnpm/action-setup@v4
-
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
+          node-version: 22
           cache: pnpm
 
       - name: Install
@@ -28,61 +32,63 @@ jobs:
       - name: External media tools for integration tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends par2 ffmpeg xz-utils
-          node scripts/install-test-7zip.mjs
+          sudo apt-get install -y --no-install-recommends ffmpeg xz-utils
+          node packaging/tools.mjs "$RUNNER_TEMP/tools" 7zip par2
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+
+      - name: Private playback proxy and companion startup
+        run: |
+          bash scripts/test-private-playback.sh
+          mkdir -p "$RUNNER_TEMP/caddy"
+          container=$(docker create caddy:2.10-alpine)
+          docker cp "$container:/usr/bin/caddy" "$RUNNER_TEMP/caddy/caddy"
+          docker rm "$container"
+          "$RUNNER_TEMP/caddy/caddy" version
+          echo "$RUNNER_TEMP/caddy" >> "$GITHUB_PATH"
 
       - name: Release version consistency
         run: pnpm run version:check
 
-      - name: Typecheck
+      # `tsc -b` is the type check, the build and, until a linter lands, the lint gate.
+      - name: Typecheck and build
         run: pnpm run typecheck
 
-      - name: Build
-        run: pnpm run build
-
-      # Lint gate: no repo-wide ESLint config yet; enforce the checks that
-      # exist today (format drift guard placeholder until a linter lands).
-      - name: Lint
-        run: |
-          test -f .eslintrc* || test -f eslint.config.* || \
-            echo "no eslint config — typecheck is the lint gate for now"
-
       - name: Test (SQLite)
-        run: pnpm exec vitest run --no-file-parallelism
+        run: pnpm exec vitest run --no-file-parallelism --shard=${{ matrix.shard }}/2
 
-      - name: Test (web)
-        run: pnpm --filter @tantalar/web test --no-file-parallelism
-
-      - name: Postgres
+      # Only these files read the PostgreSQL address. The other files would repeat the SQLite run.
+      - name: Test (PostgreSQL)
+        if: matrix.shard == 1
         run: |
           sudo systemctl start postgresql@16-main || sudo systemctl start postgresql
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';" -c "CREATE DATABASE tantalar_ci;"
-
-      - name: Migrations on PostgreSQL
-        run: pnpm exec vitest run --no-file-parallelism
+          pnpm exec vitest run --no-file-parallelism $(grep -rl TEST_POSTGRES_URL tests --include='*.test.ts')
         env:
-          TANTALAR_CI_POSTGRES: "1"
+          TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/tantalar_ci
 
-      - name: Plugin conformance
-        run: pnpm exec vitest run tests/phase2-lifecycle-conformance.test.ts
-
-      - name: Browser smoke tests (staging)
-        if: github.ref == 'refs/heads/staging'
-        run: |
-          pnpm exec playwright install --with-deps chromium
-          TANTALAR_E2E_FFMPEG=ffmpeg pnpm exec playwright test e2e/viewer.spec.ts --workers=1 --grep 'viewer sign-in|library browsing|direct play:'
-
-      - name: Playwright (main and pull requests)
-        if: github.ref != 'refs/heads/staging'
-        run: |
-          pnpm exec playwright install --with-deps chromium
-          TANTALAR_E2E_FFMPEG=ffmpeg pnpm exec playwright test --workers=1
-
-  browser-staging:
-    # Report the full suite separately; staging deployment requires the smoke tests above.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+  web:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Test (web)
+        run: pnpm --filter @tantalar/web exec vitest run --shard=${{ matrix.shard }}/2
+
+  browser:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -94,14 +100,16 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: pnpm run build
       - run: pnpm exec playwright install --with-deps chromium
-      - name: Full browser suite (does not gate staging)
-        run: TANTALAR_E2E_FFMPEG=ffmpeg pnpm exec playwright test --workers=1
+
+      - name: Playwright
+        run: TANTALAR_E2E_FFMPEG=ffmpeg pnpm exec playwright test --workers=1 --shard=${{ matrix.shard }}/2
+
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: staging-browser-failures
+          name: browser-failures-${{ matrix.shard }}
           path: test-results/
-          retention-days: 7
+          retention-days: 3
 
   licenses:
     runs-on: ubuntu-24.04
@@ -123,8 +131,10 @@ jobs:
           path: artifacts/
 
   docker:
+    # A release builds and tests its own images, more thoroughly.
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
-    needs: check
+    needs: [server, web, browser]
     permissions:
       contents: read
     steps:

@@ -1,0 +1,64 @@
+/* Downloads queue row actions: Remove split button and the far-right pause or resume toggle. */
+
+/* The group fills the cell, so the toggle reaches the right edge however few actions sit before it. */
+.tantalar-queue-actions { width: 100%; }
+
+/* The chevron half sits flush with Remove. A hairline in the danger tone separates the two targets. */
+.tantalar-queue-remove__more.mantine-Button-root {
+  padding-inline: 6px;
+  border-inline-start: 1px solid color-mix(in srgb, var(--tantalar-color-danger) 30%, transparent);
+}
+.tantalar-queue-remove__more[aria-expanded="true"] { background: color-mix(in srgb, var(--tantalar-color-danger) 22%, transparent); }
+.tantalar-queue-remove__label,
+.tantalar-queue-remove__reason { display: block; }
+.tantalar-queue-remove__reason { margin-top: 2px; }
+
+/* Buttons keep their labels whole; on a narrow card the group wraps instead. */
+.tantalar-queue-actions > * { flex-shrink: 0; }
+/* The toggle takes the free space on its left, so it sits on the right edge of every row. */
+.tantalar-queue-toggle { flex: 0 0 22px; width: 22px; height: 22px; margin-inline-start: auto; }
+.tantalar-queue-toggle { position: relative; }
+.tantalar-queue-toggle:active { scale: 0.96; }
+/* Both glyphs stay in the DOM and cross-fade when the state changes. */
+.tantalar-queue-toggle svg {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 10px;
+  height: 10px;
+  transition-property: opacity, scale, filter;
+  transition-duration: 200ms;
+  transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+/* The play triangle is optically heavier on its left edge; a 1px nudge centres it. */
+.tantalar-queue-toggle__play { translate: 1px 0; }
+.tantalar-queue-toggle[data-state="running"] .tantalar-queue-toggle__play,
+.tantalar-queue-toggle[data-state="paused"] .tantalar-queue-toggle__pause { opacity: 0; scale: 0.25; filter: blur(4px); }
+
+.tantalar-queue-replace__effects {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  display: grid;
+  gap: calc(var(--tantalar-space-unit, 4px) * 1);
+  font-size: var(--mantine-font-size-sm);
+  color: var(--tantalar-color-text-dimmed);
+}
+
+@media (max-width: 35em) {
+  /* Touch: a 32px target around the 22px toggle and chevron, without moving the layout. */
+  .tantalar-queue-toggle::after,
+  .tantalar-queue-remove__more::after { content: ""; position: absolute; inset: -5px; }
+  .tantalar-queue-remove__more::after { inset-inline-start: 0; }
+  .tantalar-queue-remove__more.mantine-Button-root { position: relative; overflow: visible; }
+}
+
+@media (max-width: 340px) {
+  /* Search, Remove and the toggle stay on one line on a 320px card. A Retry row may still wrap. */
+  .tantalar-queue-search.mantine-Button-root,
+  .tantalar-queue-remove__main.mantine-Button-root { padding-inline: calc(var(--button-padding-x-compact-xs, 7px) - 3px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-queue-toggle svg { transition: none; }
+  .tantalar-queue-toggle:active { scale: none; }
+}

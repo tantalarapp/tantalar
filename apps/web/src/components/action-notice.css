@@ -1,0 +1,42 @@
+/* Error or warning beside the action that caused it. Neutral surface, hairline, severity icon only. */
+.tantalar-inline-notice {
+  --inline-notice-unit: var(--tantalar-space-unit, 4px);
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 28px;
+  align-items: start;
+  gap: calc(var(--inline-notice-unit) * 2);
+  padding: calc(var(--inline-notice-unit) * 2) calc(var(--inline-notice-unit) * 1) calc(var(--inline-notice-unit) * 2) calc(var(--inline-notice-unit) * 3);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface-raised, #1f222b);
+  color: var(--tantalar-color-text, #f2f4ee);
+  max-width: 72ch;
+}
+.tantalar-inline-notice[data-severity="error"] { border-color: color-mix(in srgb, var(--tantalar-color-danger, #ff6f6a) 45%, var(--tantalar-color-border, #2d3039)); }
+.tantalar-inline-notice__icon { width: 16px; height: 16px; margin-top: 2px; fill: currentColor; }
+.tantalar-inline-notice[data-severity="error"] .tantalar-inline-notice__icon { color: var(--tantalar-color-danger, #ff6f6a); }
+.tantalar-inline-notice[data-severity="warning"] .tantalar-inline-notice__icon { color: var(--tantalar-color-warning, #ffb547); }
+.tantalar-inline-notice__text { margin: 0; font-size: 0.875rem; line-height: 1.45; overflow-wrap: anywhere; text-wrap: pretty; }
+.tantalar-inline-notice__title { font-weight: 600; }
+.tantalar-inline-notice__title::after { content: " · "; color: var(--tantalar-color-text-dimmed, #a3a8b3); font-weight: 400; }
+.tantalar-inline-notice__message { color: var(--tantalar-color-text-dimmed, #a3a8b3); }
+.tantalar-inline-notice__dismiss {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-top: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--tantalar-radius-md, 8px) - 2px);
+  background: transparent;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  cursor: pointer;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+/* A 40 px touch target around the 28 px button. */
+.tantalar-inline-notice__dismiss { position: relative; }
+.tantalar-inline-notice__dismiss::before { content: ""; position: absolute; inset: -6px; }
+.tantalar-inline-notice__dismiss:hover { background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 8%, transparent); color: var(--tantalar-color-text, #f2f4ee); }
+.tantalar-inline-notice__dismiss svg { width: 12px; height: 12px; fill: currentColor; }
+@media (prefers-reduced-motion: reduce) { .tantalar-inline-notice__dismiss { transition: none; } }

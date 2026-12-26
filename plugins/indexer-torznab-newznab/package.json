@@ -13,14 +13,27 @@
     "./wire": {
       "types": "./dist/wire.d.ts",
       "default": "./dist/wire.js"
+    },
+    "./site-file": {
+      "types": "./dist/site-file.d.ts",
+      "default": "./dist/site-file.js"
+    },
+    "./site-runner": {
+      "types": "./dist/site-runner.d.ts",
+      "default": "./dist/site-runner.js"
     }
   },
-  "bin": { "indexer-torznab-newznab-plugin": "./dist/plugin.js" },
+  "bin": {
+    "indexer-torznab-newznab-plugin": "./dist/plugin.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@tantalar/plugin-sdk": "workspace:*",
-    "@tantalar/contracts": "workspace:*"
+    "@tantalar/contracts": "workspace:*",
+    "cheerio": "1.2.0",
+    "domhandler": "^5.0.3",
+    "yaml": "^2.6.0"
   }
 }

@@ -1,0 +1,8 @@
+# Optional overlay. Requires the NVIDIA Container Toolkit and Docker's
+# nvidia runtime. Add this file after the usual Compose files.
+services:
+  tantalar:
+    runtime: nvidia
+    environment:
+      NVIDIA_VISIBLE_DEVICES: "${TANTALAR_NVIDIA_DEVICE:-0}"
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility

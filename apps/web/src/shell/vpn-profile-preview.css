@@ -1,0 +1,88 @@
+/* WireGuard file and saved profile preview on the VPN panel. */
+.tantalar-vpn-preview {
+  max-width: 44rem;
+  padding: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 4);
+  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border-radius: var(--tantalar-radius-sm, 4px);
+  background: var(--tantalar-color-surface, #191c27);
+}
+
+.tantalar-vpn-preview__facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 4);
+  margin: calc(var(--tantalar-space-unit, 4px) * 3) 0 0;
+}
+
+.tantalar-vpn-preview__facts dt {
+  color: var(--tantalar-color-text-dimmed, #a3a9b8);
+  font-size: 0.75rem;
+}
+
+.tantalar-vpn-preview__facts dd {
+  margin: calc(var(--tantalar-space-unit, 4px) * 1) 0 0;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.tantalar-vpn-preview__entry {
+  display: block;
+}
+
+/* Keys are plain text, not a value to copy. */
+.tantalar-vpn-preview__keys dd {
+  font-family: inherit;
+  font-size: 0.875rem;
+}
+
+.tantalar-vpn-preview__value {
+  display: inline-block;
+  max-width: 100%;
+  transition: filter 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* Shoulder-surfing guard only. Screen readers get "Hidden" instead. */
+.tantalar-vpn-preview__value[data-concealed] {
+  filter: blur(5px);
+  user-select: none;
+}
+
+/* Blocking problems lead the preview. Plain text, not a box inside the box. */
+.tantalar-vpn-preview__issues {
+  margin-top: calc(var(--tantalar-space-unit, 4px) * 3);
+  padding-bottom: calc(var(--tantalar-space-unit, 4px) * 3);
+  border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
+}
+
+.tantalar-vpn-preview__issues ul {
+  display: grid;
+  gap: calc(var(--tantalar-space-unit, 4px) * 1);
+  margin: calc(var(--tantalar-space-unit, 4px) * 2) 0 0;
+  padding-left: calc(var(--tantalar-space-unit, 4px) * 5);
+  font-size: 0.875rem;
+}
+
+.tantalar-vpn-preview__saved {
+  display: grid;
+  justify-items: start;
+  gap: calc(var(--tantalar-space-unit, 4px) * 3);
+}
+
+.tantalar-vpn-preview__saved-body {
+  justify-self: stretch;
+}
+
+@media (max-width: 30rem) {
+  .tantalar-vpn-preview {
+    padding: calc(var(--tantalar-space-unit, 4px) * 3);
+  }
+  .tantalar-vpn-preview__facts {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-vpn-preview__value { transition: none; }
+}

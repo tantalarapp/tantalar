@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "exports": { "./delivery": { "types": "./dist/delivery.d.ts", "default": "./dist/delivery.js" } },
   "bin": { "webhook-plugin": "./dist/plugin.js" },
   "scripts": {
     "build": "tsc -p tsconfig.json"

@@ -7,6 +7,12 @@ packages:
 audit:
   ignore:
     - GHSA-2p57-rm9w-gvfp
+    # domutils 3, from cheerio. The corrected version 4 does not work with cheerio 1.2.0.
+    # removeSubsets() can use much CPU time on a hostile page. Pages of a site are read only in
+    # a worker that ends after 30 seconds (indexer-torznab-newznab/src/site-runner.ts).
+    - GHSA-42h4-gpjh-8xhf
+    # getFeed() is not called.
+    - GHSA-67qx-9g9r-35qr
 allowBuilds:
   argon2: true
   better-sqlite3: true
@@ -17,10 +23,17 @@ allowBuilds:
   protobufjs: true
   utf-8-validate: false
   utp-native: false
-  workerd: true
+  workerd: false
 onlyBuiltDependencies:
   - esbuild
   - better-sqlite3
   - protobufjs
   - "@grpc/grpc-js"
   - argon2
+# cheerio 1.2.0 is its newest release, and its own ranges end before the corrected
+# versions of these parts.
+overrides:
+  "cheerio>undici": ^7.30.1
+  "cheerio>parse5": ^8.1.1
+  "parse5-parser-stream>parse5": ^8.1.1
+  "parse5-htmlparser2-tree-adapter>parse5": ^8.1.1

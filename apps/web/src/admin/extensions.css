@@ -1,0 +1,23 @@
+.tantalar-extension-preview { min-width: 0; overflow-wrap: anywhere; }
+.tantalar-extension-facts { margin: 0; font-variant-numeric: tabular-nums; }
+.tantalar-extension-facts > div { margin-block: calc(var(--tantalar-space-unit) * 2); }
+.tantalar-extension-facts dt { color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.tantalar-extension-facts dd { margin: 0; }
+.tantalar-extension-error { color: var(--tantalar-color-danger, #e5484d); white-space: normal; }
+.tantalar-extension-warning { max-width: 65ch; background: var(--tantalar-color-surface); border-color: var(--tantalar-color-warning); }
+.tantalar-extensions__count { font-variant-numeric: tabular-nums; }
+.tantalar-extension-name { display: grid; gap: 2px; min-width: 0; white-space: normal; }
+.tantalar-extension-name > span:first-child { color: var(--tantalar-color-text); font-weight: 500; }
+.tantalar-extension-id { color: var(--tantalar-color-text-dimmed, #9aa0b4); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem; font-weight: 400; overflow-wrap: anywhere; }
+.tantalar-extension-trust > span { color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.tantalar-extension-trust > span::before { content: " · "; }
+.tantalar-extension-details .tantalar-settings-row { grid-template-columns: minmax(6rem, 8rem) minmax(0, 1fr); padding-inline: 0; }
+.tantalar-extension-details .tantalar-settings-row:first-child { border-top: 0; }
+/* Table rows hold two lines (name and ID); keep cells top-aligned and let the name wrap. */
+[data-testid="plugins-grid"] td { vertical-align: top; }
+[data-testid="plugins-grid"] td:first-child { white-space: normal; }
+[data-testid="plugins-grid"][data-view="list"] .tantalar-explorer__fields .tantalar-explorer__field[data-action] { margin-inline-start: 0; }
+[data-testid="plugins-grid"][data-view="small"] .tantalar-extension-id { display: none; }
+/* Health word first; the short cause sits under it, like the ID under the name. */
+.tantalar-extension-health { display: grid; gap: 2px; min-width: 0; }
+.tantalar-extension-health-note { color: var(--tantalar-color-text-dimmed, #9aa0b4); font-size: 0.75rem; white-space: normal; }

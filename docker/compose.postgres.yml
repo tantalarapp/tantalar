@@ -7,15 +7,19 @@ services:
       context: ..
       dockerfile: Dockerfile
       args:
-        TANTALAR_BUILD_VERSION: ${TANTALAR_IMAGE_TAG:-0.0.1-alpha.1}
+        TANTALAR_BUILD_VERSION: ${TANTALAR_IMAGE_TAG:-0.1.0-alpha.20261226.1370}
         TANTALAR_BUILD_REVISION: ${TANTALAR_BUILD_REVISION:-}
         TANTALAR_BUILD_DATE: ${TANTALAR_BUILD_DATE:-}
-    image: tantalar:${TANTALAR_IMAGE_TAG:-0.0.1-alpha.1}
+    image: tantalar:${TANTALAR_IMAGE_TAG:-0.1.0-alpha.20261226.1370}
     ports:
       - "8790:8790"
     environment:
       TANTALAR_DB_DIALECT: postgres
       TANTALAR_SECRET_DATABASE_POSTGRES_URL: "postgres://tantalar:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/tantalar"
+    # Saved passwords and keys, plugins and downloads in progress. An install
+    # from before this volume must copy /data first: see docs/deploy.md.
+    volumes:
+      - tantalar-data:/data
     depends_on:
       db:
         condition: service_healthy
@@ -37,4 +41,5 @@ services:
     restart: unless-stopped
 
 volumes:
+  tantalar-data:
   tantalar-pg:

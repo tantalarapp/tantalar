@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { PictureEditor } from "../src/components/ProfilePicture";
+import { PictureEditor, ProfilePicture } from "../src/components/ProfilePicture";
 import { api } from "../src/api";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -16,25 +16,34 @@ it("saves bundled artwork through the image API and allows reverting a selection
   render(<MantineProvider><QueryClientProvider client={new QueryClient()}><PictureEditor userId="admin" username="admin" onSaved={onSaved} /></QueryClientProvider></MantineProvider>);
   expect(await screen.findAllByRole("button", { name: /avatar$/ })).toHaveLength(5);
   fireEvent.click(screen.getByRole("button", { name: "Previous artwork" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "logo cinematic avatar" }).getAttribute("aria-pressed")).toBe("true"));
-  expect(screen.getByRole("button", { name: "logo cinematic avatar" }).getAttribute("aria-current")).toBe("true");
-  expect(screen.queryByRole("button", { name: "logo clay avatar", hidden: true })).toBeNull();
+  await waitFor(() => expect(screen.getByRole("button", { name: "whale avatar" }).getAttribute("aria-pressed")).toBe("true"));
+  expect(screen.getByRole("button", { name: "whale avatar" }).getAttribute("aria-current")).toBe("true");
+  expect(screen.queryByRole("button", { name: "clay cat avatar", hidden: true })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Next artwork" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "cinematic astronaut avatar" }).getAttribute("aria-pressed")).toBe("true"));
-  fireEvent.click(screen.getByRole("button", { name: "clay cat avatar" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "diver avatar" }).getAttribute("aria-pressed")).toBe("true"));
+  fireEvent.click(screen.getByRole("button", { name: "jellyfish avatar" }));
   await waitFor(() => expect((screen.getByRole("button", { name: "Save picture" }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "Save picture" }));
   await waitFor(() => expect(save).toHaveBeenCalledWith("admin", { image: btoa("image bytes") }));
   expect(onSaved).toHaveBeenCalledWith({ preset: null, url: "/saved.jpg" });
-  fireEvent.click(screen.getByRole("button", { name: "geometric fox avatar" }));
+  fireEvent.click(screen.getByRole("button", { name: "ghost avatar" }));
   await screen.findByText("Unsaved selection");
   fireEvent.click(screen.getByRole("button", { name: "Revert" }));
-  expect(screen.getByRole("button", { name: "geometric fox avatar" }).getAttribute("aria-pressed")).toBe("false");
+  expect(screen.getByRole("button", { name: "ghost avatar" }).getAttribute("aria-pressed")).toBe("false");
+});
+
+it("gives a person without a picture one of the bundled pictures, and keeps it", () => {
+  const source = (name: string) => { const view = render(<ProfilePicture name={name} avatar={{ preset: "smile" }} />); const src = view.getByRole("img", { name: `${name}'s profile picture` }).getAttribute("src"); view.unmount(); return src; };
+  const names = ["Maya", "Theo", "Sam", "Robin", "Kids", "Grandad", "Living room", "Guest"];
+  const pictures = names.map(source);
+  expect(names.map(source)).toEqual(pictures);
+  expect(new Set(pictures).size).toBeGreaterThan(3);
+  for (const picture of pictures) expect(picture).toMatch(/profile-artwork\/(?!logo)[a-z]+\.jpg/);
 });
 
 it("imports, exports and deletes album pictures, including the last entry", async () => {
   window.matchMedia = vi.fn().mockImplementation(query => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
-  const hiddenDefaults = ["cinematic-astronaut", "cinematic-explorer", "clay-cat", "clay-robot", "geometric-fox", "geometric-owl", "logo-cinematic", "logo-clay"].map(name => `default:${name}`);
+  const hiddenDefaults = ["diver", "ghost", "jellyfish", "monster", "moon", "octopus", "penguin", "popcorn", "projector", "whale", "logo-cinematic"].map(name => `default:${name}`);
   const state = { canManage: true, pictures: [] as Array<{ id: string; name: string; url: string }>, hiddenDefaults };
   vi.spyOn(api, "profileAlbum").mockImplementation(async () => structuredClone(state));
   const importPicture = vi.spyOn(api, "importAlbumPicture").mockImplementation(async name => {

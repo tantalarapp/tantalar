@@ -1,13 +1,22 @@
 import { DenseGrid } from "../admin/DenseGrid";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { Disclosure } from "../components/Disclosure";
+import { SidePane } from "../components/SidePane";
 import { Alert, Button, Group, NativeSelect, Stack, Text, TextInput, Title } from "@mantine/core";
-import { api, type ManagedMediaItem } from "../api";
-import { MediaArtwork, MovieDetails } from "../components/MovieMetadata";
+import { parseEpisodeItemKey } from "@tantalar/contracts";
+import { plural } from "../admin/bulk-actions";
+import { api, type ManagedMediaDetail, type ManagedMediaItem, type ManagedRelease, type ManagedReleaseSearch } from "../api";
+import { MediaArtwork, MovieDetails, movieSummary } from "../components/MovieMetadata";
+import { QualityTag, qualityText, qualityTier, releaseSource } from "../components/QualityTag";
 import type { ManagedReleaseTarget } from "./OperationsViews";
+import { useAutoSearch } from "./auto-search";
+import { formatShortDate } from "../date";
 import "./media-management.css";
 
+/** Tag editor. The Manage pane shows it directly; Releases opens it from Edit tags. */
 export function TitleTags({ item }: { item: ManagedMediaItem }) {
   const client = useQueryClient();
   const [input, setInput] = useState("");
@@ -23,79 +32,261 @@ export function TitleTags({ item }: { item: ManagedMediaItem }) {
     } catch (error) { setError(error instanceof Error ? error.message : "Tags could not be saved."); }
     finally { setBusy(false); }
   };
-  return <details className="media-tags">
-    <summary>Tags{item.tags?.length ? ` (${item.tags.length})` : ""}</summary>
+  return <section className="media-tags" aria-label="Tags">
+    <Text size="sm" fw={600}>Tags{item.tags?.length ? ` (${item.tags.length})` : ""}</Text>
     <ActionNotice message={error} title="Tags could not be saved" severity="error" />
-    <ul>{item.tags?.map(tag => <li key={tag}><span>{tag}</span><Button size="compact-xs" variant="subtle" disabled={busy} aria-label={`Remove tag ${tag}`} onClick={() => void update(item.tags!.filter(value => value !== tag))}>Remove</Button></li>)}</ul>
+    {item.tags?.length ? <ul>{item.tags.map(tag => <li key={tag}><span>{tag}</span><Button size="compact-xs" variant="subtle" disabled={busy} aria-label={`Remove tag ${tag}`} onClick={() => void update(item.tags!.filter(value => value !== tag))}>Remove</Button></li>)}</ul> : <Text size="sm" c="dimmed">No tags</Text>}
     <Group align="end" wrap="nowrap"><TextInput label="New tag" value={input} onChange={event => setInput(event.currentTarget.value)} maxLength={40} /><Button type="button" variant="default" disabled={busy || !input.trim() || (item.tags?.length ?? 0) >= 30} onClick={() => void update([...new Set([...(item.tags ?? []), input.trim().toLowerCase()])])}>Add tag</Button></Group>
-  </details>;
+  </section>;
 }
+
+/** Names each indexer that failed, when the server knows it. */
+function describeFailures(failures: ManagedReleaseSearch["failures"]): string | null {
+  if (!failures.length) return null;
+  const named = failures.flatMap(failure => failure.message ? [`${failure.message}.`] : []);
+  const other = failures.length - named.length;
+  return [...named, other ? `${plural(other, "indexer connection")} failed.` : "", "Check Acquisition → Indexers."].filter(Boolean).join(" ");
+}
+
+/** Files of the searched version or episode. */
+function currentFiles(detail: ManagedMediaDetail, target: ManagedReleaseTarget, episode: string, versionId: string) {
+  return detail.files.filter(file => target.kind === "movie"
+    ? (file.versionId ?? "default") === versionId
+    // A file can hold several episodes: the key S06E01-E02 names both.
+    : parseEpisodeItemKey(file.itemKey)?.episodeKeys.includes(episode));
+}
+
+/**
+ * One line for the copy on disk; the file facts open on demand.
+ * It does not judge the copy against the target: cutoffs, upgrade rules and version overrides live on the server,
+ * and each release reason already applies them.
+ */
+function CurrentCopy({ detail, target, episode, versionId, qualityTarget, libraryName, action }: {
+  detail: ManagedMediaDetail;
+  target: ManagedReleaseTarget;
+  episode: string;
+  versionId: string;
+  qualityTarget?: ManagedReleaseSearch["qualityTarget"];
+  libraryName: (id: string) => string;
+  /** The next step while no file exists. */
+  action?: ReactNode;
+}) {
+  const files = currentFiles(detail, target, episode, versionId);
+  const unknown = files.some(file => qualityTier(file.quality) === "unknown");
+  const met = qualityTarget?.met && files.some(file => file.quality === qualityTarget.installed);
+  const state = !files.length ? `No file yet, ${detail.item.monitored ? "wanted" : "unmonitored"}`
+    : [files.length > 1 ? `${files.length} files` : "", unknown ? "Quality not confirmed" : met ? `Meets the ${qualityTarget!.cutoff} target` : ""].filter(Boolean).join(" · ");
+  return <section className="release-current" aria-labelledby="release-current-heading">
+    <Text id="release-current-heading" component="h2" fw={600} size="sm">Current copy{target.kind === "series" && episode ? ` · ${episode}` : ""}</Text>
+    {/* The state text already names an unknown quality. */}
+    {[...new Set(files.map(file => file.quality))].filter(quality => qualityTier(quality) !== "unknown").map(quality => <QualityTag key={quality} value={quality} />)}
+    {state ? <span className="release-current__state">{state}</span> : null}
+    {qualityTarget ? <QualityTag value={qualityTarget.cutoff} role="target" /> : null}
+    {action ? <div className="release-current__action">{action}</div> : null}
+    {files.length ? <Disclosure label="File details" className="release-current__details">
+      <ul className="release-current__files">
+        {files.map(file => <li key={file.fileId}>
+          <QualityTag value={file.quality} />
+          <span className="release-current__name">{file.path.split(/[\\/]/).pop()}</span>
+          <span className="release-current__library">{libraryName(file.libraryId)}</span>
+        </li>)}
+      </ul>
+      {unknown ? <p className="release-current__note">Tantalar cannot confirm the quality of this file. It does not replace a file of unknown quality. Identify the file first.</p> : null}
+    </Disclosure> : null}
+  </section>;
+}
+
+const reasonText = (message: string) => message.replace(/^Rejected:\s*/, "").replace(/^./, letter => letter.toUpperCase());
+
+function Eligibility({ release }: { release: ManagedRelease }) {
+  const { blocked } = release;
+  return <div className="release-eligibility">
+    <span className="tantalar-metadata-tag release-eligibility__state" data-accepted={release.accepted}>
+      {release.accepted ? `Accepted${release.rank === 0 ? " · Best match" : ""}` : blocked ? "Blocked" : "Rejected"}
+    </span>
+    {release.reasons.length ? <ul>{release.reasons.map(reason => <li key={reason.code}>
+      {blocked && reason.code === "blacklisted_release" ? `Since ${formatShortDate(blocked.since)}: ${blocked.reason}` : reasonText(reason.message)}
+    </li>)}</ul> : null}
+  </div>;
+}
+
+/** Names the release, every rejection and the result, so one confirmation covers one known download. */
+function OverrideDialog({ release, installed, busy, error, onConfirm, onCancel }: {
+  release: ManagedRelease;
+  /** Quality of the file that the download replaces. */
+  installed?: string;
+  busy: boolean;
+  error: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const source = releaseSource(release.title);
+  // The server knows more cinema tags than the source label does.
+  const cinema = source === "CAM" || release.reasons.some(reason => reason.code === "cinema_recording_not_allowed");
+  const quality = qualityText(release.quality);
+  return <ConfirmDialog opened title="Download this rejected release?" confirmLabel="Download anyway" destructive={false}
+    busy={busy} error={error} onConfirm={onConfirm} onCancel={onCancel}>
+    <div className="release-override">
+      <div>
+        <p className="release-override__name" translate="no">{release.title}</p>
+        <p className="release-override__facts">{[quality === "Unknown" ? "Unknown quality" : quality, source, release.kind === "nzb" ? "Usenet" : "Torrent", releaseSize(release)].filter(Boolean).join(" · ")}</p>
+      </div>
+      <div>
+        <p>Rejected for:</p>
+        <ul>{release.reasons.map(reason => <li key={reason.code}>{reasonText(reason.message)}</li>)}</ul>
+      </div>
+      {cinema ? <p>This is a cinema recording, so expect poor picture and sound.{quality === "Unknown" ? "" : ` Tantalar records it as ${quality} and will not replace it with another ${quality} release.`}</p> : null}
+      {quality === "Unknown" ? <p>Tantalar cannot confirm the quality, so it will not upgrade this copy automatically.</p> : null}
+      {installed ? <p>The download replaces the current {qualityText(installed)} copy.</p> : null}
+      <p>The override applies to this release only. Your quality profile and automatic search stay the same.</p>
+    </div>
+  </ConfirmDialog>;
+}
+
+const releaseSize = (release: ManagedRelease) => `${(release.sizeBytes / 1024 ** 3).toFixed(1)} GB`;
 
 export function ReleaseSearchPage({ target, onGrabbed, embedded = false }: { target: ManagedReleaseTarget; onGrabbed?: (downloadId: string) => void; embedded?: boolean }) {
   const [input, setInput] = useState("");
   const [query, setQuery] = useState("");
   const [episode, setEpisode] = useState(target.episodeKey ?? "");
+  const [versionId, setVersionId] = useState(target.versionId ?? "default");
+  const [pane, setPane] = useState<"tags" | "details" | null>(null);
+  const profiles = useQuery({ queryKey: ["version-profiles", "all"], queryFn: ({ signal }) => api.versionProfiles(signal), enabled: target.kind === "movie", retry: false });
   const [grabbing, setGrabbing] = useState<string | null>(null);
+  const [override, setOverride] = useState<ManagedRelease | null>(null);
+  const [overrideError, setOverrideError] = useState("");
   const [notice, setNotice, noticeSeverity, noticeRevision] = useActionFeedback();
+  const autoSearch = useAutoSearch(setNotice);
+  const client = useQueryClient();
+  const [allowing, setAllowing] = useState<string | null>(null);
+  const [allowNotice, setAllowNotice, allowSeverity, allowRevision] = useActionFeedback();
   const detail = useQuery({ queryKey: ["admin", "media", "managed", target.kind, target.id, "detail"], queryFn: ({ signal }) => api.managedMediaDetail(target.kind, target.id, signal), retry: false });
+  const libraries = useQuery({ queryKey: ["admin", "libraries"], queryFn: api.libraries, retry: false });
   const item = detail.data?.item;
+  const wantedVersions = item?.wantedVersionProfileIds ?? ["default"];
+  useEffect(() => {
+    const ids = item?.wantedVersionProfileIds ?? ["default"];
+    if (item?.kind === "movie" && !ids.includes(versionId)) setVersionId(ids[0] ?? "default");
+  }, [item, versionId]);
   useEffect(() => {
     const timer = window.setTimeout(() => { setQuery(input.trim()); }, 350);
     return () => window.clearTimeout(timer);
   }, [input]);
-  useEffect(() => { if (!episode && item?.episodes[0]) setEpisode(item.episodes[0].episodeKey); }, [item, episode]);
+  useEffect(() => {
+    if (episode || !item?.episodes[0]) return;
+    // The list starts with the specials (S00).
+    setEpisode(item.wantedEpisodeKey ?? (item.episodes.find(value => !value.episodeKey.startsWith("S00")) ?? item.episodes[0]).episodeKey);
+  }, [item, episode]);
   const releases = useQuery({
-    queryKey: ["admin", "media", "managed", target.kind, target.id, "releases", episode, query],
-    queryFn: ({ signal }) => api.managedReleases(target.kind, target.id, signal, episode || undefined, query),
-    enabled: target.kind === "movie" || Boolean(episode), retry: false,
+    queryKey: ["admin", "media", "managed", target.kind, target.id, "releases", episode, query, versionId],
+    queryFn: ({ signal }) => api.managedReleases(target.kind, target.id, signal, episode || undefined, query, target.kind === "movie" ? versionId : undefined),
+    enabled: target.kind === "movie" ? Boolean(item) && wantedVersions.includes(versionId) : Boolean(episode), retry: false,
   });
   const indexers = useQuery({ queryKey: ["admin", "indexers"], queryFn: api.indexers, retry: false });
   const rows = [...(releases.data?.releases ?? [])].sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity));
-  const grab = async (releaseId: string) => {
-    setGrabbing(releaseId); setNotice("");
-    try { const result = await api.grabManagedRelease(target.kind, target.id, releaseId, episode || undefined, query); setNotice("Release queued."); onGrabbed?.(result.download.downloadId); }
-    catch (error) { setNotice(error instanceof Error ? error.message : "Dispatch failed.", "error"); }
-    finally { setGrabbing(null); }
+  const selectedVersion = profiles.data?.profiles.find(profile => profile.id === versionId);
+  const destinationId = target.kind === "movie" && versionId !== "default" && !selectedVersion
+    ? undefined : selectedVersion?.destinationLibraryId ?? item?.destinationLibraryId;
+  const destination = libraries.data?.libraries.find(library => library.id === destinationId)?.name;
+  const libraryName = (id: string) => libraries.data?.libraries.find(library => library.id === id)?.name ?? "Unknown library";
+  const files = detail.data ? currentFiles(detail.data, target, episode, versionId) : [];
+  const hasFile = files.length > 0;
+  const grab = async (release: ManagedRelease, confirmed = false) => {
+    setGrabbing(release.releaseId); setNotice(""); setOverrideError("");
+    const version = target.kind === "movie" ? versionId : undefined;
+    try {
+      const result = confirmed
+        ? await api.grabManagedRelease(target.kind, target.id, release.releaseId, episode || undefined, query, version, release.reasons.map(reason => reason.code))
+        : await api.grabManagedRelease(target.kind, target.id, release.releaseId, episode || undefined, query, version);
+      setOverride(null);
+      setNotice(destination ? `Release queued for ${destination}.` : "Release queued.");
+      onGrabbed?.(result.download.downloadId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Dispatch failed.";
+      if (confirmed) setOverrideError(message);
+      else setNotice(message, "error");
+    } finally { setGrabbing(null); }
   };
+  const allow = async (release: ManagedRelease) => {
+    setAllowing(release.releaseId); setAllowNotice("");
+    try {
+      await api.allowManagedRelease(target.kind, target.id, release.blocked!.id);
+      setAllowNotice(`Searches for this title can choose “${release.title}” again.`);
+      void client.invalidateQueries({ queryKey: ["admin", "media", "managed", target.kind, target.id, "releases"] });
+    } catch (error) {
+      setAllowNotice(error instanceof Error ? error.message : "The release is still blocked. Try again.", "error");
+    } finally { setAllowing(null); }
+  };
+  const blocked = grabbing !== null || allowing !== null || releases.isFetching || query !== input.trim();
+  const facts = item ? [target.kind === "movie" ? "Movie" : "Series", movieSummary(item), item.metadataSnapshot?.certification].filter(Boolean).join(" · ") : "";
   return <Stack className="release-page" gap="lg">
     {!embedded ? <a href="#/admin/media/managed" className="media-back">Managed titles</a> : null}
     <header className="release-heading">
       {item ? <MediaArtwork src={item.artworkUrl} title={item.title} /> : null}
-      <div><Title order={embedded ? 2 : 1}>{item?.title ?? "Release search"}</Title>
-        <Text c="dimmed" size="sm">{target.kind === "movie" ? "Movie" : "Series"}{item?.year ? ` · ${item.year}` : ""}{item?.qualityProfile ? ` · ${item.qualityProfile.toUpperCase()}` : ""}</Text>
-        {item?.overview ? <Text size="sm" lineClamp={3} mt="sm">{item.overview}</Text> : null}
-        {item ? <><TitleTags item={item} />{item.kind === "movie" ? <details className="media-tags"><summary>Metadata</summary><MovieDetails item={item} /></details> : null}</> : null}
+      <div className="release-heading__copy"><Title order={embedded ? 2 : 1}>{item?.title ?? "Release search"}</Title>
+        {facts ? <Text c="dimmed" size="sm" className="release-heading__facts">{facts}</Text> : null}
+        {destination ? <Text size="sm">Import destination · {destination}</Text> : null}
+        {item?.overview ? <Text size="sm" lineClamp={3} mt="sm" maw="65ch">{item.overview}</Text> : null}
+        {item ? <div className="release-heading__tags" aria-label="Tags">
+          {item.tags?.map(tag => <span key={tag} className="tantalar-metadata-tag">{tag}</span>)}
+        </div> : null}
+        {item ? <Group gap="xs" mt="sm">
+          <Button size="xs" variant="default" onClick={() => setPane("details")}>View details</Button>
+          <Button size="xs" variant="default" onClick={() => setPane("tags")}>{item.tags?.length ? "Edit tags" : "Add tags"}</Button>
+        </Group> : null}
       </div>
     </header>
     {detail.isError ? <Alert color="red">{detail.error.message}</Alert> : null}
-    <section aria-labelledby="release-search-heading">
-      <Title order={2} id="release-search-heading" size="h3" mb="sm">Releases</Title>
-
-    </section>
-      <ActionNotice message={notice} title={noticeSeverity === "success" ? "Release queued" : "Download failed"} severity={noticeSeverity} revision={noticeRevision} />
+    {detail.data ? <CurrentCopy detail={detail.data} target={target} episode={episode} versionId={versionId} qualityTarget={releases.data?.qualityTarget} libraryName={libraryName}
+      action={item?.monitored && !hasFile ? <Button size="xs" loading={autoSearch.isRunning(item)}
+        onClick={() => void autoSearch.run(item, target.kind === "movie" ? { versionId } : { episodeKey: episode })}>Auto search</Button> : null} /> : null}
+    <Title order={2} id="release-search-heading" size="h3">Releases</Title>
+      <ActionNotice
+        message={notice}
+        title={noticeSeverity === "success" ? "Release queued" : noticeSeverity === "warning" ? "No release queued" : "Download failed"}
+        severity={noticeSeverity}
+        revision={noticeRevision}
+        route={!embedded && noticeSeverity === "success" ? { name: "admin", area: "acquisition", child: "downloads" } : undefined}
+        actionLabel={!embedded && noticeSeverity === "success" ? "Open Downloads" : undefined}
+      />
+      <ActionNotice message={allowNotice} title={allowSeverity === "success" ? "Release allowed again" : "Release not allowed"} severity={allowSeverity} revision={allowRevision} />
     {releases.isError ? <Alert color="red" role="alert">{releases.error.message}</Alert> : null}
     {releases.isFetching ? <Text role="status" size="sm">Searching indexers…</Text> : null}
-    <ActionNotice message={releases.data?.failures.length ? `${releases.data.failures.length} indexer connections failed. Check Acquisition → Indexers.` : null} title="Release search incomplete" severity="warning" />
+    <ActionNotice message={describeFailures(releases.data?.failures ?? [])} title="Release search incomplete" severity="warning" />
     <DenseGrid testId="releases-grid" ariaLabel="releases" data={rows} defaultView="list" loading={releases.isFetching} paginationResetKey={`${query}:${episode}`}
       searchControl={<TextInput aria-label="Search indexers" placeholder={item ? `${item.title}${item.year ? ` ${item.year}` : ""}` : "Title or release name"} value={input} onChange={event => setInput(event.currentTarget.value)} maxLength={300} autoFocus />}
-      toolbarStart={<>{target.kind === "series" ? <NativeSelect aria-label="Episode" value={episode} onChange={event => setEpisode(event.currentTarget.value)} data={item?.episodes.map(value => ({ value: value.episodeKey, label: value.episodeKey })) ?? []} /> : null}<Button variant="default" onClick={() => void releases.refetch()} loading={releases.isFetching}>Refresh</Button></>}
-      emptyMessage="No matching releases."
+      toolbarStart={<>{target.kind === "movie" && (item?.wantedVersionProfileIds?.some(id => id !== "default") || versionId !== "default") ? <NativeSelect aria-label="Release version" value={versionId} onChange={event => setVersionId(event.currentTarget.value)} data={(item?.wantedVersionProfileIds ?? ["default"]).map(id => ({ value: id, label: profiles.data?.profiles.find(profile => profile.id === id)?.name ?? (id === "default" ? "Default" : "Unavailable version") }))} /> : null}{target.kind === "series" ? <NativeSelect aria-label="Episode" value={episode} onChange={event => setEpisode(event.currentTarget.value)} data={item?.episodes.map(value => ({ value: value.episodeKey, label: value.episodeKey })) ?? []} /> : null}<Button variant="default" onClick={() => void releases.refetch()} loading={releases.isFetching}>Refresh</Button></>}
+      emptyMessage="No matching releases. Change the search text or check the indexers."
       filters={[
-        { id: "kind", label: "Source", options: [{ value: "nzb", label: "Usenet" }, { value: "torrent", label: "Torrent" }] },
-        { id: "quality", label: "Quality", options: [...new Set(rows.map(release => release.quality))].sort().map(value => ({ value, label: value })) },
+        { id: "quality", label: "Quality", options: [...new Set(rows.map(release => release.quality))].sort().map(value => ({ value, label: qualityText(value) })) },
+        { id: "mediaSource", label: "Source", options: [...new Set(rows.map(release => releaseSource(release.title) ?? "Unknown"))].sort().map(value => ({ value, label: value })) },
+        { id: "kind", label: "Protocol", options: [{ value: "nzb", label: "Usenet" }, { value: "torrent", label: "Torrent" }] },
         { id: "accepted", label: "Eligibility", options: [{ value: "true", label: "Accepted" }, { value: "false", label: "Rejected" }] },
       ]}
       columns={[
-        { id: "title", header: "Release", accessorFn: release => release.title, size: 480 },
-        { id: "quality", header: "Quality", accessorKey: "quality", size: 90, meta: { labelFilter: true } },
-        { id: "sizeBytes", header: "Size", accessorKey: "sizeBytes", size: 95, cell: ({ row }) => `${(row.original.sizeBytes / 1024 ** 3).toFixed(1)} GB`, meta: { dataType: "number" } },
-        { id: "kind", header: "Source", accessorKey: "kind", size: 95, cell: ({ row }) => row.original.kind === "nzb" ? "Usenet" : "Torrent" },
-        { id: "indexerId", header: "Indexer", accessorFn: release => indexers.data?.indexers.find(indexer => indexer.id === release.indexerId)?.name ?? "Indexer", size: 140 },
+        { id: "title", header: "Release", accessorFn: release => release.title, size: 440 },
+        { id: "quality", header: "Quality", accessorKey: "quality", size: 90, meta: { labelFilter: true, compact: true } },
+        // Media source is the kind of copy. Protocol and indexer say where it comes from.
+        { id: "mediaSource", header: "Source", accessorFn: release => releaseSource(release.title) ?? "Unknown", size: 95, meta: { labelFilter: true, compact: true } },
+        { id: "kind", header: "Protocol", accessorKey: "kind", size: 95, cell: ({ row }) => row.original.kind === "nzb" ? "Usenet" : "Torrent" },
+        { id: "indexerId", header: "Indexer", accessorFn: release => indexers.data?.indexers.find(indexer => indexer.id === release.indexerId)?.name ?? "Indexer", size: 130 },
+        { id: "sizeBytes", header: "Size", accessorKey: "sizeBytes", size: 90, cell: ({ row }) => releaseSize(row.original), meta: { dataType: "number" } },
         { id: "publishedAt", header: "Published", accessorKey: "publishedAt", size: 110, cell: ({ row }) => new Date(row.original.publishedAt).toLocaleDateString() },
         { id: "seeders", header: "Seeders", accessorKey: "seeders", size: 85 },
-        { id: "accepted", header: "Eligibility", accessorKey: "accepted", size: 250, cell: ({ row: { original: release } }) => <details><summary>{release.accepted ? "Accepted" : "Rejected"}{release.rank === 0 ? " · Best match" : ""}</summary><ul>{release.reasons.map(reason => <li key={reason.code}>{reason.message}</li>)}</ul></details> },
-        { id: "actions", header: "Actions", enableHiding: false, size: 90, cell: ({ row: { original: release } }) => <Button variant={release.accepted ? "filled" : "default"} size="sm" disabled={!release.accepted || grabbing !== null || releases.isFetching || query !== input.trim()} loading={grabbing === release.releaseId} onClick={() => void grab(release.releaseId)}>Grab</Button> },
+        { id: "accepted", header: "Eligibility", accessorKey: "accepted", size: 280, meta: { rawCell: true, compact: true }, cell: ({ row: { original: release } }) => <Eligibility release={release} /> },
+        { id: "actions", header: "Actions", enableHiding: false, size: 110, cell: ({ row: { original: release } }) => release.blocked
+          ? <Button variant="default" size="sm" aria-label={`Allow again: ${release.title}`} disabled={blocked} loading={allowing === release.releaseId} onClick={() => void allow(release)}>Allow again</Button>
+          : !release.accepted && release.overridable
+          ? <Button variant="default" size="sm" aria-haspopup="dialog" aria-label={`Override rejection of ${release.title}`} disabled={blocked} onClick={() => { setOverrideError(""); setOverride(release); }}>Override</Button>
+          : <Button variant={release.accepted ? undefined : "default"} size="sm" disabled={!release.accepted || blocked} loading={grabbing === release.releaseId} onClick={() => void grab(release)}>Grab</Button> },
       ]}
     />
+    {override ? <OverrideDialog release={override} installed={hasFile ? releases.data?.qualityTarget?.installed ?? files[0]?.quality : undefined} busy={grabbing !== null} error={overrideError}
+      onConfirm={() => void grab(override, true)} onCancel={() => setOverride(null)} /> : null}
+    <SidePane opened={pane !== null && Boolean(item)} onClose={() => setPane(null)} size="md"
+      title={pane === "tags" ? `Tags for ${item?.title ?? "title"}` : item?.title ?? "Details"}>
+      {item && pane === "tags" ? <TitleTags item={item} /> : null}
+      {item && pane === "details" ? <MovieDetails item={item} /> : null}
+    </SidePane>
   </Stack>;
 }

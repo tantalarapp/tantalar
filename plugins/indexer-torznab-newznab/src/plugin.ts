@@ -1,5 +1,5 @@
 /**
- * dev.tantalar.plugin.indexer-torznab-newznab (TAN-014) — real indexer
+ * dev.tantalar.plugin.indexer-torznab-newznab — real indexer
  * integration speaking the provider-neutral `dev.tantalar.capability.indexer`
  * contract over genuine Torznab (torrent) and Newznab (usenet) wire formats.
  *
@@ -28,8 +28,10 @@ import {
 } from "@tantalar/contracts";
 import {
   buildQueryUrl,
+  providerCategories,
   parseCaps,
   parseResults,
+  splitSignIn,
   toCapabilities,
 } from "./wire.js";
 
@@ -90,8 +92,9 @@ export interface WireResponse {
 
 export type WireTransport = (url: string) => Promise<WireResponse>;
 
-let transport: WireTransport = async (url) => {
-  const res = await fetch(url, { headers: { accept: "application/xml,text/xml" } });
+let transport: WireTransport = async (address) => {
+  const { url, headers } = splitSignIn(address);
+  const res = await fetch(url, { headers: { accept: "application/xml,text/xml", ...headers } });
   return { status: res.status, body: await res.text() };
 };
 
@@ -177,7 +180,7 @@ async function restoreCaps(): Promise<void> {
 
 function redactUrl(url: string): string {
   // Never let an apikey leak into logs or events.
-  return url.replace(/([?&])apikey=[^&]*/i, "$1apikey=[REDACTED]");
+  return splitSignIn(url).url.replace(/([?&])apikey=[^&]*/i, "$1apikey=[REDACTED]");
 }
 
 async function fetchCaps(force: boolean): Promise<ReturnType<typeof toCapabilities>> {
@@ -263,7 +266,7 @@ async function doSearch(rawQuery: unknown): Promise<IndexerSearchResult> {
     apiKey: cfg.apiKey,
     mode,
     query: q.query,
-    ...(q.categories !== undefined ? { categories: q.categories } : {}),
+    ...(q.categories !== undefined ? { categories: providerCategories(q.categories) } : {}),
     ...(q.limit !== undefined ? { limit: q.limit } : {}),
     ...(season !== undefined ? { season } : {}),
     ...(episode !== undefined ? { episode } : {}),

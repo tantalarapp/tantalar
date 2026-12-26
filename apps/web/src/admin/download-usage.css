@@ -1,0 +1,372 @@
+/* Download speed and usage strip above the Downloads tabs. Quiet chrome: the
+   figures carry the content, the panel matches the queue's selection bar. */
+.tantalar-download-usage {
+  display: grid;
+  gap: calc(var(--tantalar-space-unit, 4px) * 3);
+  margin-bottom: calc(var(--tantalar-space-unit, 4px) * 4);
+  padding: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 4);
+  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface, #191c27);
+  min-width: 0;
+}
+
+.tantalar-download-usage__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--tantalar-space-unit, 4px) * 3);
+  min-width: 0;
+}
+
+.tantalar-download-usage__figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 8);
+  margin: 0;
+  min-width: 0;
+}
+
+.tantalar-download-usage__figures > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tantalar-download-usage__figures dt {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.75rem;
+  line-height: 1.3;
+}
+
+.tantalar-download-usage__figures dd {
+  margin: 0;
+  color: var(--tantalar-color-text, #eef0f6);
+  font-size: 1rem;
+  font-weight: 500;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* "of 1.8 TB" after the used share: the scale of the figure, quieter than the figure. */
+.tantalar-download-usage__of {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.tantalar-download-usage__toggle.mantine-Button-root {
+  font-weight: 600;
+}
+
+/* Open state looks pressed, like the shared Disclosure toggle. */
+.tantalar-download-usage__toggle.mantine-Button-root[data-open] {
+  border-color: color-mix(in srgb, var(--tantalar-color-text-dimmed, #a3a8b3) 55%, var(--tantalar-color-border, #2d3039));
+  background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 9%, var(--tantalar-color-surface-raised, #1f222b));
+}
+
+.tantalar-download-usage__history {
+  display: grid;
+  justify-items: start;
+  gap: calc(var(--tantalar-space-unit, 4px) * 3);
+  min-width: 0;
+}
+
+.tantalar-download-usage__history[hidden] {
+  display: none;
+}
+
+/* At most 30 days: the table scrolls inside a bounded box, so the queue stays near. */
+.tantalar-download-usage__scroll {
+  justify-self: stretch;
+  max-width: 100%;
+  max-height: 20rem;
+  overflow: auto;
+  border-radius: calc(var(--tantalar-radius-md, 8px) - 4px);
+}
+
+.tantalar-download-usage__scroll:focus-visible {
+  outline: 2px solid var(--tantalar-color-primary, #7aa2f7);
+  outline-offset: 2px;
+}
+
+.tantalar-download-usage__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-download-usage__table th,
+.tantalar-download-usage__table td {
+  padding: calc(var(--tantalar-space-unit, 4px) * 1.5) calc(var(--tantalar-space-unit, 4px) * 4) calc(var(--tantalar-space-unit, 4px) * 1.5) 0;
+  border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
+  text-align: end;
+  white-space: nowrap;
+}
+
+.tantalar-download-usage__table th:first-child {
+  text-align: start;
+}
+
+.tantalar-download-usage__table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--tantalar-color-surface, #191c27);
+  vertical-align: bottom;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-weight: 500;
+}
+
+.tantalar-download-usage__table tbody th {
+  font-weight: 400;
+}
+
+.tantalar-download-usage__table tfoot th,
+.tantalar-download-usage__table tfoot td {
+  border-bottom: 0;
+  font-weight: 500;
+}
+
+.tantalar-download-usage__table tr > :last-child {
+  padding-inline-end: 0;
+  font-weight: 500;
+}
+
+.tantalar-download-usage__provider,
+.tantalar-download-usage__kind {
+  display: block;
+}
+
+.tantalar-download-usage__provider {
+  color: var(--tantalar-color-text, #eef0f6);
+}
+
+.tantalar-download-usage__kind {
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.tantalar-download-usage__note {
+  max-width: 65ch;
+}
+
+@media (max-width: 35em) {
+  .tantalar-download-usage {
+    padding: calc(var(--tantalar-space-unit, 4px) * 3);
+  }
+
+  .tantalar-download-usage__figures {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: calc(var(--tantalar-space-unit, 4px) * 3);
+  }
+
+  .tantalar-download-usage__controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .tantalar-download-usage__figures dd {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .tantalar-download-usage__table th,
+  .tantalar-download-usage__table td {
+    padding-inline-end: calc(var(--tantalar-space-unit, 4px) * 2);
+  }
+}
+
+@media (pointer: coarse) {
+  .tantalar-download-usage__toggle.mantine-Button-root,
+  .tantalar-usage-chart__provider select {
+    min-height: 2.5rem;
+  }
+
+  /* Same 40px touch height as the buttons beside it. */
+  .tantalar-download-usage__controls .mantine-SegmentedControl-label {
+    display: flex;
+    align-items: center;
+    min-height: calc(2.5rem - 8px);
+  }
+}
+
+/* Chart: the one rich element in the strip. Grid and labels stay muted;
+   the accent line and its fade carry the data. */
+.tantalar-usage-chart {
+  /* The data volume line: a neutral step of the text colour, so the speed accent leads. */
+  --tantalar-usage-secondary: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 62%, transparent);
+  display: grid;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2);
+  min-width: 0;
+}
+
+.tantalar-usage-chart__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 3);
+  min-width: 0;
+}
+
+.tantalar-usage-chart__readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: calc(var(--tantalar-space-unit, 4px) * 1) calc(var(--tantalar-space-unit, 4px) * 4);
+  min-height: 1.25rem;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tantalar-usage-chart__value {
+  color: var(--tantalar-color-text, #eef0f6);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.tantalar-usage-chart__when {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.75rem;
+}
+
+/* With two lines the readout is also the legend: a short stroke in each line's colour. */
+.tantalar-usage-chart__series {
+  display: inline-flex;
+  align-items: baseline;
+  gap: calc(var(--tantalar-space-unit, 4px) * 1.5);
+}
+
+.tantalar-usage-chart__key {
+  align-self: center;
+  width: 12px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--tantalar-color-primary, #7aa2f7);
+}
+
+.tantalar-usage-chart__key[data-secondary] {
+  background: var(--tantalar-usage-secondary);
+}
+
+.tantalar-download-usage__controls {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2);
+}
+
+.tantalar-usage-chart__provider {
+  margin-inline-start: auto;
+}
+
+.tantalar-usage-chart__plot {
+  position: relative;
+  height: 8.5rem;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: calc(var(--tantalar-radius-md, 8px) - 4px);
+  cursor: crosshair;
+  /* Vertical swipes still scroll the page; horizontal drags inspect the line. */
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (max-width: 35em) {
+  .tantalar-usage-chart__plot { height: 7.5rem; }
+}
+
+.tantalar-usage-chart__plot:focus-visible {
+  outline: 2px solid var(--tantalar-color-primary, #7aa2f7);
+  outline-offset: 2px;
+}
+
+.tantalar-usage-chart__plot svg {
+  display: block;
+  overflow: visible;
+}
+
+.tantalar-usage-chart__grid line {
+  stroke: var(--tantalar-color-border, #2c3143);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.tantalar-usage-chart__grid[data-base] line {
+  stroke: color-mix(in srgb, var(--tantalar-color-text-dimmed, #a3a8b3) 45%, transparent);
+}
+
+.tantalar-usage-chart__grid text,
+.tantalar-usage-chart__y2,
+.tantalar-usage-chart__x {
+  fill: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-usage-chart__fill-top {
+  stop-color: var(--tantalar-color-primary, #7aa2f7);
+  stop-opacity: 0.3;
+}
+
+.tantalar-usage-chart__fill-bottom {
+  stop-color: var(--tantalar-color-primary, #7aa2f7);
+  stop-opacity: 0;
+}
+
+.tantalar-usage-chart__line {
+  fill: none;
+  stroke: var(--tantalar-color-primary, #7aa2f7);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tantalar-usage-chart__single {
+  fill: var(--tantalar-color-primary, #7aa2f7);
+}
+
+.tantalar-usage-chart__line2 {
+  fill: none;
+  stroke: var(--tantalar-usage-secondary);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tantalar-usage-chart__single2 {
+  fill: var(--tantalar-usage-secondary);
+}
+
+.tantalar-usage-chart__cursor line {
+  stroke: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 40%, transparent);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.tantalar-usage-chart__cursor circle {
+  fill: var(--tantalar-color-primary, #7aa2f7);
+  stroke: var(--tantalar-color-surface, #191c27);
+  stroke-width: 2;
+}
+
+.tantalar-usage-chart__cursor circle[data-secondary] {
+  fill: var(--tantalar-color-text, #eef0f6);
+}
+
+.tantalar-usage-chart__message {
+  display: grid;
+  place-items: center;
+  padding: 0 calc(var(--tantalar-space-unit, 4px) * 4);
+  cursor: default;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.8125rem;
+  text-align: center;
+  border: 1px solid var(--tantalar-color-border, #2c3143);
+}

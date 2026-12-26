@@ -23,6 +23,7 @@
     { "path": "packages/plugin-sdk" },
     { "path": "packages/testkit" },
     { "path": "apps/server" },
+    { "path": "apps/web" },
     { "path": "plugins/hello-world" },
     { "path": "plugins/fixture-indexer" },
     { "path": "plugins/indexer-torznab-newznab" },

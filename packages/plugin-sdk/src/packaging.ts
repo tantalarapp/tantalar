@@ -1,5 +1,5 @@
 /**
- * Plugin packaging tooling (phase-2): load a manifest from disk, verify the
+ * Plugin packaging tooling: load a manifest from disk, verify the
  * package contents, and pack/unpack `.tpk` archives (uncompressed tar of
  * manifest.json + entry assets). Security invariants:
  *  - reject path traversal anywhere in archive member names;
@@ -33,6 +33,30 @@ export interface LoadedPackage {
   readonly manifest: PluginManifest;
 }
 
+/** Shared local-entry rules for directory loading and verified archives. */
+export function packageEntryPaths(manifest: PluginManifest): string[] {
+  const tokens = manifest.entry.command.trim().split(/\s+/);
+  const args = manifest.entry.args ?? [];
+  if (!tokens[0] || !Array.isArray(args) || args.some(arg => typeof arg !== "string")) {
+    throw new PackageError("package: invalid entry command or args");
+  }
+  // Check args too: an absolute script must not bypass the command check.
+  for (const token of [...tokens, ...args]) {
+    if (token.startsWith("/") || /^[A-Za-z]:/.test(token) || token.includes("\\")
+      || token.split("/").includes("..")) {
+      throw new PackageError(`package: entry escapes package root (${token})`);
+    }
+  }
+  const paths: string[] = [];
+  const executable = tokens[0]!;
+  if (executable.includes("/")) paths.push(executable.replace(/^\.\//, ""));
+  const script = tokens[1] ?? args[0];
+  if (script !== undefined && !script.startsWith("-") && script.includes("/")) {
+    paths.push(script.replace(/^\.\//, ""));
+  }
+  return paths;
+}
+
 /** Load + fully validate a plugin package directory. */
 export async function loadPackage(root: string): Promise<LoadedPackage> {
   const absRoot = resolve(root);
@@ -52,10 +76,7 @@ export async function loadPackage(root: string): Promise<LoadedPackage> {
 
   // Entry command must resolve within the package for local-path entries
   // ("node dist/plugin.js" style); bare commands (on PATH) pass through.
-  const script = manifest.entry.command.split(" ")[1];
-  if (script !== undefined && !script.includes("/")) {
-    // bare module name resolved via node_modules — fine.
-  } else if (script !== undefined) {
+  for (const script of packageEntryPaths(manifest)) {
     const target = resolve(absRoot, script);
     if (!target.startsWith(absRoot + sep)) {
       throw new PackageError(`package: entry escapes package root (${script})`);

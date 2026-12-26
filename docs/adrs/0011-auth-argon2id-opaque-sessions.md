@@ -1,7 +1,8 @@
 # ADR-0011 — Auth: Argon2id, opaque sessions, CSRF, hashed API keys
 
-Status: Accepted · 2026-08-22 · Phase 0
-Locked decision from the Tantalar implementation graph.
+Status: Accepted · 2026-08-22
+
+Implementation: the cookies do not have the `Secure` attribute today.
 
 ## Context
 
@@ -13,4 +14,4 @@ Argon2id password hashes; opaque server-side session tokens in Secure HttpOnly S
 
 ## Consequences
 
-Builders implement against this contract without inventing alternatives. Changing this decision requires a superseding ADR.
+Changing this decision requires a superseding ADR.

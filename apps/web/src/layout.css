@@ -1,0 +1,266 @@
+/*
+ * Shared Control layout.
+ * Read after product.css and brand.css, so these rules win for the same selectors.
+ */
+
+/* 01 · Centre each Control page between the sidebar and the right edge.
+   Lists and grids get a wide column; settings forms get a narrower one.
+   Text and form labels inside stay left aligned. */
+.tantalar-control-page {
+  width: 100%;
+  max-width: 92rem;
+  margin-inline: auto;
+}
+
+.tantalar-control-page[data-width="narrow"] {
+  max-width: 64rem;
+}
+
+.tantalar-control-page[data-width="compact"] {
+  max-width: 52rem;
+}
+
+/* Acquisition pages share one column. Their panels fill it, so every card
+   on Indexers, Usenet, Torrents, VPN, Quality and Version profiles starts
+   and ends on the same lines as the title and tabs. */
+.tantalar-control-page[data-area="acquisition"] .tantalar-settings-panel {
+  width: 100%;
+}
+
+/* The Acquisition tab pages use the wide column, like Downloads and the other
+   Control lists. Setup forms keep the narrow width and start on the title line. */
+.tantalar-acquisition-setup {
+  max-width: 64rem;
+}
+
+/* Libraries fills the wide Control column, so the libraries grid and the
+   copy setting below it use the full page width instead of the 72rem task cap. */
+.tantalar-libraries-page .tantalar-task-width {
+  width: 100%;
+}
+
+/* 12 · Heading row: title first, the page's main action beside it. */
+.tantalar-page-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--tantalar-space-unit, 4px) * 3);
+  min-width: 0;
+}
+
+.tantalar-page-heading h1 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tantalar-page-heading__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2);
+}
+
+.tantalar-page-heading__actions:empty {
+  display: none;
+}
+
+/* 12 · List toolbar: one aligned row. Search grows; leading controls, Filters,
+   Sort, Customize and the view selector keep one height and one centre line.
+   On narrow screens the groups wrap as whole groups. */
+.tantalar-dense-grid__toolbar {
+  align-items: center;
+}
+
+/* The leading group joins the toolbar row, so every control wraps on the
+   same centre line instead of stacking inside its own box. */
+.tantalar-explorer__primary {
+  display: contents;
+}
+
+.tantalar-explorer__primary > :not(.tantalar-explorer__search) {
+  flex: 0 0 auto;
+}
+
+.tantalar-explorer__controls {
+  margin-inline-start: auto;
+}
+
+@media (max-width: 47.99em) {
+  .tantalar-explorer__primary > .tantalar-explorer__search {
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .tantalar-explorer__controls {
+    justify-content: flex-start;
+  }
+}
+
+/* 10 · Tabs. A compact segmented row: neutral track, raised selected tab
+   with full-strength text, a visible focus ring and no underline. */
+.mantine-Tabs-root:not([data-orientation="vertical"]) > .mantine-Tabs-list {
+  --tab-border-color: transparent;
+  gap: 2px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px;
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: calc(var(--tantalar-radius-md, 8px) + 3px);
+  background: color-mix(in srgb, var(--tantalar-color-surface, #171920) 70%, var(--tantalar-color-bg, #10121a));
+  box-shadow: none !important;
+}
+
+.mantine-Tabs-root:not([data-orientation="vertical"]) > .mantine-Tabs-list::before {
+  content: none !important;
+}
+
+.mantine-Tabs-root:not([data-orientation="vertical"]) > .mantine-Tabs-list > .mantine-Tabs-tab {
+  min-height: 2rem;
+  margin: 0;
+  padding: 0 calc(var(--tantalar-space-unit, 4px) * 3.5);
+  border: 0;
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: transparent !important;
+  background-image: none !important;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.mantine-Tabs-root:not([data-orientation="vertical"]) > .mantine-Tabs-list > .mantine-Tabs-tab:hover:not([data-active]):not(:disabled) {
+  background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 6%, transparent) !important;
+  color: var(--tantalar-color-text, #f2f4ee);
+}
+
+.mantine-Tabs-root:not([data-orientation="vertical"]) > .mantine-Tabs-list > .mantine-Tabs-tab[data-active] {
+  background: var(--tantalar-color-surface-raised, #1f222b) !important;
+  color: var(--tantalar-color-text, #f2f4ee);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 14%, transparent), 0 1px 2px rgb(0 0 0 / 22%);
+}
+
+:root[data-mantine-color-scheme="light"] .mantine-Tabs-root:not([data-orientation="vertical"]) > .mantine-Tabs-list > .mantine-Tabs-tab[data-active] {
+  box-shadow: inset 0 0 0 1px var(--tantalar-color-border, #d8dbe4), 0 1px 2px rgb(16 18 26 / 8%);
+}
+
+/* Let the selected Acquisition setup tab carry the secondary accent. */
+.mantine-Tabs-root:not([data-orientation="vertical"]) > .mantine-Tabs-list.tantalar-acquisition-tabs > .mantine-Tabs-tab[data-active] {
+  background: var(--tantalar-color-secondary, #d1f143) !important;
+  color: var(--tantalar-color-primary-contrast, #10121a);
+}
+
+.mantine-Tabs-root:not([data-orientation="vertical"]) > .mantine-Tabs-list > .mantine-Tabs-tab:focus-visible {
+  outline: 2px solid var(--tantalar-color-primary, #c4f000);
+  outline-offset: -2px;
+}
+
+.mantine-Tabs-root:not([data-orientation="vertical"]) > .mantine-Tabs-list.tantalar-acquisition-tabs > .mantine-Tabs-tab[data-active]:focus-visible {
+  outline-color: var(--tantalar-color-primary-contrast, #10121a);
+}
+
+.mantine-Tabs-root:not([data-orientation="vertical"]) > .mantine-Tabs-list[data-grow] {
+  width: 100%;
+}
+
+/* Narrow screens: the row scrolls sideways; App keeps the selected tab in view. */
+@media (max-width: 47.99em) {
+  .mantine-Tabs-root:not([data-orientation="vertical"]) > .mantine-Tabs-list {
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: none;
+    padding-bottom: 3px !important;
+  }
+  .mantine-Tabs-root:not([data-orientation="vertical"]) > .mantine-Tabs-list > .mantine-Tabs-tab {
+    flex-shrink: 0;
+    min-height: 2.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mantine-Tabs-tab { transition: none !important; }
+}
+
+/* Destructive confirmation: dark themes give every filled button dark text,
+   which fails contrast on red. Keep white text on the darker red shade. */
+.mantine-Button-root.tantalar-confirm__danger:not(:disabled) {
+  --button-color: var(--mantine-color-white) !important;
+}
+
+/* Provider lists with nothing added: one line and the add action, centred
+   in the space the list will use. Inside a settings panel it drops its own
+   frame and uses the panel's divider. */
+.tantalar-provider-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(var(--tantalar-space-unit, 4px) * 3);
+  padding: calc(var(--tantalar-space-unit, 4px) * 8) calc(var(--tantalar-space-unit, 4px) * 5);
+  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface, #191c27);
+  text-align: center;
+}
+
+.tantalar-provider-empty__title {
+  margin: 0;
+  color: var(--tantalar-color-text, #eef0f6);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.tantalar-settings-panel .tantalar-provider-empty {
+  border-width: 1px 0 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* Saved providers inside a settings panel: name and facts left, actions right. */
+.tantalar-provider-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tantalar-provider-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 4);
+  padding: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 5);
+  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+}
+
+.tantalar-provider-row__copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 40em) {
+  .tantalar-provider-row {
+    padding-inline: calc(var(--tantalar-space-unit, 4px) * 4);
+  }
+}
+
+/* A link inside help text: same colour as the text it sits in, marked by its underline. */
+.tantalar-text-link {
+  color: var(--tantalar-color-text, #eef0f6);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 2px;
+}
+
+.tantalar-text-link:hover {
+  text-decoration-color: currentColor;
+}
+
+.tantalar-text-link:focus-visible {
+  outline: 2px solid var(--tantalar-color-primary, #c4f000);
+  outline-offset: 2px;
+  border-radius: 2px;
+}

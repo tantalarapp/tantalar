@@ -1,0 +1,132 @@
+/* File issues and renames. Quiet chrome; the changed part of a path is the one bright detail. */
+.file-management {
+  --fm-u: var(--tantalar-space-unit, 4px);
+  display: grid;
+  gap: calc(var(--fm-u) * 5);
+  min-width: 0;
+  max-width: 76rem;
+}
+/* Wide tables scroll inside their own box. Without this, a grid child grows to the table width. */
+.file-management > *, .file-management__section > *, .rename-preview > * { min-width: 0; }
+.file-management__scope { row-gap: calc(var(--fm-u) * 3); }
+.file-management__section { display: grid; gap: calc(var(--fm-u) * 3); min-width: 0; }
+.file-management__heading {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--tantalar-color-text);
+  text-wrap: balance;
+}
+.file-management__empty { max-width: 44rem; }
+
+/* Issue filter: one row of toggle buttons with their counts. It wraps on phones. */
+.file-issues__filter { display: flex; flex-wrap: wrap; gap: calc(var(--fm-u) * 2); }
+.file-issues__filter-button {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--fm-u) * 2);
+  min-height: 2rem;
+  padding: 0 calc(var(--fm-u) * 3);
+  border: 1px solid var(--tantalar-color-border);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface);
+  color: var(--tantalar-color-text-dimmed);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out, transform 100ms ease-out;
+}
+@media (hover: hover) and (pointer: fine) {
+  .file-issues__filter-button:hover { color: var(--tantalar-color-text); border-color: color-mix(in srgb, var(--tantalar-color-text-dimmed) 45%, var(--tantalar-color-border)); }
+}
+.file-issues__filter-button:active { transform: scale(0.96); }
+.file-issues__filter-button:focus-visible { outline: 2px solid var(--tantalar-color-primary); outline-offset: 2px; }
+.file-issues__filter-button[aria-pressed="true"] {
+  color: var(--tantalar-color-text);
+  border-color: color-mix(in srgb, var(--tantalar-color-text-dimmed) 55%, var(--tantalar-color-border));
+  background: color-mix(in srgb, var(--tantalar-color-text) 9%, var(--tantalar-color-surface-raised));
+}
+.file-issues__count { font-variant-numeric: tabular-nums; color: var(--tantalar-color-text-dimmed); }
+.file-issues__filter-button[aria-pressed="true"] .file-issues__count { color: var(--tantalar-color-text); }
+@media (pointer: coarse) { .file-issues__filter-button { min-height: 2.5rem; } }
+
+.file-issues__kinds { display: flex; flex-wrap: wrap; gap: var(--fm-u); }
+.file-issues__kind {
+  font-size: 0.75rem;
+  line-height: 1.5;
+  padding: 0 calc(var(--fm-u) * 1.5);
+  border-radius: var(--tantalar-radius-sm, 4px);
+  border: 1px solid var(--tantalar-color-border);
+  color: var(--tantalar-color-text-dimmed);
+  white-space: nowrap;
+}
+.file-issues__kind[data-kind="duplicate"] {
+  color: var(--tantalar-color-warning);
+  border-color: color-mix(in srgb, var(--tantalar-color-warning) 40%, var(--tantalar-color-border));
+}
+
+/* Paths: file name first, folder below. The changed part takes the primary text colour. */
+.file-path { display: grid; gap: 2px; min-width: 0; }
+.file-path__name, .file-path__folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-path__name { color: var(--tantalar-color-text); font-weight: 500; }
+.file-path__folder { font-size: 0.8rem; color: var(--tantalar-color-text-dimmed); }
+.file-path [data-changed] {
+  color: var(--tantalar-color-primary);
+  font-weight: 500;
+}
+.file-path__note { font-size: 0.85rem; color: var(--tantalar-color-text-dimmed); }
+/* List and card views have room for the whole path. */
+.tantalar-explorer:not([data-view="details"]) .file-path__name,
+.tantalar-explorer:not([data-view="details"]) .file-path__folder { white-space: normal; overflow-wrap: anywhere; }
+
+.rename-preview__page { font-variant-numeric: tabular-nums; padding-inline: calc(var(--fm-u) * 2); white-space: nowrap; }
+.rename-preview__summary { font-variant-numeric: tabular-nums; }
+.rename-run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--fm-u) * 2) calc(var(--fm-u) * 3);
+  padding: calc(var(--fm-u) * 3);
+  border: 1px solid var(--tantalar-color-border);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface);
+}
+@media (prefers-reduced-motion: reduce) {
+  .rename-run .mantine-Loader-root::after { animation-duration: 3s; }
+  .file-issues__filter-button { transition: none; }
+}
+
+.daily-rename__form { row-gap: calc(var(--fm-u) * 3); }
+.daily-rename__form .mantine-Switch-root { padding-bottom: calc(var(--fm-u) * 2); }
+
+.naming-schemes { max-width: 52rem; }
+.naming-schemes__list { list-style: none; margin: 0; padding: 0; display: grid; }
+.naming-schemes__item {
+  display: grid;
+  gap: calc(var(--fm-u) * 2);
+  padding-block: calc(var(--fm-u) * 3);
+  border-top: 1px solid var(--tantalar-color-border);
+}
+.naming-schemes__item:last-child { border-bottom: 1px solid var(--tantalar-color-border); }
+.naming-schemes__form {
+  margin: 0;
+  padding: calc(var(--fm-u) * 4);
+  border: 1px solid var(--tantalar-color-border);
+  border-radius: var(--tantalar-radius-md, 8px);
+  min-width: 0;
+}
+.naming-schemes__form legend { padding-inline: calc(var(--fm-u) * 1); font-size: 0.9rem; font-weight: 600; }
+.naming-schemes__tokens { font-family: var(--tantalar-font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+.naming-schemes__problems { margin: 0; padding-inline-start: calc(var(--fm-u) * 4); }
+
+.scheme-examples { display: grid; gap: var(--fm-u); margin: 0; font-size: 0.8rem; }
+.scheme-examples > div { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); gap: calc(var(--fm-u) * 2); }
+.scheme-examples dt { color: var(--tantalar-color-text-dimmed); }
+.scheme-examples dd { margin: 0; font-family: var(--tantalar-font-mono, ui-monospace, monospace); overflow-wrap: anywhere; color: var(--tantalar-color-text); }
+
+/* The grid puts the row checkbox on the card corner, made for artwork. These cards have none, so the text starts after it. */
+.file-management .tantalar-explorer__item[data-selectable] { padding-inline-start: calc(var(--fm-u) * 14); }
+@media (pointer: coarse) {
+  .file-management .tantalar-explorer__item[data-selectable] { padding-inline-start: calc(var(--fm-u) * 16); }
+}

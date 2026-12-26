@@ -10,80 +10,282 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: official-release
   cancel-in-progress: false
 
+# The tests and the builds all start at the same time. Nothing is published before
+# all of them pass: `publish` waits for each one. The order after that is image,
+# docs, GitHub release, website, and a check of each download.
 jobs:
   ci:
-    if: github.repository == 'nerkza/tantalar'
+    if: github.repository == 'tantalarapp/tantalar' && startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/ci.yml
 
-  publish:
-    needs: ci
+  # Builds and tests the docs for this exact commit. The tested artifact is
+  # the one that deploys. See docs-site/docs-lock.json.
+  docs:
+    needs: version
+    uses: ./.github/workflows/docs-build.yml
+    with:
+      target: production
+
+  # The Mac, Windows and Linux downloads, each tested on its own system.
+  packages:
+    needs: version
+    uses: ./.github/workflows/packages.yml
+    secrets: inherit
+
+  version:
+    if: github.repository == 'tantalarapp/tantalar' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      latest: ${{ steps.version.outputs.latest }}
+      created: ${{ steps.version.outputs.created }}
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-
       - name: Resolve version
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           version="$(node scripts/version.mjs show version)"
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "Tag $GITHUB_REF_NAME does not match package.json version $version" >&2
             exit 1
           fi
-          case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
-          echo "created=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+          # The install commands use the newest release. While Tantalar has no
+          # stable version, that is the newest alpha. Later, it is the newest stable one.
+          stable="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name | select(contains("-") | not)')"
+          case "$version" in *-*) if [ -z "$stable" ]; then latest=true; else latest=false; fi ;; *) latest=true ;; esac
+          {
+            echo "version=$version"
+            echo "latest=$latest"
+            echo "created=$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          } >> "$GITHUB_OUTPUT"
 
+  # Prove early that this release can be signed and has notes. Without this, a
+  # missing key would stop the release after the image and the docs are public.
+  # See "The release file" in docs/release.md.
+  signing:
+    needs: version
+    runs-on: ubuntu-24.04
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check the signing key and the release notes
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: node scripts/update-feed.mjs --check --key-env RELEASE_SIGNING_KEY
+
+  image:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    env:
+      IMAGE: ghcr.io/tantalarapp/tantalar:${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Build image
         run: |
           docker build \
-            --build-arg TANTALAR_BUILD_VERSION="${{ steps.version.outputs.version }}" \
+            --build-arg TANTALAR_BUILD_VERSION="${{ needs.version.outputs.version }}" \
             --build-arg TANTALAR_BUILD_REVISION="$GITHUB_SHA" \
-            --build-arg TANTALAR_BUILD_DATE="${{ steps.version.outputs.created }}" \
-            -t "ghcr.io/nerkza/tantalar:${{ steps.version.outputs.version }}" .
+            --build-arg TANTALAR_BUILD_DATE="${{ needs.version.outputs.created }}" \
+            -t "$IMAGE" .
+      - name: Test the exact release image before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/test-release-image.sh "$IMAGE" "$GITHUB_SHA"
+      - run: docker save "$IMAGE" | zstd -T0 -o image.tar.zst
+        shell: bash # with pipefail
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: image.tar.zst
+          compression-level: 0
+          retention-days: 7
 
-      - name: Smoke boot (SQLite)
+  publish:
+    needs: [ci, docs, packages, version, image, signing]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the release still matches main
         run: |
-          docker run -d --name tantalar-smoke -p 8790:8790 "ghcr.io/nerkza/tantalar:${{ steps.version.outputs.version }}"
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8790/healthz | grep -q "\"version\":\"${{ steps.version.outputs.version }}\""; then
-              echo "smoke boot OK"; docker rm -f tantalar-smoke; exit 0
-            fi
-            sleep 2
+          git fetch --no-tags origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$(git rev-parse HEAD)"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          path: images
+
+      # One tag for both processors. Docker takes the image that fits the computer.
+      - name: Push image
+        id: push
+        shell: bash
+        env:
+          IMAGE: ghcr.io/tantalarapp/tantalar:${{ needs.version.outputs.version }}
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.repository_owner }}" --password-stdin
+          for arch in amd64 arm64; do
+            zstd -dc "images/image-$arch/image.tar.zst" | docker load
+            docker tag "$IMAGE" "$IMAGE-$arch"
+            docker push "$IMAGE-$arch"
           done
-          docker logs tantalar-smoke >&2 || true
+          docker buildx imagetools create --tag "$IMAGE" "$IMAGE-amd64" "$IMAGE-arm64"
+          digest="$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')"
+          docker logout ghcr.io
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      # The docs tell users to pull this tag, so it must be public first.
+      - name: Check anonymous image availability
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          export DOCKER_CONFIG="$(mktemp -d)"
+          for i in $(seq 1 10); do
+            if docker buildx imagetools inspect --raw "ghcr.io/tantalarapp/tantalar:$VERSION" > "$RUNNER_TEMP/manifest" &&
+              echo "${DIGEST#sha256:}  $RUNNER_TEMP/manifest" | sha256sum -c -; then
+              echo "Image $VERSION is publicly available"; exit 0
+            fi
+            sleep 15
+          done
+          echo "ghcr.io/tantalarapp/tantalar:$VERSION is not anonymously pullable" >&2
           exit 1
 
-      - name: SBOM and license report
-        run: ./scripts/generate-sbom.sh
-
-      - name: Push image
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push "ghcr.io/nerkza/tantalar:${{ steps.version.outputs.version }}"
-          if [ "${{ steps.version.outputs.prerelease }}" = "false" ]; then
-            docker tag "ghcr.io/nerkza/tantalar:${{ steps.version.outputs.version }}" ghcr.io/nerkza/tantalar:latest
-            docker push ghcr.io/nerkza/tantalar:latest
-          fi
-
-      - name: Create GitHub release
+  docs-deploy:
+    # After the image is public and before the release is announced.
+    needs: [docs, publish]
+    runs-on: ubuntu-24.04
+    environment: docs-production
+    concurrency:
+      group: docs-production
+      cancel-in-progress: false
+    env:
+      DOCS_URL: https://docs.tantalar.app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/docs-release.mjs
+            docs-site
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: docs-site-production
+      - name: Unpack the tested site
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_SHA256: ${{ needs.docs.outputs.sha256 }}
         run: |
-          flags="--verify-tag --generate-notes"
-          if [ "${{ steps.version.outputs.prerelease }}" = "true" ]; then flags="$flags --prerelease"; fi
-          gh release create "$GITHUB_REF_NAME" $flags \
-            --title "Tantalar ${{ steps.version.outputs.version }}" \
-            artifacts/sbom.json artifacts/licenses.json artifacts/licenses-summary.txt
+          echo "$EXPECTED_SHA256  site.tar.gz" | sha256sum -c -
+          mkdir docs-site/site
+          tar -xzf site.tar.gz -C docs-site/site
+      - name: Refuse to replace newer docs
+        env:
+          DOCS_BOOTSTRAP: ${{ vars.DOCS_BOOTSTRAP }}
+        run: |
+          flag=""
+          if [ "$DOCS_BOOTSTRAP" = "true" ]; then flag="--allow-missing"; fi
+          node scripts/docs-release.mjs guard-live --url "$DOCS_URL" --release docs-site/site/release.json $flag
+      - name: Deploy docs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4.127.1 deploy --config docs-site/wrangler.jsonc
+      - name: Verify live docs identity
+        run: node scripts/docs-release.mjs verify-live --url "$DOCS_URL" --release docs-site/site/release.json
+
+  announce:
+    needs: [version, publish, docs-deploy]
+    runs-on: ubuntu-24.04
+    environment: release-signing
+    permissions:
+      contents: write
+      packages: write
+    env:
+      LATEST: ${{ needs.version.outputs.latest }}
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The SBOM and the license report come from the CI job `licenses`.
+      - uses: actions/download-artifact@v4
+        with:
+          name: sbom-and-licenses
+          path: artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: release
+      # The website and install.sh use these exact names. See docs/release.md.
+      - name: Collect the downloads
+        shell: bash # with pipefail: a missing file stops the release
+        run: |
+          cp packaging/install.sh packaging/install.ps1 docker/compose.yml release/
+          cd release
+          sha256sum Tantalar-mac.dmg Tantalar-windows.exe tantalar-linux-x64.tar.gz tantalar-linux-arm64.tar.gz \
+            install.sh install.ps1 compose.yml | tee SHA256SUMS
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Installed copies read this file, and install only what it names.
+      - name: Sign the release file
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: node scripts/update-feed.mjs release --key-env RELEASE_SIGNING_KEY
+      - run: node scripts/update-feed.mjs release --verify
+      # A corrected release can overtake this run.
+      - name: Check that this is still the release commit
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      - name: Promote the verified image after the docs are live
+        if: needs.version.outputs.latest == 'true'
+        env:
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+          docker buildx imagetools create --prefer-index=false --tag ghcr.io/tantalarapp/tantalar:latest "ghcr.io/tantalarapp/tantalar@$DIGEST"
+          docker logout ghcr.io
+      - name: Create GitHub release
+        run: |
+          if [ "$LATEST" = true ]; then kind=--latest; else kind=--prerelease; fi
+          # The app, this page and the website changelog all show the same notes.
+          awk -v heading="## $VERSION · " '/^## /{found=index($0, heading)==1; next} found' docs/release-notes.md > notes.md
+          grep -q '^- ' notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file notes.md "$kind" \
+            --title "Tantalar ${VERSION/-/ }" \
+            release/* artifacts/sbom.json artifacts/licenses.json artifacts/licenses-summary.txt
+
+  website:
+    needs: [version, announce]
+    if: needs.version.outputs.latest == 'true'
+    uses: ./.github/workflows/website.yml
+    secrets: inherit

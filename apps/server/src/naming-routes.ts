@@ -1,12 +1,11 @@
 /**
- * Wave 10 (TAN-022) HTTP surface: /api/v1/naming — import and naming
+ * HTTP surface: /api/v1/naming — import and naming
  * settings. Live template previews, fail-closed validation, bulk rename
  * review plans, and recovery guidance. Guard chain matches library routes:
  * reads for any signed-in user; mutations admin-only with CSRF.
  *
  * All work happens inside the library plugin via its public capability; the
- * routes are a thin, auditable HTTP boundary. Bulk plans NEVER move files —
- * they only describe what WOULD change, so operators review first.
+ * routes only describe proposed changes. File maintenance runs the jobs.
  */
 import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
@@ -31,6 +30,8 @@ const SchemeBody = Type.Object({
 });
 
 const PreviewBody = Type.Object({
+  versionId: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
+  versionName: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
   kind: Type.Union([Type.Literal("series"), Type.Literal("movie")]),
   title: Type.String({ minLength: 1 }),
   scheme: Type.Optional(Type.String()),
@@ -63,10 +64,10 @@ function statusOf(err: unknown): number {
 }
 
 const RECOVERY_GUIDANCE = [
-  "Bulk renames are preview-only in Tantalar: a rename plan lists every item whose path would change, and no file moves until an operator applies each change through the import pipeline.",
-  "Before a bulk rename, take a backup from Settings > System > Backup so the catalog can be restored.",
-  "Hardlink imports never duplicate data; a rename plan that only changes paths can be re-imported safely because import is idempotent per itemKey and content hash.",
-  "If a rename left orphaned files, remove the library definition (media is never deleted) and re-import from the source root.",
+  "Open Media > Matching > Rename to preview the current and proposed paths. A preview does not move files.",
+  "Back up the catalog and media before applying changes or enabling automatic renaming.",
+  "If a job stops early, disable automatic renaming for that library. Check the result in Jobs > Runs.",
+  "Check the paths on disk and create a fresh preview before you try again.",
 ] as const;
 
 export function registerNamingRoutes(app: FastifyInstance, deps: NamingDeps): void {

@@ -15,10 +15,12 @@ export default defineConfig({
   webServer: process.env.TANTALAR_WEB_URL
     ? undefined
     : {
-        command: `pnpm --filter @tantalar/web exec vite --host 127.0.0.1 --port ${webPort} --strictPort`,
+        // Serve the built app. The dev server sends each module as its own request on every page load.
+        command: `pnpm --filter @tantalar/web build && pnpm --filter @tantalar/web exec vite preview --host 127.0.0.1 --port ${webPort} --strictPort`,
         env: { TANTALAR_API: `http://127.0.0.1:${process.env.TANTALAR_API_PORT ?? 3199}` },
         url: `http://127.0.0.1:${webPort}`,
         reuseExistingServer: true,
-        timeout: 120_000,
+        // Includes the web build.
+        timeout: 240_000,
       },
 });

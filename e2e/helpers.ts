@@ -4,13 +4,21 @@ import { expect, test } from "@playwright/test";
 const USER = "admin";
 const PASS = "password-admin-1";
 
-/** Sign in through the UI and land on Home (product shell default). */
+/** Sign in through the UI and open Media Home explicitly. */
 export async function signIn(page: import("@playwright/test").Page): Promise<void> {
-  await page.goto("/");
+  await page.goto("/#/home");
   await page.getByLabel("Username").fill(USER);
   await page.getByLabel("Password").fill(PASS);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByTestId("home-page")).toBeVisible();
+}
+
+/** Set Colour mode on the Appearance page in Control. An account with another theme gets a question first. */
+export async function chooseScheme(page: import("@playwright/test").Page, scheme: "light" | "dark"): Promise<void> {
+  await page.getByTestId("scheme-select").selectOption(scheme);
+  const confirm = page.getByRole("button", { name: `Use ${scheme === "light" ? "Light" : "Dark"}`, exact: true });
+  await expect(confirm.or(page.locator(`html[data-mantine-color-scheme="${scheme}"]`)).first()).toBeVisible();
+  if (await confirm.isVisible()) await confirm.click();
 }
 
 export { test };

@@ -1,0 +1,18 @@
+// Production docs at docs.tantalar.app. Workers Static Assets only, no code.
+// The Release workflow deploys the tested artifact into ./site.
+// CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN come from the
+// `docs-production` GitHub environment, only in the deploy step.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "tantalar-docs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./site",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    { "pattern": "docs.tantalar.app", "custom_domain": true }
+  ]
+}

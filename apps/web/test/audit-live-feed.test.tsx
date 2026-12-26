@@ -3,8 +3,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { activityEntry, mockActivity } from "./activity-api-mock";
 
-const apiMock = vi.hoisted(() => ({ auditLog: vi.fn(), events: vi.fn() }));
+const apiMock = vi.hoisted(() => ({ activity: vi.fn(), activityTimeline: vi.fn() }));
 vi.mock("../src/api", () => ({ api: apiMock }));
 
 import { AuditView } from "../src/admin/views";
@@ -63,17 +64,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   FakeWebSocket.instances = [];
-  apiMock.auditLog.mockReset().mockResolvedValue({ entries: [] });
-  apiMock.events.mockReset().mockResolvedValue({
-    events: [{
-      eventId: "stored-1",
-      type: "dev.tantalar.event.library.scan.completed",
-      occurredAt: new Date().toISOString(),
-      producer: "core",
-      subject: "library-1",
-      payload: {},
-    }],
-  });
+  mockActivity(apiMock, () => [activityEntry("stored-1", "dev.tantalar.event.library.scan.completed", Date.now() - 1_000, { target: "library-1" })]);
 });
 
 afterEach(() => cleanup());
@@ -116,35 +107,10 @@ describe("shared live event feed", () => {
 describe("live Audit activity map", () => {
   it("scopes historical and live entries to a type prefix", async () => {
     const typePrefix = "dev.tantalar.event.mcp.call";
-    apiMock.auditLog.mockResolvedValue({
-      entries: [{
-        id: "audit-1",
-        actorUserId: "user-1",
-        actorUsername: "operator",
-        action: "user.updated",
-        targetType: "user",
-        targetId: "user-1",
-        detail: {},
-        occurredAt: new Date().toISOString(),
-      }],
-    });
-    apiMock.events.mockResolvedValue({
-      events: [{
-        eventId: "stored-mcp",
-        type: typePrefix,
-        occurredAt: new Date().toISOString(),
-        producer: "mcp",
-        subject: "tool:test",
-        payload: {},
-      }, {
-        eventId: "stored-other",
-        type: "dev.tantalar.event.library.scan.completed",
-        occurredAt: new Date().toISOString(),
-        producer: "core",
-        subject: "library-1",
-        payload: {},
-      }],
-    });
+    mockActivity(apiMock, () => [
+      activityEntry("stored-mcp", typePrefix, Date.now() - 1_000, { actor: "mcp", target: "tool:test" }),
+      activityEntry("stored-other", "dev.tantalar.event.library.scan.completed", Date.now() - 1_000),
+    ]);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <MantineProvider>
@@ -153,10 +119,12 @@ describe("live Audit activity map", () => {
     );
 
     expect(await screen.findByRole("row", { name: new RegExp(`Inspect ${typePrefix.replaceAll(".", "\\.")}`, "i") })).toBeTruthy();
-    expect(apiMock.events.mock.calls[0]?.[0]).toEqual({ typePrefix, limit: 500 });
+    expect(apiMock.activity.mock.calls[0]?.[0]).toMatchObject({ typePrefix });
+    expect(apiMock.activity.mock.calls[0]?.[0]).not.toHaveProperty("audit");
+    expect(apiMock.activityTimeline.mock.calls[0]?.[0]).toMatchObject({ typePrefix });
+    expect(await screen.findByRole("button", { name: /^Automation: 1 event,/ })).toBeTruthy();
     const socket = FakeWebSocket.instances[0]!;
     expect(socket.url.searchParams.get("typePrefix")).toBe(typePrefix);
-    expect(screen.queryByText("user.updated")).toBeNull();
     expect(screen.queryByText("dev.tantalar.event.library.scan.completed")).toBeNull();
 
     act(() => {
@@ -175,8 +143,9 @@ describe("live Audit activity map", () => {
         payload: {},
       });
     });
-    expect(await screen.findByRole("button", { name: new RegExp(`${typePrefix.replaceAll(".", "\\.")}\\.completed`, "i") })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /system\.client\.incident/i })).toBeNull();
+    // The stored call and the live call. They can fall in two bars at a bucket boundary.
+    expect(await screen.findByText(/to now · 2 events$/)).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "System events" })).toBeNull();
   });
 
   it("streams and de-duplicates new events without changing the table snapshot", async () => {
@@ -188,8 +157,8 @@ describe("live Audit activity map", () => {
     );
 
     expect(await screen.findByRole("row", { name: /Inspect dev\.tantalar\.event\.library\.scan\.completed/i })).toBeTruthy();
-    expect(await screen.findByRole("button", { name: /Media: dev\.tantalar\.event\.library\.scan\.completed/i })).toBeTruthy();
-    expect(screen.queryByText("No activity in this window")).toBeNull();
+    expect(await screen.findByRole("button", { name: /^Media: 1 event,/ })).toBeTruthy();
+    expect(screen.queryByText("No activity in this period")).toBeNull();
     expect(screen.getByText("Connecting…")).toBeTruthy();
     const socket = FakeWebSocket.instances[0]!;
     act(() => socket.open());
@@ -208,7 +177,7 @@ describe("live Audit activity map", () => {
       socket.message({
         eventId: "stored-1",
         type: "dev.tantalar.event.library.scan.completed",
-        occurredAt: new Date().toISOString(),
+        occurredAt: new Date(Date.now() - 1_000).toISOString(),
         producer: "core",
         subject: "library-1",
         payload: {},
@@ -216,9 +185,9 @@ describe("live Audit activity map", () => {
       socket.message(liveEvent);
       socket.message(liveEvent);
     });
-    expect(await screen.findAllByRole("button", { name: /Media: dev\.tantalar\.event\.library\.scan\.completed/i })).toHaveLength(1);
-    expect(await screen.findByRole("button", { name: /System: dev\.tantalar\.event\.system\.client\.incident/i })).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: /System: dev\.tantalar\.event\.system\.client\.incident/i })).toHaveLength(1);
+    expect(await screen.findByRole("button", { name: /^System: 1 event,/ })).toBeTruthy();
+    // The server counted the first event, so its live copy does not count again.
+    expect(screen.getByRole("button", { name: /^Media: 1 event,/ })).toBeTruthy();
     expect(screen.queryByRole("row", { name: /Inspect dev\.tantalar\.event\.system\.client\.incident/i })).toBeNull();
 
     act(() => socket.drop());

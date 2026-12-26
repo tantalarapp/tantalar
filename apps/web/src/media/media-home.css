@@ -1,0 +1,83 @@
+/*
+ * Media Home: the featured carousel and the shelf links. The hero frame,
+ * art and overlay stay in media.css. This file adds only what the carousel
+ * and the shelf links need.
+ */
+
+.tantalar-featured__slide {
+  display: flex; flex-direction: column; align-items: flex-start; gap: calc(var(--tantalar-space-unit, 4px) * 3); min-width: 0;
+}
+.tantalar-media-hero[data-carousel] { touch-action: pan-y; }
+.tantalar-media-hero[data-carousel] .tantalar-media-hero__content { gap: calc(var(--tantalar-space-unit, 4px) * 8); }
+
+/* Dashes and the pause control sit under the actions, on the calm side of the art. */
+.tantalar-featured__controls {
+  display: flex; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 2); margin-left: calc(var(--tantalar-space-unit, 4px) * -0.75);
+  color: var(--tantalar-color-media-text, #eef0f6);
+}
+.tantalar-featured__dots { display: flex; align-items: center; }
+.tantalar-media-hero[data-art="none"] .tantalar-featured__controls { color: var(--tantalar-color-text, #eef0f6); }
+
+/* A 24px target around a short bar. The current slide's bar is full length. */
+.tantalar-featured__dot {
+  display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px;
+  background: none; color: inherit; cursor: pointer;
+}
+.tantalar-featured__dot > span {
+  position: relative; display: block; width: 18px; height: 3px; overflow: hidden; border-radius: 2px;
+  background: color-mix(in srgb, currentColor 40%, transparent);
+  transform: scaleX(0.5);
+  transition: transform 200ms var(--tantalar-media-ease), background-color 150ms ease;
+}
+.tantalar-featured__dot:hover > span { background: color-mix(in srgb, currentColor 72%, transparent); }
+.tantalar-featured__dot[aria-current="true"] > span { background: currentColor; transform: none; }
+
+/* While the carousel runs, the current dash fills over the slide's time. */
+.tantalar-featured__controls[data-playing] .tantalar-featured__dot[aria-current="true"] > span { background: color-mix(in srgb, currentColor 40%, transparent); }
+.tantalar-featured__fill {
+  position: absolute; inset: 0; border-radius: inherit; background: currentColor;
+  transform-origin: left center; animation: tantalar-featured-fill linear forwards;
+}
+.tantalar-featured__controls[data-holding] .tantalar-featured__fill { animation-play-state: paused; }
+@keyframes tantalar-featured-fill { from { transform: scaleX(0); } to { transform: none; } }
+
+/* Pause and play: a 24px target, quieter than the dashes until hovered. */
+.tantalar-featured__toggle {
+  display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px;
+  background: none; color: inherit; opacity: 0.72; cursor: pointer;
+  transition: opacity 150ms ease, background-color 150ms ease;
+}
+.tantalar-featured__toggle:hover { opacity: 1; background: color-mix(in srgb, currentColor 12%, transparent); }
+.tantalar-featured__toggle:focus-visible { opacity: 1; outline: 2px solid currentColor; outline-offset: 0; }
+.tantalar-featured__toggle svg { width: 10px; height: 10px; fill: currentColor; }
+.tantalar-featured__dot:focus-visible { outline: 2px solid currentColor; outline-offset: 0; }
+
+/* The hero Details button is glass with no edge. Mantine sets --button-bd
+   inline, so set the colour directly. Forced colours still draw the edge,
+   and keyboard focus keeps Mantine's focus ring. */
+.tantalar-media-hero .tantalar-media-button--glass.mantine-Button-root,
+.tantalar-media-hero .tantalar-media-button--glass.mantine-Button-root:hover { border-color: transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-featured__dot > span,
+  .tantalar-featured__toggle { transition: none; }
+}
+
+/* ---- Shelf actions ----------------------------------------------------------- */
+
+.tantalar-media-shelf__header:has(.tantalar-media-shelf-link) { align-items: center; }
+.tantalar-media .tantalar-media-shelf-link.mantine-Button-root {
+  height: 36px; padding-inline: calc(var(--tantalar-space-unit, 4px) * 4) calc(var(--tantalar-space-unit, 4px) * 3);
+  font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15);
+}
+.tantalar-media-shelf-link .mantine-Button-section svg { fill: currentColor; }
+
+/* The first discovery shelf keeps both ways out to the full pages. */
+.tantalar-media-shelf__header:has(.tantalar-media-shelf__links) { align-items: center; }
+.tantalar-media-shelf__links { flex-wrap: wrap; justify-content: flex-end; }
+.tantalar-media-home__note { margin: 0; color: var(--tantalar-color-text-dimmed, #9aa0b4); font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); }
+@media (max-width: 47.99em) {
+  /* Phones: the links wrap under the shelf title instead of squeezing it. */
+  .tantalar-media-shelf__header:has(.tantalar-media-shelf__links) { flex-wrap: wrap; }
+  .tantalar-media-shelf__links { justify-content: flex-start; }
+}

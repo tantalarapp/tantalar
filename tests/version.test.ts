@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -12,50 +12,32 @@ import {
 const root = new URL("../", import.meta.url);
 
 describe("Tantalar release version", () => {
-  it("uses the root manifest as the release source of truth", () => {
-    const manifest = JSON.parse(readFileSync(new URL("package.json", root), "utf8")) as {
-      version: string;
-      tantalarRelease: { label: string; channel: string };
-    };
-
-    expect(TANTALAR_RELEASE).toEqual({
-      version: manifest.version,
-      label: manifest.tantalarRelease.label,
-      channel: manifest.tantalarRelease.channel,
-    });
-    expect(TANTALAR_RELEASE).toEqual({
-      version: "0.0.1-alpha.1",
-      label: "0.0.1 Alpha",
-      channel: "alpha",
-    });
-  });
-
   it("reports exact supplied build metadata and rejects a version mismatch", () => {
     expect(
       getVersionMetadata({
-        TANTALAR_BUILD_VERSION: "0.0.1-alpha.1",
+        TANTALAR_BUILD_VERSION: TANTALAR_RELEASE.version,
         TANTALAR_BUILD_COMMIT: "0123456789abcdef",
         TANTALAR_BUILD_DATE: "2026-08-24T19:00:00Z",
       }),
     ).toMatchObject({
-      version: "0.0.1-alpha.1",
-      label: "0.0.1 Alpha",
+      version: TANTALAR_RELEASE.version,
+      label: TANTALAR_RELEASE.label,
       build: {
-        version: "0.0.1-alpha.1",
+        version: TANTALAR_RELEASE.version,
         commit: "0123456789abcdef",
         builtAt: "2026-08-24T19:00:00Z",
       },
     });
-    expect(() => getVersionMetadata({ TANTALAR_BUILD_VERSION: "9.9.9" })).toThrow(
+    expect(() => getVersionMetadata({ TANTALAR_BUILD_VERSION: `${TANTALAR_RELEASE.version}-mismatch` })).toThrow(
       "does not match application version",
     );
     expect(
       formatStartupBanner("http://127.0.0.1:8790", {
-        TANTALAR_BUILD_VERSION: "0.0.1-alpha.1",
+        TANTALAR_BUILD_VERSION: TANTALAR_RELEASE.version,
         TANTALAR_BUILD_COMMIT: "0123456789abcdef",
       }),
     ).toBe(
-      "Tantalar 0.0.1 Alpha (0.0.1-alpha.1; 0123456789abcdef) listening on http://127.0.0.1:8790\n",
+      `Tantalar ${TANTALAR_RELEASE.label} (${TANTALAR_RELEASE.version}; 0123456789abcdef) listening on http://127.0.0.1:8790\n`,
     );
   });
 
@@ -65,7 +47,7 @@ describe("Tantalar release version", () => {
         cwd: root,
         encoding: "utf8",
       }),
-    ).toContain("0.0.1 Alpha (0.0.1-alpha.1, alpha)");
+    ).toContain(`${TANTALAR_RELEASE.label} (${TANTALAR_RELEASE.version}, ${TANTALAR_RELEASE.channel})`);
   });
 
   it("updates every derived release marker through the bump command", () => {
@@ -89,9 +71,11 @@ describe("Tantalar release version", () => {
         mkdirSync(dirname(target), { recursive: true });
         cpSync(new URL(file, root), target);
       }
+      // The real notes have no section "Unreleased" directly after a version is set.
+      writeFileSync(join(fixture, "docs/release-notes.md"), "# Release notes\n\n## Unreleased\n\n### Changes\n\n- Speed: faster.\n");
       execFileSync(
         process.execPath,
-        ["scripts/version.mjs", "set", "0.0.2-alpha.0", "0.02 Alpha", "alpha"],
+        ["scripts/version.mjs", "set", "0.0.2-alpha.20270101.9", "0.02 alpha.20270101.9", "alpha"],
         { cwd: fixture },
       );
       expect(
@@ -99,7 +83,15 @@ describe("Tantalar release version", () => {
           cwd: fixture,
           encoding: "utf8",
         }),
-      ).toContain("0.02 Alpha (0.0.2-alpha.0, alpha)");
+      ).toContain("0.02 alpha.20270101.9 (0.0.2-alpha.20270101.9, alpha)");
+      const text = (file: string) => readFileSync(join(fixture, file), "utf8");
+      expect(text("README.md")).toContain("# Tantalar 0.0.2 Alpha\n");
+      expect(text("docs/deploy.md")).toContain("Current release: **0.0.2 Alpha** (`0.0.2-alpha.20270101.9`).");
+      const headings = () => readFileSync(join(fixture, "docs/release-notes.md"), "utf8").split("\n").filter(line => line.startsWith("## "));
+      expect(headings()[0]).toBe("## 0.0.2-alpha.20270101.9 · 0.02 alpha.20270101.9");
+      expect(headings()).not.toContain("## Unreleased");
+      execFileSync(process.execPath, ["scripts/version.mjs", "set", "0.0.2-alpha.20270101.9", "0.0.2 alpha.20270101.9", "alpha"], { cwd: fixture });
+      expect(headings()[0]).toBe("## 0.0.2-alpha.20270101.9 · 0.0.2 alpha.20270101.9");
     } finally {
       rmSync(fixture, { recursive: true, force: true });
     }

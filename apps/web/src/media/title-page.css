@@ -1,0 +1,297 @@
+/*
+ * Media title page and the Edit menu on cards. Play and Favourite on posters
+ * are in poster-actions.css. Reads the same `--tantalar-*` tokens and glass level as media.css.
+ */
+
+/* ---- Cards ------------------------------------------------------------------- */
+
+a.tantalar-media-card__open { text-decoration: none; }
+
+/* The Edit menu on artwork. Favourite in poster-actions.css uses the same recipe. */
+.tantalar-media-card__menu.mantine-ActionIcon-root {
+  width: 32px; height: 32px; min-width: 32px; min-height: 32px;
+  position: absolute; z-index: 1;
+  background: color-mix(in srgb, var(--tantalar-color-media-overlay, #10121a) max(72%, var(--media-glass-fill)), transparent);
+  color: var(--tantalar-color-media-text, #eef0f6);
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 50%;
+  -webkit-backdrop-filter: var(--media-glass-filter, none); backdrop-filter: var(--media-glass-filter, none);
+  transition: opacity 150ms ease, background-color 150ms ease, transform 150ms var(--tantalar-media-ease, ease-out), translate 240ms var(--tantalar-media-ease, ease-out);
+}
+.tantalar-media-card__menu.mantine-ActionIcon-root { top: 8px; right: 8px; }
+.tantalar-media-card__menu svg,
+.tantalar-media-card-menu svg { width: 14px; height: 14px; fill: currentColor; }
+.tantalar-media-card__menu.mantine-ActionIcon-root:hover { background: var(--tantalar-color-media-overlay, #10121a); }
+.tantalar-media-card__menu.mantine-ActionIcon-root:active { transform: scale(0.96); }
+
+.tantalar-media-poster-link:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 2px; }
+
+/* Pointer devices reveal card controls on hover; keyboard focus always shows them. */
+@media (hover: hover) and (pointer: fine) {
+  .tantalar-media-card__menu.mantine-ActionIcon-root { opacity: 0; }
+  .tantalar-media-card:is(:hover, :focus-within) .tantalar-media-card__menu,
+  .tantalar-media-card__menu[aria-expanded="true"] { opacity: 1; }
+}
+
+/*
+ * Touch: the Edit menu stays out of the way until the card is highlighted with
+ * press and hold (media/card-highlight.ts), the menu is open, or the keyboard
+ * is in the card. Hidden, it takes no taps, so a tap there opens or plays the card.
+ * It stays in the tab order, so Tab reaches it and reveals it.
+ */
+@media (hover: none), (pointer: coarse) {
+  .tantalar-media-card__open { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+  .tantalar-media-card__menu.mantine-ActionIcon-root { opacity: 0; pointer-events: none; }
+  .tantalar-media-card:is([data-highlighted], :has(:focus-visible)) .tantalar-media-card__menu.mantine-ActionIcon-root,
+  .tantalar-media-card__menu.mantine-ActionIcon-root[aria-expanded="true"] { opacity: 1; pointer-events: auto; }
+  .tantalar-media-card[data-highlighted] .tantalar-media-card__art { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 2px; }
+}
+
+.tantalar-media-poster-link { display: block; border-radius: inherit; cursor: pointer; }
+.tantalar-media-actions .tantalar-media-card-menu.mantine-ActionIcon-root { color: var(--tantalar-color-text-dimmed, #9aa0b4); border-color: transparent; background: transparent; }
+@media (max-width: 47.99em) {
+  .tantalar-media-actions.mantine-Group-root { flex-wrap: wrap; gap: 0; }
+  .tantalar-media-actions .mantine-Button-root[data-variant="subtle"] { padding-inline: calc(var(--tantalar-space-unit, 4px) * 1.5); }
+}
+.tantalar-media-actions .tantalar-media-card-menu.mantine-ActionIcon-root:hover { color: var(--tantalar-color-text, #eef0f6); background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 6%, transparent); }
+
+/* Keep the three card actions together as the grid narrows beside the alphabet. */
+.tantalar-media-explorer :is([data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__field[data-action] { container-type: inline-size; }
+@container (max-width: 11.5rem) {
+  .tantalar-media-actions.mantine-Group-root { gap: 0; justify-content: space-between; }
+  .tantalar-media-actions .mantine-Button-root { padding-inline: 5px; font-size: 0.8125rem; }
+  .tantalar-media-actions .tantalar-media-play .mantine-Button-section { margin-inline-end: 4px; }
+}
+@container (max-width: 9rem) {
+  .tantalar-media-actions .tantalar-media-play .mantine-Button-label { display: none; }
+  .tantalar-media-actions .tantalar-media-play .mantine-Button-section { margin: 0; }
+  .tantalar-media-actions .tantalar-media-play { width: 28px; }
+  .tantalar-media-actions .mantine-Button-root[data-variant="subtle"] { padding-inline: 2px; font-size: 0.75rem; }
+}
+
+/* ---- Edit menu -------------------------------------------------------------- */
+
+.tantalar-media-menu.mantine-Menu-dropdown {
+  min-width: 13rem; padding: var(--tantalar-space-unit, 4px);
+  border: 0; border-radius: calc(var(--tantalar-radius-md, 8px) * 1.5);
+  background: color-mix(in srgb, var(--tantalar-color-surface, #191c27) max(88%, var(--media-glass-fill)), transparent);
+  -webkit-backdrop-filter: var(--media-glass-filter, none); backdrop-filter: var(--media-glass-filter, none);
+  box-shadow: 0 0 0 1px var(--tantalar-media-hairline, rgb(255 255 255 / 8%)), 0 12px 32px rgb(0 0 0 / 28%);
+}
+.tantalar-media-menu .mantine-Menu-item {
+  min-height: 36px; border-radius: var(--tantalar-radius-md, 8px); color: var(--tantalar-color-text, #eef0f6); text-decoration: none;
+  font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15);
+}
+.tantalar-title__version-detail { display: block; overflow-wrap: anywhere; color: var(--tantalar-color-text-dimmed, #9aa0b4); font-size: calc(var(--tantalar-font-size-base, 15px) * 13 / 15); }
+.tantalar-media-menu .mantine-Menu-itemSection { color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.tantalar-media-menu .mantine-Menu-label { color: var(--tantalar-color-text-dimmed, #9aa0b4); font-size: calc(var(--tantalar-font-size-base, 15px) * 12 / 15); }
+.tantalar-media-menu .mantine-Menu-divider { border-color: var(--tantalar-media-hairline, rgb(255 255 255 / 8%)); }
+
+.tantalar-media-metadata__year { max-width: 8rem; }
+
+.tantalar-media-review__changes { display: flex; flex-direction: column; gap: calc(var(--tantalar-space-unit, 4px) * 3); margin: 0; }
+.tantalar-media-review__changes dt { font-weight: 600; }
+.tantalar-media-review__changes dd { margin: var(--tantalar-space-unit, 4px) 0 0; overflow-wrap: anywhere; font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); }
+.tantalar-media-review__changes dd > span { display: inline-block; min-width: 4.5rem; color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+
+/* ---- Title page ------------------------------------------------------------- */
+
+/* The backdrop is the one rich surface. Text sits on a scrim on its calm left
+   side, and the hero stays a dark media surface in both schemes, so its text
+   always has contrast. Facts, cast and related titles below use the page tokens. */
+.tantalar-title { --title-u: var(--tantalar-space-unit, 4px); --title-ink: var(--tantalar-color-media-overlay, #10121a); display: flex; flex-direction: column; gap: calc(var(--title-u) * 10); max-width: 120rem; }
+.tantalar-title > .tantalar-media-back.mantine-Button-root { align-self: flex-start; }
+.tantalar-title__hero {
+  position: relative; isolation: isolate; display: flex; flex-direction: column; justify-content: space-between;
+  min-height: min(78vh, 44rem); border-radius: calc(var(--tantalar-radius-md, 8px) * 2);
+  overflow: hidden; color: var(--tantalar-color-media-text, #eef0f6); background: var(--title-ink);
+}
+.tantalar-title .tantalar-title__hero > .tantalar-movie-artwork { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; outline: 0; box-shadow: none; }
+.tantalar-title__hero > .tantalar-movie-artwork img { object-position: center 20%; }
+.tantalar-title .tantalar-title__hero > .tantalar-movie-artwork > span[role="img"] {
+  background: linear-gradient(160deg, color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 10%, var(--title-ink)), var(--title-ink));
+  font-size: 0;
+}
+.tantalar-title__hero > .tantalar-movie-artwork .tantalar-artwork-icon { display: none; }
+.tantalar-title__hero::after {
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  background:
+    linear-gradient(to top, var(--title-ink) 0%, color-mix(in srgb, var(--title-ink) 70%, transparent) 38%, transparent 72%),
+    linear-gradient(to right, color-mix(in srgb, var(--title-ink) 88%, transparent) 0%, color-mix(in srgb, var(--title-ink) 50%, transparent) 45%, transparent 75%);
+}
+.tantalar-title__bar { padding: calc(var(--title-u) * 4) var(--tantalar-media-gutter, 16px) 0; }
+.tantalar-title__bar .tantalar-media-back.mantine-Button-root {
+  margin: 0; color: var(--tantalar-color-media-text, #eef0f6);
+  background: color-mix(in srgb, var(--title-ink) max(56%, var(--media-glass-fill)), transparent);
+  -webkit-backdrop-filter: var(--media-glass-filter, none); backdrop-filter: var(--media-glass-filter, none);
+}
+.tantalar-title__bar .tantalar-media-back.mantine-Button-root:hover { background: var(--title-ink); color: var(--tantalar-color-media-text, #eef0f6); }
+
+.tantalar-title__heading { display: flex; align-items: flex-end; gap: calc(var(--title-u) * 8); padding: calc(var(--title-u) * 6) var(--tantalar-media-gutter, 16px); }
+.tantalar-title__poster { display: none; }
+.tantalar-title__titles { display: flex; flex-direction: column; align-items: flex-start; gap: calc(var(--title-u) * 2); min-width: 0; max-width: 46rem; }
+.tantalar-title__kind { font-size: calc(var(--tantalar-font-size-base, 15px) * 13 / 15); font-weight: 500; opacity: 0.8; }
+.tantalar-title__name {
+  margin: 0; color: inherit; font-size: calc(var(--tantalar-font-size-base, 15px) * 32 / 15); font-weight: 600; line-height: 1.08;
+  letter-spacing: -0.02em; text-wrap: balance; overflow-wrap: anywhere;
+}
+/* The heading takes focus after navigation so screen readers announce it; it is not a control. */
+.tantalar-title .tantalar-title__name:is(:focus, :focus-visible) { outline: none; }
+.tantalar-title__episode { margin: 0; overflow-wrap: anywhere; font-size: calc(var(--tantalar-font-size-base, 15px) * 17 / 15); font-weight: 500; opacity: 0.9; }
+.tantalar-title__meta { margin: 0; font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); opacity: 0.85; }
+.tantalar-title__actions { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--title-u) * 3); margin-top: calc(var(--title-u) * 3); }
+.tantalar-title__actions > .mantine-Button-root { min-width: 9rem; }
+.tantalar-title__actions .tantalar-metadata-tag { border-color: rgb(255 255 255 / 20%); background: rgb(255 255 255 / 10%); color: inherit; }
+
+/* Favourite, Edit and Versions share one round glass recipe on the backdrop. */
+.tantalar-title__icon-button.mantine-ActionIcon-root { --ai-size: 42px; width: 42px; height: 42px; }
+.tantalar-title__actions > .tantalar-title__versions.mantine-Button-root { flex: 0 0 auto; min-width: 0; height: 42px; border-radius: 21px; font-weight: 500; }
+.tantalar-title__icon-button.mantine-ActionIcon-root, .tantalar-title__versions.mantine-Button-root {
+  background: color-mix(in srgb, var(--title-ink) max(56%, var(--media-glass-fill)), transparent);
+  color: var(--tantalar-color-media-text, #eef0f6); border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  -webkit-backdrop-filter: var(--media-glass-filter, none); backdrop-filter: var(--media-glass-filter, none);
+}
+.tantalar-title__icon-button.mantine-ActionIcon-root:hover, .tantalar-title__versions.mantine-Button-root:hover { background: var(--title-ink); color: var(--tantalar-color-media-text, #eef0f6); }
+.tantalar-title__icon-button.mantine-ActionIcon-root:active:not(:disabled), .tantalar-title__versions.mantine-Button-root:active { transform: scale(0.96); }
+.tantalar-title__icon-button.mantine-ActionIcon-root:focus-visible, .tantalar-title__versions.mantine-Button-root:focus-visible { outline: 2px solid var(--tantalar-color-media-text, #eef0f6); outline-offset: 2px; }
+.tantalar-title__favourite.mantine-ActionIcon-root[aria-pressed="true"] { color: var(--tantalar-media-play, var(--tantalar-color-primary, #4d8df6)); }
+.tantalar-title__favourite.mantine-ActionIcon-root:disabled { opacity: 0.6; }
+/* The outline and filled hearts cross-fade, so the toggle reads as one control changing state. */
+.tantalar-title__swap { position: relative; display: grid; width: 18px; height: 18px; }
+.tantalar-title__swap svg {
+  grid-area: 1 / 1; width: 18px; height: 18px;
+  transition: opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 200ms cubic-bezier(0.2, 0, 0, 1), filter 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+.tantalar-title__swap svg[data-on="false"] { opacity: 0; transform: scale(0.25); filter: blur(4px); }
+
+.tantalar-title__progress { display: flex; align-items: center; gap: calc(var(--title-u) * 3); }
+.tantalar-title__progress-track { position: relative; display: block; width: 9rem; height: 4px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 24%, transparent); }
+.tantalar-title__progress-track > span { position: absolute; inset-block: 0; inset-inline-start: 0; border-radius: inherit; background: var(--tantalar-media-play, var(--tantalar-color-primary, #4d8df6)); }
+.tantalar-title__left { font-size: calc(var(--tantalar-font-size-base, 15px) * 13 / 15); opacity: 0.85; }
+.tantalar-title__tagline { margin: calc(var(--title-u) * 3) 0 0; font-size: calc(var(--tantalar-font-size-base, 15px) * 17 / 15); font-weight: 500; text-wrap: balance; }
+.tantalar-title__tagline + .tantalar-title__overview { margin-top: 0; }
+.tantalar-title__overview {
+  margin: calc(var(--title-u) * 3) 0 0; max-width: 62ch; font-size: var(--tantalar-font-size-base, 15px); line-height: 1.6; text-wrap: pretty; opacity: 0.9;
+}
+
+/* ---- Below the hero ---- */
+
+.tantalar-title__body { display: grid; gap: calc(var(--title-u) * 10); }
+.tantalar-title__main { display: grid; gap: calc(var(--title-u) * 10); min-width: 0; }
+.tantalar-title__main:empty { display: none; }
+.tantalar-title__section-title,
+.tantalar-title__episodes h2 { margin: 0 0 calc(var(--title-u) * 4); font-size: calc(var(--tantalar-font-size-base, 15px) * 17 / 15); font-weight: 600; }
+
+.tantalar-title__facts dl { display: grid; gap: calc(var(--title-u) * 3); margin: 0; font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); }
+.tantalar-title__facts dl > div { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: calc(var(--title-u) * 4); }
+.tantalar-title__facts dt { color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.tantalar-title__facts dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.tantalar-title__links { display: flex; gap: calc(var(--title-u) * 4); margin: calc(var(--title-u) * 5) 0 0; padding-top: calc(var(--title-u) * 4); border-top: 1px solid var(--tantalar-media-hairline); font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); }
+.tantalar-title__links a { color: var(--tantalar-color-text, #eef0f6); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px; }
+.tantalar-title__links a:hover { text-decoration-color: currentColor; }
+
+.tantalar-title__crew { margin: 0 0 calc(var(--title-u) * 4); font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); }
+.tantalar-title__crew > span { margin-inline-end: calc(var(--title-u) * 2); color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.tantalar-title__cast {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(9rem, 45%), 1fr)); gap: calc(var(--title-u) * 2) calc(var(--title-u) * 6);
+  margin: 0; padding: 0; list-style: none; font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15);
+}
+.tantalar-title__cast li { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tantalar-title__more.mantine-Button-root { margin-top: calc(var(--title-u) * 3); margin-inline-start: calc(var(--title-u) * -2.5); }
+.tantalar-title__note { margin: 0; color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+
+.tantalar-title__episodes ol { display: flex; flex-direction: column; gap: var(--title-u); margin: 0; padding: 0; list-style: none; }
+/* Seasons use the app's segmented tabs; only the spacing below them is local. */
+.tantalar-media-seasons > .mantine-Tabs-list { margin-bottom: calc(var(--title-u) * 4); }
+
+/* More like this: one row of posters that scrolls sideways, sized like Library cards. */
+.tantalar-title__rail {
+  display: grid; grid-auto-flow: column; grid-auto-columns: clamp(7.5rem, 28vw, 10rem); gap: calc(var(--title-u) * 4);
+  margin: 0 calc(var(--title-u) * -1); padding: var(--title-u) var(--title-u) calc(var(--title-u) * 3); list-style: none;
+  overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scroll-padding-inline: var(--title-u);
+}
+.tantalar-title__rail > li { scroll-snap-align: start; min-width: 0; }
+.tantalar-title__related-card { display: flex; flex-direction: column; gap: calc(var(--title-u) * 1.5); color: inherit; text-decoration: none; border-radius: var(--tantalar-radius-md, 8px); }
+.tantalar-title__related-card .tantalar-movie-artwork { margin-bottom: calc(var(--title-u) * 1.5); transition: filter 150ms ease; }
+.tantalar-title__related-card:hover .tantalar-movie-artwork { filter: brightness(1.08); }
+.tantalar-title__related-card:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 3px; }
+.tantalar-title__related-name { overflow: hidden; font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+.tantalar-title__related-meta { overflow-wrap: anywhere; color: var(--tantalar-color-text-dimmed, #9aa0b4); font-size: calc(var(--tantalar-font-size-base, 15px) * 13 / 15); }
+
+@media (max-width: 47.99em) {
+  /* Phones: the backdrop sits above the copy, so the title never covers a face. */
+  .tantalar-title__hero { min-height: 0; }
+  .tantalar-title .tantalar-title__hero > .tantalar-movie-artwork { position: relative; inset: auto; height: auto; aspect-ratio: 16 / 9; margin-bottom: -4.5rem; }
+  .tantalar-title__hero > .tantalar-movie-artwork::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to top, var(--title-ink), transparent 60%); }
+  .tantalar-title__hero::after { content: none; }
+  .tantalar-title__bar { position: absolute; inset: 0 0 auto; }
+  .tantalar-title__heading { padding-top: 0; }
+  .tantalar-title__actions > .mantine-Button-root { flex: 1 1 auto; }
+}
+
+@media (min-width: 48rem) {
+  .tantalar-title__poster { display: block; flex: 0 0 auto; width: 13rem; }
+  .tantalar-title__poster .tantalar-movie-artwork { box-shadow: 0 12px 28px rgb(0 0 0 / 45%); }
+  .tantalar-title__heading { padding: calc(var(--title-u) * 10) calc(var(--title-u) * 10); }
+  .tantalar-title__bar { padding: calc(var(--title-u) * 5) calc(var(--title-u) * 10) 0; }
+  .tantalar-title__name { font-size: calc(var(--tantalar-font-size-base, 15px) * 44 / 15); }
+}
+/* Without a backdrop the hero shrinks to its copy; phones show the poster beside it instead. */
+.tantalar-title__hero:has(> .tantalar-movie-artwork > [role="img"]) { min-height: auto; }
+@media (max-width: 47.99em) {
+  .tantalar-title .tantalar-title__hero:has(> .tantalar-movie-artwork > [role="img"]) > .tantalar-movie-artwork { position: absolute; inset: 0; height: 100%; aspect-ratio: auto; margin: 0; }
+  .tantalar-title__hero:has(> .tantalar-movie-artwork > [role="img"]) .tantalar-title__bar { position: static; }
+  .tantalar-title__hero:has(> .tantalar-movie-artwork > [role="img"]) .tantalar-title__heading { align-items: flex-start; padding-top: calc(var(--title-u) * 4); }
+  .tantalar-title__hero:has(> .tantalar-movie-artwork > [role="img"]) .tantalar-title__poster { display: block; flex: 0 0 28%; }
+}
+/* Titles without a poster do not reserve an empty poster column. */
+.tantalar-title__poster:has(> .tantalar-movie-artwork > [role="img"]) { display: none; }
+@media (min-width: 75rem) {
+  .tantalar-title__body { grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem); align-items: start; column-gap: calc(var(--title-u) * 16); }
+  .tantalar-title__main:empty + .tantalar-title__facts { grid-column: 1 / -1; max-width: 40rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-title__swap svg, .tantalar-title__related-card .tantalar-movie-artwork { transition: none; }
+  .tantalar-title__icon-button.mantine-ActionIcon-root:active:not(:disabled) { transform: none; }
+  .tantalar-media-card__menu.mantine-ActionIcon-root { transition: none; }
+  .tantalar-media-card__menu.mantine-ActionIcon-root:active { transform: none; }
+}
+
+/* ---- Series correction scope ---------------------------------------------- */
+/* The files of a Series card before and after one correction. Quiet facts and
+   one bounded list, so a show of 200 episodes keeps the dialog usable. */
+.tantalar-series-scope { --scope-u: var(--tantalar-space-unit, 4px); display: grid; gap: calc(var(--scope-u) * 2); margin: 0; }
+.tantalar-series-scope > div { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: calc(var(--scope-u) * 3); }
+.tantalar-series-scope dt { color: var(--tantalar-color-text-dimmed, #9aa0b4); font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); }
+.tantalar-series-scope dd { margin: 0; overflow-wrap: anywhere; font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); font-variant-numeric: tabular-nums; }
+.tantalar-series-scope__files { --scope-u: var(--tantalar-space-unit, 4px); font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); }
+/* list-item keeps the native disclosure marker. */
+.tantalar-series-scope__files summary { display: list-item; cursor: pointer; width: fit-content; padding-block: var(--scope-u); border-radius: var(--tantalar-radius-md, 8px); color: var(--tantalar-color-text, inherit); }
+.tantalar-series-scope__files summary:focus-visible { outline: 2px solid var(--tantalar-color-primary, currentColor); outline-offset: 2px; }
+.tantalar-series-scope__files ul,
+.tantalar-series-outcomes {
+  --scope-u: var(--tantalar-space-unit, 4px);
+  list-style: none; margin: calc(var(--scope-u) * 2) 0 0; padding: 0; max-height: 16rem; overflow-y: auto; overscroll-behavior: contain;
+  border: 1px solid var(--tantalar-color-border, rgba(127, 127, 127, 0.2)); border-radius: var(--tantalar-radius-md, 8px);
+}
+.tantalar-series-outcomes { margin: 0; font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); }
+.tantalar-series-scope__files li,
+.tantalar-series-outcomes li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--scope-u) calc(var(--scope-u) * 3); padding: calc(var(--scope-u) * 2) calc(var(--scope-u) * 3); }
+.tantalar-series-scope__files li + li,
+.tantalar-series-outcomes li + li { border-top: 1px solid var(--tantalar-color-border, rgba(127, 127, 127, 0.2)); }
+.tantalar-series-scope__name { min-width: 0; flex: 1 1 14rem; overflow-wrap: anywhere; }
+.tantalar-series-scope__episode,
+.tantalar-series-outcomes__status { color: var(--tantalar-color-text-dimmed, #9aa0b4); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tantalar-series-outcomes li[data-status="failed"] .tantalar-series-outcomes__status { color: var(--tantalar-color-danger, #e5484d); }
+.tantalar-series-outcomes__reason { flex-basis: 100%; color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.tantalar-series-scope__hint { flex: 1 1 16rem; }
+/* A running group match: the loader sits on the first line of the label. */
+.tantalar-series-running { --scope-u: var(--tantalar-space-unit, 4px); display: flex; align-items: flex-start; gap: calc(var(--scope-u) * 3); padding: calc(var(--scope-u) * 3) calc(var(--scope-u) * 4); border: 1px solid var(--tantalar-color-border, rgba(127, 127, 127, 0.2)); border-radius: var(--tantalar-radius-md, 8px); }
+.tantalar-series-running__loader { flex: none; margin-top: 2px; }
+.tantalar-series-running__text { min-width: 0; overflow-wrap: anywhere; }
+.tantalar-series-running__elapsed { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) {
+  /* Slow, not stopped: the turn is the only sign that the match still runs. */
+  .tantalar-series-running__loader::after { animation-duration: 3s; }
+}

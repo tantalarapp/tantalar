@@ -10,6 +10,8 @@ import type { Kysely } from "kysely";
 import type { Db } from "@tantalar/db";
 
 export const API_KEY_PREFIX = "tantalar_";
+export const DEFAULT_SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
+export const DEFAULT_REMEMBER_ME_TTL_SECONDS = 60 * 60 * 24 * 30;
 export type Role = "admin" | "viewer";
 
 export interface SessionInfo {
@@ -17,6 +19,13 @@ export interface SessionInfo {
   role: Role;
   csrfToken: string;
   expiresAt: string;
+}
+
+export interface NewSession {
+  token: string;
+  csrfToken: string;
+  expiresAt: Date;
+  ttlSeconds: number;
 }
 
 export interface ApiKeyRecord {
@@ -38,10 +47,16 @@ function safeEqual(a: string, b: string): boolean {
 export class AuthService {
   readonly #db: Kysely<Db>;
   readonly #sessionTtlSeconds: number;
+  readonly #rememberMeTtlSeconds: number;
 
-  constructor(db: Kysely<Db>, sessionTtlSeconds = 60 * 60 * 24 * 7) {
+  constructor(
+    db: Kysely<Db>,
+    sessionTtlSeconds = DEFAULT_SESSION_TTL_SECONDS,
+    rememberMeTtlSeconds = Math.max(sessionTtlSeconds, DEFAULT_REMEMBER_ME_TTL_SECONDS),
+  ) {
     this.#db = db;
     this.#sessionTtlSeconds = sessionTtlSeconds;
+    this.#rememberMeTtlSeconds = rememberMeTtlSeconds;
   }
 
   async createUser(username: string, password: string, role: Role): Promise<string> {
@@ -56,7 +71,7 @@ export class AuthService {
   }
 
   /**
-   * Secure one-time bootstrap (wave 2, TAN-002). The "no users yet" check and
+   * Secure one-time bootstrap. The "no users yet" check and
    * the insert run inside one database transaction, so concurrent bootstrap
    * requests serialize at the database level: exactly one initial
    * administrator can ever be created. Later calls fail closed with a
@@ -104,25 +119,70 @@ export class AuthService {
   }
 
   async verifyPassword(username: string, password: string): Promise<{ userId: string; role: Role } | null> {
+    const verified = await this.verifyPasswordWithHash(username, password);
+    return verified ? { userId: verified.userId, role: verified.role } : null;
+  }
+
+  /**
+   * Verify a username and password and return the verified password hash so
+   * callers creating long-lived tokens can re-check it inside their write
+   * transaction against concurrent password resets.
+   */
+  async verifyPasswordWithHash(
+    username: string,
+    password: string,
+  ): Promise<{ userId: string; username: string; role: Role; passwordHash: string } | null> {
+    if (username.includes("\0")) return null;
     const [user] = await this.#db
       .selectFrom("users")
       .selectAll()
       .where("username", "=", username)
       .execute();
     if (!user) return null;
-    // Wave 9 (TAN-032): deactivated accounts fail closed.
+    // Deactivated accounts fail closed.
     if (user.active === 0) return null;
     const ok = await argon2.verify(user.passwordHash, password);
-    return ok ? { userId: user.id, role: user.role as Role } : null;
+    return ok ? { userId: user.id, username: user.username, role: user.role as Role, passwordHash: user.passwordHash } : null;
   }
 
   /** Create an opaque session. Only the SHA-256 of the token is persisted. */
-  async createSession(userId: string): Promise<{ token: string; csrfToken: string; expiresAt: Date }> {
+  async createSession(
+    userId: string,
+    options?: { rememberMe?: boolean },
+  ): Promise<NewSession> {
+    return this.#insertSession(this.#db, userId, options);
+  }
+
+  /**
+   * Create a session for a verified password. Locks the user row and proves
+   * that the verified hash and active flag still match, so an in-flight sign-in
+   * cannot outlive a concurrent password change, reset or deactivation. Same
+   * guard as DeviceTokenService.authenticateByName. Null when they changed.
+   */
+  async createVerifiedSession(
+    verified: { userId: string; passwordHash: string },
+    options?: { rememberMe?: boolean },
+  ): Promise<NewSession | null> {
+    return this.#db.transaction().execute(async (trx) => {
+      const guard = await trx
+        .updateTable("users")
+        .set({ active: 1 })
+        .where("id", "=", verified.userId)
+        .where("active", "=", 1)
+        .where("passwordHash", "=", verified.passwordHash)
+        .executeTakeFirst();
+      if (Number(guard?.numUpdatedRows ?? 0n) !== 1) return null;
+      return this.#insertSession(trx, verified.userId, options);
+    });
+  }
+
+  async #insertSession(db: Kysely<Db>, userId: string, options?: { rememberMe?: boolean }): Promise<NewSession> {
     const token = randomBytes(32).toString("base64url");
     const csrfToken = randomBytes(32).toString("base64url");
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + this.#sessionTtlSeconds * 1000);
-    await this.#db
+    const ttlSeconds = options?.rememberMe ? this.#rememberMeTtlSeconds : this.#sessionTtlSeconds;
+    const expiresAt = new Date(now.getTime() + ttlSeconds * 1000);
+    await db
       .insertInto("sessions")
       .values({
         tokenHash: sha256(token),
@@ -132,7 +192,7 @@ export class AuthService {
         expiresAt: expiresAt.toISOString(),
       })
       .execute();
-    return { token, csrfToken, expiresAt };
+    return { token, csrfToken, expiresAt, ttlSeconds };
   }
 
   async getSession(token: string): Promise<SessionInfo | null> {
@@ -144,7 +204,7 @@ export class AuthService {
       .execute();
     if (!row) return null;
     if (row.active === 0) {
-      // Wave 9 (TAN-032): a deactivated user's sessions die immediately.
+      // A deactivated user's sessions die immediately.
       await this.destroySession(token);
       return null;
     }
@@ -160,13 +220,30 @@ export class AuthService {
     };
   }
 
+  /** Opaque in-memory key of a sign-in session. It is the stored token hash, never the token. */
+  static sessionKey(token: string): string {
+    return sha256(token);
+  }
+
+  /** The live sign-in session for a key from sessionKey, or null when it ended, expired or its user is inactive. */
+  async sessionByKey(key: string): Promise<{ userId: string; role: Role } | null> {
+    const [row] = await this.#db
+      .selectFrom("sessions")
+      .innerJoin("users", "users.id", "sessions.userId")
+      .select(["sessions.expiresAt", "sessions.userId", "users.role", "users.active"])
+      .where("tokenHash", "=", key)
+      .execute();
+    if (!row || row.active === 0 || new Date(row.expiresAt).getTime() < Date.now()) return null;
+    return { userId: row.userId, role: row.role as Role };
+  }
+
   async destroySession(token: string): Promise<void> {
     await this.#db.deleteFrom("sessions").where("tokenHash", "=", sha256(token)).execute();
   }
 
   /**
    * Create a scoped API key. Returns the plaintext once; only the SHA-256
-   * hash and scope list are stored. Wave 9 (TAN-033): optional expiry.
+   * hash and scope list are stored. Optional expiry.
    */
   async createApiKey(name: string, scopes: string[], expiresAt?: string | null): Promise<{ id: string; key: string }> {
     const key = `${API_KEY_PREFIX}${randomBytes(24).toString("base64url")}`;
@@ -197,7 +274,7 @@ export class AuthService {
       .where("keyHash", "=", sha256(key))
       .execute();
     if (!row || row.revokedAt !== null) return null;
-    // Wave 9 (TAN-033): expired keys fail closed.
+    // Expired keys fail closed.
     if (row.expiresAt !== null && row.expiresAt !== undefined && new Date(row.expiresAt).getTime() < Date.now()) {
       return null;
     }
@@ -211,15 +288,18 @@ export class AuthService {
     return { id: row.id, name: row.name, scopes };
   }
 
-  async revokeApiKey(id: string): Promise<void> {
-    await this.#db
+  /** False when no active key has this ID. */
+  async revokeApiKey(id: string): Promise<boolean> {
+    const result = await this.#db
       .updateTable("api_keys")
       .set({ revokedAt: new Date().toISOString() })
       .where("id", "=", id)
-      .execute();
+      .where("revokedAt", "is", null)
+      .executeTakeFirst();
+    return Number(result.numUpdatedRows) > 0;
   }
 
-  // ---- Wave 9 (TAN-032) user management --------------------------------
+  // ---- User management -------------------------------------------------
 
   /** Count of active administrators — the last-admin safeguard input. */
   async countActiveAdmins(): Promise<number> {
@@ -252,13 +332,46 @@ export class AuthService {
   async resetPassword(userId: string, newPassword: string): Promise<void> {
     if (newPassword.length < 8) throw new Error("password must be at least 8 characters");
     const passwordHash = await argon2.hash(newPassword, { type: argon2.argon2id });
-    const result = await this.#db
-      .updateTable("users")
-      .set({ passwordHash })
-      .where("id", "=", userId)
-      .executeTakeFirst();
-    if (Number(result?.numUpdatedRows ?? 0n) === 0) throw new Error("unknown user");
-    await this.#db.deleteFrom("sessions").where("userId", "=", userId).execute();
+    const nowIso = new Date().toISOString();
+    await this.#db.transaction().execute(async (trx) => {
+      const result = await trx
+        .updateTable("users")
+        .set({ passwordHash })
+        .where("id", "=", userId)
+        .executeTakeFirst();
+      if (Number(result?.numUpdatedRows ?? 0n) === 0) throw new Error("unknown user");
+      await trx.deleteFrom("sessions").where("userId", "=", userId).execute();
+      await this.#revokeDeviceTokens(userId, trx, nowIso);
+    });
+  }
+
+  /**
+   * Change a signed-in account's own password. The caller proves the current
+   * password first. The write matches the verified hash, so a concurrent reset
+   * or change wins. Every other session and device token ends, as in a reset.
+   */
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+    keepToken: string,
+  ): Promise<"changed" | "wrong-password" | "conflict"> {
+    if (newPassword.length < 8) throw new Error("password must be at least 8 characters");
+    const user = await this.#db.selectFrom("users").select(["passwordHash", "active"]).where("id", "=", userId).executeTakeFirst();
+    if (!user || user.active === 0 || !(await argon2.verify(user.passwordHash, currentPassword))) return "wrong-password";
+    const passwordHash = await argon2.hash(newPassword, { type: argon2.argon2id });
+    return this.#db.transaction().execute(async (trx) => {
+      const result = await trx
+        .updateTable("users")
+        .set({ passwordHash })
+        .where("id", "=", userId)
+        .where("active", "=", 1)
+        .where("passwordHash", "=", user.passwordHash)
+        .executeTakeFirst();
+      if (Number(result?.numUpdatedRows ?? 0n) === 0) return "conflict";
+      await this.#revokeSessions(userId, trx, keepToken);
+      return "changed";
+    });
   }
 
   /**
@@ -266,27 +379,57 @@ export class AuthService {
    * refuses to deactivate the last active administrator.
    */
   async setUserActive(userId: string, active: boolean): Promise<void> {
-    const [user] = await this.#db.selectFrom("users").selectAll().where("id", "=", userId).execute();
-    if (!user) throw new Error("unknown user");
-    if (!active && user.role === "admin" && user.active === 1) {
-      const admins = await this.countActiveAdmins();
-      if (admins <= 1) throw new Error("cannot deactivate the last administrator");
-    }
-    await this.#db
-      .updateTable("users")
-      .set({ active: active ? 1 : 0 })
-      .where("id", "=", userId)
-      .execute();
-    if (!active) {
-      await this.#db.deleteFrom("sessions").where("userId", "=", userId).execute();
-    }
+    const nowIso = new Date().toISOString();
+    await this.#db.transaction().execute(async (trx) => {
+      const [user] = await trx.selectFrom("users").selectAll().where("id", "=", userId).execute();
+      if (!user) throw new Error("unknown user");
+      if (!active && user.role === "admin" && user.active === 1) {
+        const [row] = await trx
+          .selectFrom("users")
+          .select((eb) => eb.fn.countAll<number>().as("n"))
+          .where("role", "=", "admin")
+          .where("active", "=", 1)
+          .execute();
+        if (Number(row?.n ?? 0) <= 1) throw new Error("cannot deactivate the last administrator");
+      }
+      await trx
+        .updateTable("users")
+        .set({ active: active ? 1 : 0 })
+        .where("id", "=", userId)
+        .execute();
+      if (!active) {
+        await trx.deleteFrom("sessions").where("userId", "=", userId).execute();
+        await this.#revokeDeviceTokens(userId, trx, nowIso);
+      }
+    });
   }
 
-  /** Revoke all sessions for one user without touching the account. */
-  async revokeUserSessions(userId: string): Promise<number> {
-    const rows = await this.#db.selectFrom("sessions").select("tokenHash").where("userId", "=", userId).execute();
-    await this.#db.deleteFrom("sessions").where("userId", "=", userId).execute();
-    return rows.length;
+  /** Revoke a user's sessions without touching the account. `keepToken` spares the caller's own session. */
+  async revokeUserSessions(userId: string, keepToken?: string): Promise<number> {
+    return this.#db.transaction().execute((trx) => this.#revokeSessions(userId, trx, keepToken));
+  }
+
+  async #revokeSessions(userId: string, trx: Kysely<Db>, keepToken?: string): Promise<number> {
+    let others = trx.deleteFrom("sessions").where("userId", "=", userId);
+    if (keepToken !== undefined) others = others.where("tokenHash", "!=", sha256(keepToken));
+    const result = await others.executeTakeFirst();
+    await this.#revokeDeviceTokens(userId, trx);
+    return Number(result?.numDeletedRows ?? 0n);
+  }
+
+  /**
+   * Jellyfin device tokens die with the account's sessions.
+   * Mirrors DeviceTokenService.revokeAllForUser; kept here so AuthService
+   * has no dependency on the Jellyfin module.
+   */
+  async #revokeDeviceTokens(userId: string, db: Kysely<Db> = this.#db, nowIso = new Date().toISOString()): Promise<number> {
+    const result = await db
+      .updateTable("device_tokens")
+      .set({ revokedAt: nowIso })
+      .where("userId", "=", userId)
+      .where("revokedAt", "is", null)
+      .executeTakeFirst();
+    return Number(result?.numUpdatedRows ?? 0n);
   }
 
   /** CSRF double-submit check for cookie-authenticated mutations. */

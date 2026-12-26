@@ -1,5 +1,5 @@
 /**
- * Torznab / Newznab wire adapters (TAN-014).
+ * Torznab / Newznab wire adapters.
  *
  * Pure functions: parse provider XML into neutral shapes, and build query
  * URLs. No network here — the plugin owns fetching so tests can inject a
@@ -12,7 +12,11 @@
 import { IndexerError, type IndexerLimits, type IndexedRelease } from "@tantalar/contracts";
 import type { IndexerCapabilities } from "@tantalar/contracts";
 
-/** Minimal XML helpers — providers emit simple well-formed caps/RSS. */
+/**
+ * Minimal XML helpers — providers emit simple well-formed caps/RSS.
+ * A damaged answer must not block the process: a tag pattern stops at the next "<",
+ * which XML does not permit in a tag, and a search for an end mark runs one time.
+ */
 function decodeXml(value: string): string {
   const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
   return value.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (entity, key: string) => {
@@ -23,14 +27,72 @@ function decodeXml(value: string): string {
 }
 
 function textOf(xml: string, tag: string): string {
-  const m = new RegExp(`<${tag}(?:\\s[^>]*)?>(<!\\[CDATA\\[[\\s\\S]*?\\]\\]>|[^<]*)</${tag}>`).exec(xml);
-  const value = m?.[1]?.trim() ?? "";
-  return value.startsWith("<![CDATA[") ? value.slice(9, -3).trim() : decodeXml(value);
+  const open = new RegExp(`<${tag}(?:\\s[^<>]*)?>`, "g");
+  const cdata = /\s*<!\[CDATA\[/y;
+  const close = new RegExp(`\\s*</${tag}>`, "y");
+  while (open.exec(xml)) {
+    const start = open.lastIndex;
+    cdata.lastIndex = start;
+    if (cdata.test(xml)) {
+      const end = xml.indexOf("]]>", cdata.lastIndex);
+      if (end < 0) return "";
+      close.lastIndex = open.lastIndex = end + "]]>".length;
+      if (close.test(xml)) return xml.slice(cdata.lastIndex, end).trim();
+      continue;
+    }
+    const end = xml.indexOf("<", start);
+    if (end < 0) return "";
+    if (xml.startsWith(`</${tag}>`, end)) return decodeXml(xml.slice(start, end).trim());
+  }
+  return "";
+}
+
+function itemsOf(xml: string): string[] {
+  const items: string[] = [];
+  const open = /<item(?:\s[^<>]*)?>/g;
+  for (let start = open.exec(xml); start; start = open.exec(xml)) {
+    const end = xml.indexOf("</item>", open.lastIndex);
+    if (end < 0) break;
+    open.lastIndex = end + "</item>".length;
+    items.push(xml.slice(start.index, open.lastIndex));
+  }
+  return items;
 }
 
 function attrOf(tagXml: string, attr: string): string {
   const m = new RegExp(`${attr}="([^"]*)"`).exec(tagXml);
   return decodeXml(m?.[1] ?? "");
+}
+
+/** The place of the root element. A loop, because a pattern over many comments can block the process. */
+function rootStart(xml: string): number {
+  const space = /\s*/y;
+  for (let at = 0; ;) {
+    space.lastIndex = at;
+    space.exec(xml);
+    at = space.lastIndex;
+    const close = xml.startsWith("<!--", at) ? "-->" : xml.startsWith("<?", at) ? "?>" : null;
+    if (!close) return at;
+    const end = xml.indexOf(close, at + (close === "-->" ? 4 : 2));
+    if (end < 0) return xml.length;
+    at = end + close.length;
+  }
+}
+
+/**
+ * Newznab and Torznab report a wrong key or a used-up limit as an <error> document
+ * with HTTP 200. The provider's own text can repeat the key, so only the code is kept.
+ */
+function throwProviderError(xml: string): void {
+  const pattern = /<error\b([^<>]*)>/iy;
+  pattern.lastIndex = rootStart(xml);
+  const root = pattern.exec(xml);
+  if (!root) return;
+  const code = Number(/\bcode\s*=\s*["']?(\d{1,4})/i.exec(root[1]!)?.[1] ?? 900);
+  if (code >= 100 && code < 200) throw new IndexerError("auth_failed", `the indexer rejected its API key or account (error ${code})`);
+  if (code === 500 || code === 501) throw new IndexerError("rate_limited", `the indexer reached its request or download limit (error ${code})`);
+  if (code >= 200 && code < 300) throw new IndexerError("invalid_query", `the indexer does not support this request (error ${code})`);
+  throw new IndexerError("unavailable", `the indexer reported error ${code}`);
 }
 
 export interface CapsParseResult {
@@ -40,8 +102,9 @@ export interface CapsParseResult {
 
 /** Parse a Torznab/Newznab `t=caps` response. Fails closed on empty output. */
 export function parseCaps(xml: string): CapsParseResult {
+  throwProviderError(xml);
   const categories: Array<{ id: number; name: string }> = [];
-  for (const m of xml.matchAll(/<category\s+[^>]*>/g)) {
+  for (const m of xml.matchAll(/<category\s[^<>]*>/g)) {
     const tag = m[0];
     const id = Number(attrOf(tag, "id"));
     const name = attrOf(tag, "name");
@@ -49,7 +112,7 @@ export function parseCaps(xml: string): CapsParseResult {
     // Subcategories are flat-mapped into the same list with parent-prefixed ids.
     void tag;
   }
-  for (const m of xml.matchAll(/<subcat\s+[^>]*>/g)) {
+  for (const m of xml.matchAll(/<subcat\s[^<>]*>/g)) {
     const id = Number(attrOf(m[0], "id"));
     const name = attrOf(m[0], "name");
     if (Number.isInteger(id) && id > 0 && name) categories.push({ id, name });
@@ -80,7 +143,7 @@ export interface WireRelease {
 
 /** Map a torznab:attr name onto the neutral release fields we keep. */
 function attrValue(itemXml: string, name: string): string | null {
-  for (const m of itemXml.matchAll(/<torznab:attr\s+[^>]*>|<newznab:attr\s+[^>]*>/g)) {
+  for (const m of itemXml.matchAll(/<torznab:attr\s[^<>]*>|<newznab:attr\s[^<>]*>/g)) {
     if (attrOf(m[0], "name") === name) return attrOf(m[0], "value");
   }
   return null;
@@ -89,16 +152,21 @@ function attrValue(itemXml: string, name: string): string | null {
 /**
  * Parse a search-result RSS document. `kind` decides which enclosure /
  * link element carries the download URL (torrents use torznab enclosures,
- * NZBs the newznab enclosure).
+ * NZBs the newznab enclosure). A feed without items is a valid empty result;
+ * an error document or a web page is not.
  */
 export function parseResults(xml: string, kind: "nzb" | "torrent"): WireRelease[] {
   const out: WireRelease[] = [];
   void kind;
-  const items = xml.match(/<item(?:\s[^>]*)?>[\s\S]*?<\/item>/g) ?? [];
+  throwProviderError(xml);
+  const items = itemsOf(xml);
+  if (items.length === 0 && !/<(?:rss|channel)\b/i.test(xml)) {
+    throw new IndexerError("parse_error", "the indexer sent an answer that is not an indexer feed");
+  }
   for (const item of items) {
     const guid = textOf(item, "guid") || attrValue(item, "guid") || "";
     const title = textOf(item, "title");
-    const encMatch = /<enclosure\s+([^>]*)\/?>/.exec(item);
+    const encMatch = /<enclosure\s([^<>]*)\/?>/.exec(item);
     const encAttrs = encMatch?.[1] ?? "";
     let downloadUrl = encAttrs ? attrOf(encAttrs, "url") : "";
     if (!downloadUrl) downloadUrl = textOf(item, "link");
@@ -116,7 +184,7 @@ export function parseResults(xml: string, kind: "nzb" | "torrent"): WireRelease[
     const leechersRaw = attrValue(item, "leechers");
     const language = attrValue(item, "language");
     const cats: number[] = [];
-    for (const c of item.matchAll(/<category(?:\s[^>]*)?>(\d+)<\/category>/g)) {
+    for (const c of item.matchAll(/<category(?:\s[^<>]*)?>(\d+)<\/category>/g)) {
       cats.push(Number(c[1]));
     }
 
@@ -141,6 +209,26 @@ export function parseResults(xml: string, kind: "nzb" | "torrent"): WireRelease[
   return out;
 }
 
+/** Translate Tantalar's parent categories before applying provider-specific settings. */
+export function providerCategories(categories: readonly number[]): number[] {
+  return categories.map(id => id === 1000 ? 2000 : id === 2000 ? 5000 : id);
+}
+
+/**
+ * fetch refuses an address with a user name and password, and its message quotes
+ * the full address with the API key. Send the sign-in as a header instead.
+ */
+export function splitSignIn(address: string): { url: string; headers: Record<string, string> } {
+  const url = new URL(address);
+  if (!url.username && !url.password) return { url: address, headers: {} };
+  // A single "%" in a password is not an escape sequence.
+  const plain = (value: string) => { try { return decodeURIComponent(value); } catch { return value; } };
+  const signIn = Buffer.from(`${plain(url.username)}:${plain(url.password)}`).toString("base64");
+  url.username = "";
+  url.password = "";
+  return { url: url.toString(), headers: { authorization: `Basic ${signIn}` } };
+}
+
 /** Build a provider query URL. The apikey is appended but never logged. */
 export function buildQueryUrl(opts: {
   readonly baseUrl: string;
@@ -157,7 +245,7 @@ export function buildQueryUrl(opts: {
   try {
     base = new URL(opts.baseUrl);
   } catch {
-    throw new IndexerError("invalid_query", `invalid indexer baseUrl: ${opts.baseUrl}`);
+    throw new IndexerError("invalid_query", "invalid indexer baseUrl");
   }
   base.pathname = base.pathname.replace(/\/$/, "") + "/api";
   base.searchParams.set("t", opts.mode === "tv-search" ? "tvsearch" : opts.mode === "movie-search" ? "movie" : "search");

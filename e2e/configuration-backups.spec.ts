@@ -17,8 +17,10 @@ test("configuration export, import and schedules work across themes and screen s
   await page.getByRole("button", { name: "Export configuration file" }).click();
   const file = await download;
   await page.locator('input[type="file"]').setInputFiles((await file.path())!);
-  page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "Validate and import" }).click();
+  const confirmImport = page.getByRole("dialog", { name: "Replace this server's configuration?" });
+  await expect(confirmImport.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
+  await confirmImport.getByRole("button", { name: "Validate and import" }).click();
   await expect(page.getByText("Restart required", { exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByText("Restart required", { exact: true })).toBeVisible();

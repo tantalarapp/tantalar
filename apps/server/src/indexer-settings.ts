@@ -1,8 +1,8 @@
 /**
- * Wave 7 (TAN-014): core indexer-settings service — the operator surface to
+ * Core indexer-settings service — the operator surface to
  * ADD, EDIT, TEST, ENABLE, and DELETE Torznab/Newznab indexer configurations.
  *
- * Locked decisions implemented here:
+ * Decisions implemented here:
  *  - API keys arrive through this API or TANTALAR_SECRET_* env secrets and
  *    are NEVER returned, logged, or echoed: every read returns a redacted
  *    record with only `hasApiKey`;
@@ -11,6 +11,8 @@
  *  - `test` performs a real caps probe through an injectable transport seam
  *    (tests inject responses; production uses fetch) and maps failures to
  *    structured codes instead of leaking provider error bodies;
+ *  - a "site" record holds a site file that a person supplied. Its searches
+ *    run in a worker and go only to public addresses;
  *  - records live in the durable `plugin_documents` table under the reserved
  *    owner `dev.tantalar.core.indexers`, so settings survive restarts.
  */
@@ -25,9 +27,13 @@ import {
   type IndexerSearchResult,
 } from "@tantalar/contracts";
 import type { Db } from "@tantalar/db";
-import { buildQueryUrl, parseCaps, parseResults } from "dev.tantalar.plugin.indexer-torznab-newznab/wire";
+import { MAX_SITE_FILE_LENGTH, siteValues, type SiteSummary, type SiteValues } from "dev.tantalar.plugin.indexer-torznab-newznab/site-file";
+import { runSiteJob, type SiteRunner, type SiteSearchResult } from "dev.tantalar.plugin.indexer-torznab-newznab/site-runner";
+import { buildQueryUrl, parseCaps, parseResults, providerCategories, splitSignIn } from "dev.tantalar.plugin.indexer-torznab-newznab/wire";
 
 const OWNER = "dev.tantalar.core.indexers";
+/** The provider that searches all configured indexers. */
+export const CONFIGURED_INDEXERS = "dev.tantalar.core.configured-indexers";
 
 export class IndexerSettingsError extends Error {
   readonly statusCode: number;
@@ -38,10 +44,20 @@ export class IndexerSettingsError extends Error {
   }
 }
 
+/** "site" searches one torrent site with a site file. The others are indexer APIs. */
+export type IndexerProtocol = "torznab" | "newznab" | "site";
+
+/** The site file of a "site" record, with the choices that a person made for it. */
+interface SiteRecord {
+  readonly source: string;
+  readonly summary: SiteSummary;
+  readonly values: SiteValues;
+}
+
 export interface IndexerSettingsRecord {
   readonly id: string;
   readonly name: string;
-  readonly protocol: "torznab" | "newznab";
+  readonly protocol: IndexerProtocol;
   readonly baseUrl: string;
   /** Stored but NEVER returned by list/get. */
   readonly apiKey: string;
@@ -59,13 +75,14 @@ export interface IndexerSettingsRecord {
     readonly categories: ReadonlyArray<{ id: number; name: string }>;
     readonly testedAt: string;
   };
+  readonly site?: SiteRecord;
 }
 
 /** Redacted public shape: safe to return over HTTP. */
 export interface RedactedIndexer {
   id: string;
   name: string;
-  protocol: "torznab" | "newznab";
+  protocol: IndexerProtocol;
   baseUrl: string;
   hasApiKey: boolean;
   priority: number;
@@ -74,7 +91,19 @@ export interface RedactedIndexer {
   categories: readonly number[];
   tags: readonly string[];
   capabilities?: IndexerSettingsRecord["capabilities"];
+  /** What the site file offers, and the chosen values. The text of the file is not returned. */
+  site?: SiteSummary & { readonly values: SiteValues };
   limits: { maxSearchesPerWindow: number; windowMs: number; retentionDays: number };
+}
+
+/** Older versions saved an address with a user name and password. It keeps working, but it is never shown. */
+function withoutSignIn(baseUrl: string): string {
+  try {
+    const { url } = splitSignIn(baseUrl);
+    return url === baseUrl ? baseUrl : url.replace(/\/$/, "");
+  } catch {
+    return baseUrl;
+  }
 }
 
 function redact(r: IndexerSettingsRecord): RedactedIndexer {
@@ -82,7 +111,7 @@ function redact(r: IndexerSettingsRecord): RedactedIndexer {
     id: r.id,
     name: r.name,
     protocol: r.protocol,
-    baseUrl: r.baseUrl,
+    baseUrl: withoutSignIn(r.baseUrl),
     hasApiKey: r.apiKey.length > 0,
     priority: r.priority,
     enabled: r.enabled,
@@ -90,6 +119,7 @@ function redact(r: IndexerSettingsRecord): RedactedIndexer {
     categories: r.categories,
     tags: r.tags,
     ...(r.capabilities ? { capabilities: r.capabilities } : {}),
+    ...(r.site ? { site: { ...r.site.summary, values: r.site.values } } : {}),
     limits: {
       maxSearchesPerWindow: r.maxSearchesPerWindow,
       windowMs: r.windowMs,
@@ -100,9 +130,12 @@ function redact(r: IndexerSettingsRecord): RedactedIndexer {
 
 export interface AddIndexerInput {
   name: string;
-  protocol: "torznab" | "newznab";
+  protocol: IndexerProtocol;
   baseUrl: string;
   apiKey?: string;
+  /** The text of a site file. Necessary for a new "site" indexer. */
+  siteFile?: string;
+  siteValues?: SiteValues;
   priority?: number;
   enabled?: boolean;
   searchModes?: { interactive?: boolean; automatic?: boolean };
@@ -113,10 +146,13 @@ export interface AddIndexerInput {
 
 export interface UpdateIndexerInput {
   name?: string;
-  protocol?: "torznab" | "newznab";
+  protocol?: IndexerProtocol;
   baseUrl?: string;
   /** Blank or omitted keeps the stored key. */
   apiKey?: string;
+  /** A newer site file. Omitted keeps the saved one. */
+  siteFile?: string;
+  siteValues?: SiteValues;
   priority?: number;
   enabled?: boolean;
   searchModes?: { interactive?: boolean; automatic?: boolean };
@@ -136,14 +172,58 @@ export interface TestOutcome {
 }
 
 function redactUrl(url: string): string {
-  return url.replace(/([?&])apikey=[^&]*/i, "$1apikey=[REDACTED]");
+  return splitSignIn(url).url.replace(/([?&])apikey=[^&]*/i, "$1apikey=[REDACTED]");
+}
+
+/** One indexer that does not answer must not hold back the results of the others. */
+const REQUEST_TIMEOUT_MS = 10_000;
+
+/** A fixed text: the message of fetch can quote the full request address with the API key. */
+function connectionProblem(error: unknown): string {
+  if ((error as Error | undefined)?.name === "TimeoutError") return `did not answer within ${REQUEST_TIMEOUT_MS / 1000} seconds`;
+  const cause = (error as { cause?: { code?: unknown } } | undefined)?.cause?.code;
+  return `could not be reached${typeof cause === "string" && /^[A-Z_]{1,40}$/.test(cause) ? ` (${cause})` : ""}`;
+}
+
+const SITE_READ_TIMEOUT_MS = 5_000;
+/** A site can need more than one page. The other indexers of a search wait for it at most this long. */
+const SITE_SEARCH_TIMEOUT_MS = 20_000;
+
+/** The worker reads the file, because a damaged or hostile file can take very long. */
+async function openSiteFile(source: unknown): Promise<{ source: string; summary: SiteSummary }> {
+  if (typeof source !== "string" || !source.trim() || source.length > MAX_SITE_FILE_LENGTH) throw new IndexerSettingsError("Choose a site file of at most 256 KB.", 400);
+  try {
+    return { source, summary: await runSiteJob({ kind: "read", source }, SITE_READ_TIMEOUT_MS) as SiteSummary };
+  } catch (error) {
+    if (error instanceof IndexerError) throw new IndexerSettingsError(`${error.message}.`, 400);
+    throw error;
+  }
+}
+
+/** A site file builds its links from the full address, so the last "/" stays there. */
+const savedAddress = ({ protocol, baseUrl }: Pick<AddIndexerInput, "protocol" | "baseUrl">): string =>
+  protocol === "site" ? new URL(baseUrl).href : baseUrl.replace(/\/$/, "");
+
+/** The search limit that a person set in Tantalar. The indexer itself did not fail. */
+class OwnSearchLimitError extends IndexerError {}
+
+/** One failure of one indexer is reported one time in this period, not for each search. */
+const FAILURE_REPORT_MS = 15 * 60_000;
+
+/** One configured indexer that did not answer a search correctly. */
+export interface IndexerSearchFailure {
+  readonly indexerId: string;
+  readonly name: string;
+  readonly code: string;
+  readonly message: string;
 }
 
 /** Transport seam: tests inject canned caps responses; production uses fetch. */
 export type CapsTransport = (url: string) => Promise<{ status: number; body: string }>;
 
-const defaultTransport: CapsTransport = async (url) => {
-  const res = await fetch(url, { headers: { accept: "application/xml,text/xml" } });
+const defaultTransport: CapsTransport = async (address) => {
+  const { url, headers } = splitSignIn(address);
+  const res = await fetch(url, { headers: { accept: "application/xml,text/xml", ...headers }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   return { status: res.status, body: await res.text() };
 };
 
@@ -151,7 +231,14 @@ export class IndexerSettingsService {
   readonly #db: Kysely<Db>;
   readonly #store: PluginDocumentStore;
   #transport: CapsTransport = defaultTransport;
+  #runSite: SiteRunner = runSiteJob;
+  /** The end of the last request to each site, so that its request delay is kept between searches. */
+  readonly #siteTurns = new Map<string, Promise<void>>();
   #onChanged: () => Promise<void> = async () => undefined;
+  readonly #searchFailureWatchers = new Set<(failure: IndexerSearchFailure, correlationId?: string) => void>();
+  /** Time of the last report for each indexer and code. */
+  readonly #reported = new Map<string, Map<string, number>>();
+  #onSearchFailure: (failure: IndexerSearchFailure, correlationId?: string) => Promise<unknown> = async () => undefined;
   readonly #searchWindows = new Map<string, number[]>();
 
   constructor(db: Kysely<Db>) {
@@ -166,8 +253,29 @@ export class IndexerSettingsService {
     return prev;
   }
 
+  /** Test hook: replace the worker that reads sites. */
+  setSiteRunner(next: SiteRunner): void {
+    this.#runSite = next;
+  }
+
+  /** Read a site file for the settings page. Nothing is saved. */
+  async inspectSiteFile(source: unknown): Promise<SiteSummary> {
+    return (await openSiteFile(source)).summary;
+  }
+
   setOnChanged(callback: () => Promise<void>): void {
     this.#onChanged = callback;
+  }
+
+  /** Every failure of every search, for the page that shows that search. Returns the stop function. */
+  watchSearchFailures(watcher: (failure: IndexerSearchFailure, correlationId?: string) => void): () => void {
+    this.#searchFailureWatchers.add(watcher);
+    return () => { this.#searchFailureWatchers.delete(watcher); };
+  }
+
+  /** New failures only: not the own search limit, and not a repeat within 15 minutes. */
+  setOnSearchFailure(callback: (failure: IndexerSearchFailure, correlationId?: string) => Promise<unknown>): void {
+    this.#onSearchFailure = callback;
   }
 
   async #put(record: IndexerSettingsRecord): Promise<void> {
@@ -181,7 +289,7 @@ export class IndexerSettingsService {
     if (
       typeof r.id !== "string" ||
       typeof r.name !== "string" ||
-      (r.protocol !== "torznab" && r.protocol !== "newznab") ||
+      (r.protocol !== "torznab" && r.protocol !== "newznab" && !(r.protocol === "site" && typeof r.site?.source === "string" && Array.isArray(r.site.summary?.links))) ||
       typeof r.baseUrl !== "string"
     ) {
       return null;
@@ -202,6 +310,7 @@ export class IndexerSettingsService {
       categories: Array.isArray(r.categories) ? r.categories.filter((value): value is number => Number.isInteger(value) && value > 0) : [],
       tags: Array.isArray(r.tags) ? r.tags.filter((value): value is string => typeof value === "string").slice(0, 20) : [],
       ...(r.capabilities && typeof r.capabilities === "object" ? { capabilities: r.capabilities } : {}),
+      ...(r.protocol === "site" && r.site ? { site: { source: r.site.source, summary: r.site.summary, values: r.site.values ?? {} } } : {}),
     };
   }
 
@@ -210,10 +319,18 @@ export class IndexerSettingsService {
     try {
       parsed = new URL(baseUrl);
     } catch {
-      throw new IndexerSettingsError(`invalid indexer baseUrl: ${baseUrl}`, 400);
+      throw new IndexerSettingsError("invalid indexer baseUrl", 400);
     }
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       throw new IndexerSettingsError("indexer baseUrl must be http(s)", 400);
+    }
+  }
+
+  /** For a new or changed address only. A saved indexer with a sign-in in its address keeps working. */
+  static #refuseSignIn(baseUrl: string): void {
+    const { username, password } = new URL(baseUrl);
+    if (username || password) {
+      throw new IndexerSettingsError("Remove the user name and password from the indexer address.", 400);
     }
   }
 
@@ -221,8 +338,8 @@ export class IndexerSettingsService {
     if (typeof input.name !== "string" || input.name.trim().length === 0 || input.name.length > 120) {
       throw new IndexerSettingsError("indexer name must be 1-120 characters", 400);
     }
-    if (input.protocol !== "torznab" && input.protocol !== "newznab") {
-      throw new IndexerSettingsError('protocol must be "torznab" or "newznab"', 400);
+    if (!["torznab", "newznab", "site"].includes(input.protocol)) {
+      throw new IndexerSettingsError('protocol must be "torznab", "newznab" or "site"', 400);
     }
     IndexerSettingsService.validateBaseUrl(input.baseUrl);
     if (input.priority !== undefined && (!Number.isFinite(input.priority) || input.priority < 0)) {
@@ -251,6 +368,8 @@ export class IndexerSettingsService {
   /** Add a new indexer definition. Duplicate names are rejected. */
   async add(input: AddIndexerInput): Promise<RedactedIndexer> {
     this.validate(input);
+    IndexerSettingsService.#refuseSignIn(input.baseUrl);
+    const opened = input.protocol === "site" ? await openSiteFile(input.siteFile) : undefined;
     const name = input.name.trim();
     for (const existing of await this.list()) {
       if (existing.name.toLowerCase() === name.toLowerCase()) {
@@ -261,8 +380,9 @@ export class IndexerSettingsService {
       id: uuidv7(),
       name,
       protocol: input.protocol,
-      baseUrl: input.baseUrl.replace(/\/$/, ""),
-      apiKey: input.apiKey ?? "",
+      baseUrl: savedAddress(input),
+      apiKey: opened ? "" : input.apiKey ?? "",
+      ...(opened ? { site: { ...opened, values: siteValues(opened.summary.settings, input.siteValues ?? {}) } } : {}),
       priority: input.priority ?? 25,
       enabled: input.enabled ?? true,
       maxSearchesPerWindow: input.limits?.maxSearchesPerWindow ?? 0,
@@ -307,10 +427,13 @@ export class IndexerSettingsService {
   /** Update one definition. A blank API key deliberately preserves the stored secret. */
   async update(id: string, input: UpdateIndexerInput): Promise<RedactedIndexer> {
     const rec = await this.#getRaw(id);
+    // The settings page sends back the address that it shows, without a saved sign-in.
+    const changedUrl = input.baseUrl !== undefined
+      && ![rec.baseUrl, withoutSignIn(rec.baseUrl)].includes(rec.site ? input.baseUrl : input.baseUrl.replace(/\/$/, "")) ? input.baseUrl : undefined;
     const merged: AddIndexerInput = {
       name: input.name ?? rec.name,
       protocol: input.protocol ?? rec.protocol,
-      baseUrl: input.baseUrl ?? rec.baseUrl,
+      baseUrl: changedUrl ?? rec.baseUrl,
       priority: input.priority ?? rec.priority,
       enabled: input.enabled ?? rec.enabled,
       searchModes: {
@@ -326,6 +449,11 @@ export class IndexerSettingsService {
       },
     };
     this.validate(merged);
+    if ((merged.protocol === "site") !== (rec.protocol === "site")) {
+      throw new IndexerSettingsError("A site file and an indexer API cannot replace each other. Add a new indexer.", 400);
+    }
+    const opened = rec.site && input.siteFile !== undefined ? await openSiteFile(input.siteFile) : rec.site;
+    if (changedUrl !== undefined) IndexerSettingsService.#refuseSignIn(changedUrl);
     const name = merged.name.trim();
     for (const existing of await this.list()) {
       if (existing.id !== id && existing.name.toLowerCase() === name.toLowerCase()) {
@@ -337,9 +465,10 @@ export class IndexerSettingsService {
       : rec.apiKey;
     const updated: IndexerSettingsRecord = {
       ...rec,
+      ...(opened ? { site: { source: opened.source, summary: opened.summary, values: siteValues(opened.summary.settings, input.siteValues ?? rec.site!.values) } } : {}),
       name,
       protocol: merged.protocol,
-      baseUrl: merged.baseUrl.replace(/\/$/, ""),
+      baseUrl: savedAddress(merged),
       apiKey,
       priority: merged.priority ?? rec.priority,
       enabled: merged.enabled ?? rec.enabled,
@@ -359,6 +488,7 @@ export class IndexerSettingsService {
     await this.#getRaw(id);
     await this.#store.delete(OWNER, id);
     this.#searchWindows.delete(id);
+    this.#siteTurns.delete(id);
     await this.#onChanged();
   }
 
@@ -381,6 +511,7 @@ export class IndexerSettingsService {
    */
   async test(id: string): Promise<TestOutcome> {
     const rec = await this.#getRaw(id);
+    if (rec.site) return this.#testSite(rec, rec.site);
     IndexerSettingsService.validateBaseUrl(rec.baseUrl);
     const base = new URL(rec.baseUrl);
     base.pathname = base.pathname.replace(/\/$/, "") + "/api";
@@ -400,19 +531,67 @@ export class IndexerSettingsService {
       }
       if (res.status !== 200) return { ok: false, code: "unavailable", detail: `provider returned HTTP ${res.status}`, probedUrl: redactUrl(url) };
       const caps = parseCaps(res.body);
-      const updated: IndexerSettingsRecord = {
-        ...rec,
-        capabilities: { ...caps, testedAt: new Date().toISOString() },
-      };
-      await this.#put(updated);
+      // The answer can take seconds. Keep a change or a removal that came in that time.
+      const stored = await this.#store.get(OWNER, id);
+      const current = stored ? this.#parse(stored.doc) : null;
+      if (!current || current.baseUrl !== rec.baseUrl || current.apiKey !== rec.apiKey || current.protocol !== rec.protocol) {
+        return { ok: false, code: "unavailable", detail: "This indexer changed or was removed during the test. Test it again.", probedUrl: redactUrl(url) };
+      }
+      await this.#put({ ...current, capabilities: { ...caps, testedAt: new Date().toISOString() } });
       return { ok: true, detail: "caps fetched", categoryCount: caps.categories.length, searchModes: caps.searchModes, probedUrl: redactUrl(url) };
     } catch (err) {
+      const provider = err instanceof IndexerError ? err : null;
       return {
         ok: false,
-        code: err instanceof IndexerError && err.code === "parse_error" ? "parse_error" : "unavailable",
-        detail: String((err as Error).message ?? err),
+        code: provider?.code === "parse_error" || provider?.code === "auth_failed" ? provider.code : "unavailable",
+        detail: err instanceof IndexerError ? err.message : `The indexer ${connectionProblem(err)}.`,
         probedUrl: redactUrl(url),
       };
+    }
+  }
+
+  /** Ask the site for its newest releases, or for a common word when it lists nothing without a search. */
+  async #testSite(rec: IndexerSettingsRecord, site: SiteRecord): Promise<TestOutcome> {
+    const probedUrl = rec.baseUrl;
+    try {
+      let releases = 0;
+      for (const query of ["", "the"]) {
+        const result = await this.#askSite(rec, () => this.#runSite({ kind: "search", source: site.source, baseUrl: rec.baseUrl, values: site.values, query: { query, categories: [] } })) as SiteSearchResult;
+        releases = result.releases.length;
+        if (releases > 0) break;
+      }
+      if (releases === 0) return { ok: false, code: "parse_error", detail: "the site answered, but Tantalar found no releases on its pages. The site file can be too old", probedUrl };
+      const { categories } = site.summary;
+      return { ok: true, detail: `found ${releases} ${releases === 1 ? "release" : "releases"}`, categoryCount: categories.length, searchModes: ["search"], probedUrl };
+    } catch (error) {
+      const code = error instanceof IndexerError && error.code === "parse_error" ? "parse_error" : "unavailable";
+      return { ok: false, code, detail: error instanceof IndexerError ? error.message : "the site could not be read", probedUrl };
+    }
+  }
+
+  /** One request at a time for each site, with the delay that its file asks for. */
+  async #askSite<T>(rec: IndexerSettingsRecord, ask: () => Promise<T>): Promise<T> {
+    const delay = (rec.site?.summary.requestDelay ?? 0) * 1_000;
+    const before = this.#siteTurns.get(rec.id) ?? Promise.resolve();
+    const answer = before.then(ask);
+    const turn = answer.then(() => undefined, () => undefined).then(() => new Promise<void>((done) => { setTimeout(done, delay).unref(); }));
+    this.#siteTurns.set(rec.id, turn);
+    return answer;
+  }
+
+  /**
+   * The link that a download client can open. Some sites show the magnet link or the
+   * torrent file only on the page of the release, so that page is read here.
+   */
+  async resolveDownload(indexerId: string, url: string, title: string): Promise<{ url: string; publicOnly?: boolean }> {
+    const hit = await this.#store.get(OWNER, indexerId);
+    const rec = hit ? this.#parse(hit.doc) : null;
+    if (!rec?.site || !/^https?:/i.test(url)) return { url };
+    const { source, values } = rec.site;
+    try {
+      return { url: await this.#askSite(rec, () => this.#runSite({ kind: "resolve", source, baseUrl: rec.baseUrl, values, url, title })) as string, publicOnly: true };
+    } catch (error) {
+      throw new IndexerSettingsError(`${rec.name}: ${error instanceof IndexerError ? error.message : "the site could not be read"}. Choose another release.`, 409);
     }
   }
 
@@ -423,18 +602,39 @@ export class IndexerSettingsService {
   async search(input: unknown): Promise<IndexerSearchResult> {
     const query = validateIndexerQuery(input);
     const requestedTags = new Set(query.tags ?? []);
-    const requestedGroups = new Set((query.categories ?? []).map((value) => Math.floor(value / 1000)));
+    const requested = providerCategories(query.categories ?? []);
+    const requestedGroups = new Set(requested.map((value) => Math.floor(value / 1000)));
+    const matchesGroup = (id: number) => requestedGroups.size === 0 || requestedGroups.has(Math.floor(id / 1000));
     const records = (await this.#listRaw())
       .filter((record) => record.enabled)
       .filter((record) => query.mode === "interactive" ? record.interactiveSearch : record.automaticSearch)
       .filter((record) => requestedTags.size === 0 || record.tags.some((tag) => requestedTags.has(tag)))
-      .filter((record) => requestedGroups.size === 0 || record.categories.length === 0 || record.categories.some((value) => requestedGroups.has(Math.floor(value / 1000))))
+      .filter((record) => record.categories.length === 0 || record.categories.some(matchesGroup))
       .sort((a, b) => a.priority - b.priority);
     if (records.length === 0) throw new IndexerSettingsError("No enabled indexer accepts this search.", 409);
 
     const raw = input as Record<string, unknown>;
     const settled = await Promise.allSettled(records.map(async (record) => {
       this.#admit(record);
+      if (record.site) {
+        const { source, values } = record.site;
+        const chosen = record.categories.length > 0 ? record.categories.filter(matchesGroup) : requested;
+        let found: SiteSearchResult;
+        try {
+          found = await this.#askSite(record, () => this.#runSite({
+            kind: "search", source, baseUrl: record.baseUrl, values,
+            query: {
+              query: query.query, categories: chosen,
+              ...(query.limit ? { limit: query.limit } : {}),
+              ...(typeof raw.season === "number" ? { season: Math.trunc(raw.season) } : {}),
+              ...(typeof raw.episode === "number" ? { episode: Math.trunc(raw.episode) } : {}),
+            },
+          }, SITE_SEARCH_TIMEOUT_MS)) as SiteSearchResult;
+        } catch (error) {
+          throw error instanceof IndexerError ? new IndexerError(error.code, `${record.name}: ${error.message}`) : error;
+        }
+        return { releases: found.releases.map((release) => validateIndexedRelease({ ...release, indexerId: record.id })), hasMore: false };
+      }
       if (!record.apiKey) throw new IndexerError("auth_failed", `${record.name} has no API key`);
       let mode: "search" | "tv-search" | "movie-search" = query.categories?.includes(2000)
         ? "tv-search"
@@ -442,23 +642,31 @@ export class IndexerSettingsService {
           ? "movie-search"
           : "search";
       if (mode !== "search" && record.capabilities && !record.capabilities.searchModes.includes(mode)) mode = "search";
-      const categories = record.categories.length > 0 ? record.categories : query.categories;
+      const categories = record.categories.length > 0 ? record.categories.filter(matchesGroup) : requested;
       const url = buildQueryUrl({
         baseUrl: record.baseUrl,
-        protocol: record.protocol,
+        protocol: record.protocol === "newznab" ? "newznab" : "torznab",
         apiKey: record.apiKey,
         mode,
         query: query.query,
-        ...(categories ? { categories } : {}),
+        categories,
         ...(query.limit ? { limit: query.limit } : {}),
         ...(typeof raw.season === "number" ? { season: Math.trunc(raw.season) } : {}),
         ...(typeof raw.episode === "number" ? { episode: Math.trunc(raw.episode) } : {}),
       });
-      const response = await this.#transport(url);
+      const response = await this.#transport(url).catch((error: unknown) => {
+        throw new IndexerError("unavailable", `${record.name} ${connectionProblem(error)}`);
+      });
       if (response.status === 401 || response.status === 403) throw new IndexerError("auth_failed", `${record.name} rejected its API key`);
       if (response.status === 429) throw new IndexerError("rate_limited", `${record.name} is rate limited`);
       if (response.status >= 400) throw new IndexerError("unavailable", `${record.name} returned HTTP ${response.status}`);
-      const releases = parseResults(response.body, record.protocol === "newznab" ? "nzb" : "torrent")
+      let results: ReturnType<typeof parseResults>;
+      try {
+        results = parseResults(response.body, record.protocol === "newznab" ? "nzb" : "torrent");
+      } catch (error) {
+        throw error instanceof IndexerError ? new IndexerError(error.code, `${record.name}: ${error.message}`) : error;
+      }
+      const releases = results
         .filter((release) => query.mode !== "automatic" || record.retentionDays === 0 || (Date.now() - Date.parse(release.publishedAt)) / 86_400_000 <= record.retentionDays)
         .map((release) => validateIndexedRelease({ ...release, indexerId: record.id }));
       return { releases, hasMore: query.limit !== undefined && releases.length >= query.limit };
@@ -466,16 +674,33 @@ export class IndexerSettingsService {
     const releases: IndexedRelease[] = [];
     let hasMore = false;
     let firstError: unknown;
-    for (const result of settled) {
+    for (const [index, result] of settled.entries()) {
       if (result.status === "fulfilled") {
+        this.#reported.delete(records[index]!.id);
         releases.push(...result.value.releases);
         hasMore ||= result.value.hasMore;
       } else {
         firstError ??= result.reason;
+        const error = result.reason as Error;
+        const failure = {
+          indexerId: records[index]!.id,
+          name: records[index]!.name,
+          code: error instanceof IndexerError ? error.code : "unavailable",
+          message: error instanceof IndexerError ? error.message : `${records[index]!.name} sent an answer that Tantalar cannot use`,
+        };
+        for (const watcher of this.#searchFailureWatchers) watcher(failure, query.correlationId);
+        if (!(error instanceof OwnSearchLimitError)) await this.#reportFailure(failure, query.correlationId);
       }
     }
     if (releases.length === 0 && firstError) throw firstError;
     return { releases, hasMore, remainingInWindow: null };
+  }
+
+  async #reportFailure(failure: IndexerSearchFailure, correlationId?: string): Promise<void> {
+    const reported = this.#reported.get(failure.indexerId) ?? new Map<string, number>();
+    if (Date.now() - (reported.get(failure.code) ?? -Infinity) < FAILURE_REPORT_MS) return;
+    this.#reported.set(failure.indexerId, reported.set(failure.code, Date.now()));
+    await this.#onSearchFailure(failure, correlationId).catch(() => reported.delete(failure.code));
   }
 
   async #listRaw(): Promise<IndexerSettingsRecord[]> {
@@ -491,7 +716,7 @@ export class IndexerSettingsService {
     if (record.maxSearchesPerWindow === 0) return;
     const now = Date.now();
     const recent = (this.#searchWindows.get(record.id) ?? []).filter((time) => now - time < record.windowMs);
-    if (recent.length >= record.maxSearchesPerWindow) throw new IndexerError("rate_limited", `${record.name} reached its search limit`);
+    if (recent.length >= record.maxSearchesPerWindow) throw new OwnSearchLimitError("rate_limited", `${record.name} reached its limit of ${record.maxSearchesPerWindow} ${record.maxSearchesPerWindow === 1 ? "search" : "searches"} in ${record.windowMs / 1_000} ${record.windowMs === 1_000 ? "second" : "seconds"}, set in Indexers under Advanced settings`);
     recent.push(now);
     this.#searchWindows.set(record.id, recent);
   }

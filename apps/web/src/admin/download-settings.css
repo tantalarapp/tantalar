@@ -1,0 +1,159 @@
+/* Downloads > Settings. One quiet panel per engine, two columns on wide screens, and a
+   save bar that only takes the accent while the panel has unsaved changes. */
+.tantalar-download-settings {
+  --ds-u: var(--tantalar-space-unit, 4px);
+  display: grid;
+  /* Two engines side by side when each column keeps a comfortable form width. */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  align-items: stretch;
+  gap: calc(var(--ds-u) * 4);
+  width: min(100%, 72rem);
+  min-width: 0;
+}
+
+.tantalar-download-settings__engine {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  align-content: start;
+  gap: calc(var(--ds-u) * 5);
+  padding: calc(var(--ds-u) * 5);
+  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border-radius: calc(var(--tantalar-radius-md, 8px) + 4px);
+  background: var(--tantalar-color-surface, #191c27);
+  min-width: 0;
+}
+
+.tantalar-download-settings__engine[data-unavailable] {
+  grid-template-rows: auto 1fr;
+}
+
+.tantalar-download-settings__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--ds-u) * 3);
+  min-height: 28px;
+}
+
+.tantalar-download-settings__title {
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.tantalar-download-settings__fields {
+  display: grid;
+  gap: calc(var(--ds-u) * 5);
+}
+
+.tantalar-download-settings__field {
+  display: grid;
+  gap: calc(var(--ds-u) * 1);
+  min-width: 0;
+}
+
+
+/* The speed limits concern both engines, so their panel spans both columns. */
+.tantalar-download-settings__wide {
+  grid-column: 1 / -1;
+}
+
+.tantalar-download-settings__speeds {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  /* A long server name can take two lines. The fields stay on one line. */
+  align-items: end;
+  gap: calc(var(--ds-u) * 5);
+}
+
+.tantalar-download-settings__speeds > :only-child {
+  max-width: 24rem;
+}
+
+/* The number and its unit read as one control: the unit sits on the input's baseline row. */
+.tantalar-download-settings__size {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5.5rem;
+  /* Row gap 0: Mantine already spaces label, description and input, as in the count field. */
+  align-items: end;
+  gap: 0 calc(var(--ds-u) * 2);
+}
+
+.tantalar-download-settings__size .mantine-TextInput-root {
+  display: contents;
+}
+
+.tantalar-download-settings__size .mantine-InputWrapper-label,
+.tantalar-download-settings__size .mantine-InputWrapper-description,
+.tantalar-download-settings__size .mantine-InputWrapper-error {
+  grid-column: 1 / -1;
+}
+
+.tantalar-download-settings__size .mantine-InputWrapper-error { order: 4; margin-top: 5px; }
+/* Mantine adds a bottom margin to an input in error. Here the error has its own row. */
+.tantalar-download-settings__size .mantine-Input-wrapper { grid-column: 1; order: 2; margin-bottom: 0; }
+.tantalar-download-settings__unit { grid-column: 2; order: 3; }
+
+.tantalar-download-settings__number {
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-download-settings__fields { align-content: start; }
+
+.tantalar-download-settings__readout {
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-download-settings__savebar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--ds-u) * 3);
+  margin-inline: calc(var(--ds-u) * -5);
+  margin-bottom: calc(var(--ds-u) * -5);
+  padding: calc(var(--ds-u) * 3) calc(var(--ds-u) * 5);
+  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-radius: 0 0 calc(var(--tantalar-radius-md, 8px) + 3px) calc(var(--tantalar-radius-md, 8px) + 3px);
+  transition: background-color 150ms ease-out;
+}
+
+.tantalar-download-settings__savebar[data-dirty] {
+  background: color-mix(in srgb, var(--tantalar-color-primary, #5b8def) 8%, transparent);
+}
+
+.tantalar-download-settings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--ds-u) * 2);
+}
+
+.tantalar-download-settings__unavailable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--ds-u) * 3);
+}
+
+@media (max-width: 35em) {
+  .tantalar-download-settings__engine {
+    padding: calc(var(--ds-u) * 4);
+    gap: calc(var(--ds-u) * 4);
+  }
+  .tantalar-download-settings__savebar {
+    margin-inline: calc(var(--ds-u) * -4);
+    margin-bottom: calc(var(--ds-u) * -4);
+    padding: calc(var(--ds-u) * 3) calc(var(--ds-u) * 4);
+  }
+  .tantalar-download-settings__actions {
+    width: 100%;
+  }
+  .tantalar-download-settings__actions > * {
+    flex: 1 1 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-download-settings__savebar { transition: none; }
+}

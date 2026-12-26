@@ -1,0 +1,85 @@
+/*
+ * People: round portraits, the cast rail on a title page and the person page.
+ * Colours come from the page tokens, so both colour schemes follow the theme.
+ */
+
+.tantalar-person-avatar {
+  --avatar-size: 6rem;
+  position: relative; display: grid; place-items: center; flex: 0 0 auto;
+  width: var(--avatar-size); height: var(--avatar-size); overflow: hidden; border-radius: 50%;
+  background: var(--tantalar-color-surface-raised, #22263a); color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  /* A 1px image edge at low opacity, the same in both schemes. */
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 10%, transparent);
+}
+.tantalar-person-avatar[data-size="lg"] { --avatar-size: 8rem; }
+.tantalar-person-avatar__initials {
+  font-size: calc(var(--avatar-size) * 0.34); font-weight: 500; line-height: 1; letter-spacing: 0.02em; user-select: none;
+}
+.tantalar-person-avatar img {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 20%;
+  opacity: 0; transition: opacity 200ms ease;
+}
+.tantalar-person-avatar[data-state="ready"] img { opacity: 1; }
+
+/* ---- Cast rail ------------------------------------------------------------------ */
+
+/* The rail scrolls inside its column. Without a zero minimum, the grid column grows to fit every portrait. */
+.tantalar-title__people, .tantalar-cast { position: relative; min-width: 0; }
+.tantalar-cast__rail {
+  display: grid; grid-auto-flow: column; grid-auto-columns: 7.5rem; gap: calc(var(--title-u, 4px) * 4);
+  margin: 0 calc(var(--title-u, 4px) * -1); padding: var(--title-u, 4px) var(--title-u, 4px) calc(var(--title-u, 4px) * 3); list-style: none;
+  overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scroll-padding-inline: var(--title-u, 4px);
+  scrollbar-width: thin;
+}
+.tantalar-cast__rail > li { min-width: 0; scroll-snap-align: start; }
+.tantalar-cast__person {
+  display: flex; flex-direction: column; align-items: center; gap: calc(var(--title-u, 4px) * 2.5);
+  padding-block: var(--title-u, 4px); border-radius: var(--tantalar-radius-md, 8px);
+  color: inherit; text-align: center; text-decoration: none;
+}
+.tantalar-cast__person .tantalar-person-avatar { transition: filter 150ms ease; }
+.tantalar-cast__person:hover .tantalar-person-avatar { filter: brightness(1.08); }
+.tantalar-cast__person:hover .tantalar-cast__name { text-decoration: underline; text-underline-offset: 3px; }
+.tantalar-cast__person:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 2px; }
+.tantalar-cast__name {
+  display: -webkit-box; overflow: hidden; max-width: 100%; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); font-weight: 500; line-height: 1.3; overflow-wrap: anywhere;
+}
+
+/* Pointer shortcut: back and forward sit beside the section title on wide screens. */
+.tantalar-cast__controls {
+  position: absolute; inset-block-start: calc(var(--title-u, 4px) * -12); inset-inline-end: 0;
+  display: flex; gap: calc(var(--title-u, 4px) * 2);
+}
+.tantalar-cast__step.mantine-ActionIcon-root { transition: background-color 150ms ease, opacity 150ms ease, scale 160ms var(--tantalar-media-ease, ease-out); }
+.tantalar-cast__step.mantine-ActionIcon-root:active:not(:disabled) { scale: 0.96; }
+.tantalar-cast__step svg { fill: currentColor; }
+.tantalar-title__crew a { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 36%, transparent); text-underline-offset: 3px; }
+.tantalar-title__crew a:hover { text-decoration-color: currentColor; }
+.tantalar-title__crew a:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 2px; border-radius: 2px; }
+
+/* Touch screens scroll the rail directly; the buttons only help a mouse. */
+@media (hover: none), (max-width: 47.99em) {
+  .tantalar-cast__controls { display: none; }
+  .tantalar-cast__rail { grid-auto-columns: 6rem; gap: calc(var(--title-u, 4px) * 3); }
+  .tantalar-cast__rail .tantalar-person-avatar { --avatar-size: 4.75rem; }
+}
+
+/* ---- Person page ------------------------------------------------------------------ */
+
+.tantalar-person { display: flex; flex-direction: column; gap: calc(var(--tantalar-space-unit, 4px) * 8); }
+.tantalar-person > .tantalar-media-back.mantine-Button-root { align-self: flex-start; }
+.tantalar-person__header { display: flex; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 6); }
+.tantalar-person__heading { display: flex; flex-direction: column; gap: calc(var(--tantalar-space-unit, 4px) * 2); min-width: 0; }
+.tantalar-person__heading .tantalar-media-page__title { overflow-wrap: anywhere; }
+.tantalar-person__more { display: flex; flex-direction: column; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 3); }
+
+@media (max-width: 47.99em) {
+  .tantalar-person__header { gap: calc(var(--tantalar-space-unit, 4px) * 4); }
+  .tantalar-person__header .tantalar-person-avatar[data-size="lg"] { --avatar-size: 5.5rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-person-avatar img, .tantalar-cast__person .tantalar-person-avatar, .tantalar-cast__step.mantine-ActionIcon-root { transition: none; }
+  .tantalar-cast__step.mantine-ActionIcon-root:active:not(:disabled) { scale: none; }
+}

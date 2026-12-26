@@ -60,9 +60,23 @@ body {
   background: var(--tantalar-color-bg, #10121a);
   color: var(--tantalar-color-text, #eef0f6);
   font-size: var(--tantalar-font-size-base, 15px);
+  /* Keep the system stack and size; medium weight reads correctly on macOS
+     and Windows, where 400 at 15px looks thin in the setup flow. */
+  font-weight: 500;
 }
 
-/* Wave 9 (TAN-037): visible focus ring for keyboard users across the app. */
+/* Mantine Text resets to normal, so body copy and hints need the medium
+   weight explicitly. `inherit` keeps its own inheritance contract. */
+.mantine-Text-root:not([data-inherit]) {
+  font-weight: 500;
+}
+
+/* Form labels stay one step above content so fields remain scannable. */
+.mantine-InputWrapper-label {
+  font-weight: 600;
+}
+
+/* Visible focus ring for keyboard users across the app. */
 a:focus-visible,
 button:focus-visible,
 [role="tab"]:focus-visible,
@@ -71,7 +85,7 @@ button:focus-visible,
   outline-offset: 2px;
 }
 
-/* Wave 9 (TAN-036): shared view-state blocks. */
+/* Shared view-state blocks. */
 .tantalar-view-state {
   display: grid;
   place-items: center;
@@ -139,6 +153,16 @@ button:focus-visible,
   border-left: 1px solid var(--tantalar-color-border, #2c3143);
   color: var(--tantalar-color-text-dimmed, #9aa0b4) !important;
   line-height: 1.3;
+}
+
+/* The brand link beside it has its own rules, so this link sets its complete look. */
+.tantalar-brand a.tantalar-version--update {
+  color: var(--tantalar-color-text, #eef0f6) !important;
+  font-size: var(--mantine-font-size-xs);
+  text-decoration: underline;
+  text-decoration-color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  text-underline-offset: 3px;
+  white-space: nowrap;
 }
 
 .tantalar-nav-label {
@@ -395,18 +419,7 @@ button:focus-visible,
   font-size: 0.75rem;
 }
 
-.tantalar-shell :where(.mantine-Tabs-list) {
-  border-color: var(--tantalar-color-border, #2c3143);
-}
-
-.tantalar-shell :where(.mantine-Tabs-tab) {
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
-}
-
-.tantalar-shell :where(.mantine-Tabs-tab[data-active]) {
-  color: var(--tantalar-color-text, #eef0f6);
-  border-color: var(--tantalar-color-primary, #4d8df6);
-}
+/* Tab styles live in layout.css. */
 
 .tantalar-offline-banner {
   padding: 7px 12px;
@@ -579,7 +592,9 @@ button:focus-visible,
     font-size: 0.6rem;
   }
 
-  .tantalar-version {
+  /* The Overview has a line about an update, so the phone header stays clear. */
+  .tantalar-version,
+  .tantalar-brand a.tantalar-version--update {
     display: none;
   }
 
@@ -635,8 +650,23 @@ button:focus-visible,
   }
 }
 
-/* Wave 9 (TAN-038): stable table geometry while loading. Loading rows keep
+/* Stable table geometry while loading. Loading rows keep
    the same height as data rows so the layout never jumps. */
 .tantalar-grid-loading td {
   color: var(--tantalar-color-text-dimmed);
+}
+
+@media (max-width: 47.99em) {
+  .tantalar-shell :is(input, select, textarea).mantine-Input-input { font-size: 1rem; }
+  .tantalar-shell .tantalar-movie-card { min-width: 0; padding: 8px; }
+  .tantalar-shell .tantalar-movie-card__open { overflow-wrap: anywhere; }
+  .tantalar-shell .tantalar-movie-card__title {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    font-size: 0.9375rem;
+    line-height: 1.3;
+  }
+  .tantalar-shell .tantalar-movie-card .mantine-Button-root { min-height: 44px; }
 }

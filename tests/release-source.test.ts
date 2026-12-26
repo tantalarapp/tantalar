@@ -1,33 +1,96 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { cacheReleaseSource } from "../packages/plugin-sdk/src/release-source.js";
+import { PUBLIC, standInNames } from "./support/public-stand-in.js";
 
-afterEach(() => vi.unstubAllGlobals());
+vi.mock("node:net", async (original) => (await import("./support/public-stand-in.js")).publicStandIn(original));
+
+type Route = (request: IncomingMessage, response: ServerResponse) => void;
+let root: string;
+let site: Server;
+let home: Server;
+let siteRoute: Route;
+let homeRoute: Route;
+let homeRequests: string[] = [];
+const portOf = (server: Server) => (server.address() as AddressInfo).port;
+const go = (location: string): Route => (_request, response) => void response.writeHead(302, { location }).end();
+const send = (body: string | Buffer, headers = {}): Route => (_request, response) => void response.writeHead(200, headers).end(body);
+
+let restoreNames: () => void;
+
+beforeAll(async () => {
+  restoreNames = standInNames();
+  root = mkdtempSync(join(tmpdir(), "tantalar-source-"));
+  site = createServer((request, response) => siteRoute(request, response));
+  home = createServer((request, response) => { homeRequests.push(request.url!); homeRoute(request, response); });
+  await new Promise<void>((done) => site.listen(0, PUBLIC, done));
+  await new Promise<void>((done) => home.listen(0, "127.0.0.1", done));
+});
+afterAll(async () => {
+  restoreNames();
+  await Promise.all([site, home].map((server) => new Promise((done) => server.close(done))));
+  rmSync(root, { recursive: true, force: true });
+});
+
+const siteUrl = (path = "/api?apikey=private-key", name = "site.example") => `http://${name}:${portOf(site)}${path}`;
+const homeUrl = (path = "/api", name = "127.0.0.1") => `http://${name}:${portOf(home)}${path}`;
+const FAILED = /^Indexer release fetch failed\. Check the indexer connection and retry\.$/;
 
 it("fetches bounded release files through redirects and redacts failed sources", async () => {
-  const root = mkdtempSync(join(tmpdir(), "tantalar-source-"));
-  const source = "https://indexer.invalid/api?apikey=private-key";
-  const fetcher = vi.fn();
-  vi.stubGlobal("fetch", fetcher);
-  try {
-    for (const extension of [".nzb", ".torrent"] as const) {
-      fetcher.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: "/file" } }))
-        .mockResolvedValueOnce(new Response("fixture"));
-      const file = await cacheReleaseSource(source, root, extension, 10);
-      expect(file).toMatch(new RegExp(`\\${extension}$`));
-      expect(readFileSync(file, "utf8")).toBe("fixture");
-      expect(fetcher.mock.lastCall?.[0].href).toBe("https://indexer.invalid/file");
-    }
-    fetcher.mockResolvedValueOnce(new Response("oversized fixture"));
-    await expect(cacheReleaseSource(source, root, ".nzb", 10)).rejects.toThrow("metadata size limit");
-    fetcher.mockResolvedValueOnce(new Response(null, { status: 403 }));
-    await expect(cacheReleaseSource(source, root, ".nzb", 10)).rejects.toThrow("HTTP 403");
-    fetcher.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: "http://indexer.invalid/private-key" } }));
-    await expect(cacheReleaseSource(source, root, ".nzb", 10)).rejects.toThrow(/^Indexer release fetch failed\. Check the indexer connection and retry\.$/);
-    await expect(cacheReleaseSource("invalid private-key", root, ".nzb", 10)).rejects.toThrow(/^Indexer release fetch failed\. Check the indexer connection and retry\.$/);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+  for (const extension of [".nzb", ".torrent"] as const) {
+    siteRoute = (request, response) => (request.url === "/file" ? send("fixture") : go("/file"))(request, response);
+    const file = await cacheReleaseSource(siteUrl(), root, extension, 10);
+    expect(file.endsWith(extension)).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe("fixture");
   }
+  siteRoute = send("oversized fixture");
+  await expect(cacheReleaseSource(siteUrl(), root, ".nzb", 10)).rejects.toThrow("metadata size limit");
+  siteRoute = (_request, response) => { response.write("oversized "); response.end("fixture"); };
+  await expect(cacheReleaseSource(siteUrl(), root, ".nzb", 10)).rejects.toThrow("metadata size limit");
+  siteRoute = send(gzipSync("x".repeat(500)), { "content-encoding": "gzip" });
+  await expect(cacheReleaseSource(siteUrl(), root, ".nzb", 100)).rejects.toThrow("metadata size limit");
+  expect(readFileSync(await cacheReleaseSource(siteUrl(), root, ".nzb", 500), "utf8")).toBe("x".repeat(500));
+  siteRoute = (_request, response) => void response.writeHead(403).end();
+  await expect(cacheReleaseSource(siteUrl(), root, ".nzb", 10)).rejects.toThrow("HTTP 403");
+  // Node reports no answer and no error for this one, only the end of the connection.
+  siteRoute = (request) => void request.socket.end("HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n");
+  await expect(cacheReleaseSource(siteUrl(), root, ".nzb", 10)).rejects.toThrow(FAILED);
+  await expect(cacheReleaseSource("invalid private-key", root, ".nzb", 10)).rejects.toThrow(FAILED);
+});
+
+it("does not follow a site into the home network", async () => {
+  homeRequests = [];
+  let siteRequests = 0;
+  homeRoute = send("fixture");
+  for (const target of [homeUrl(), homeUrl("/", "localhost"), homeUrl("/", "home.example"), homeUrl("/", "2130706433"), homeUrl("/", "[::ffff:127.0.0.1]")]) {
+    siteRoute = (request, response) => { siteRequests++; go(target)(request, response); };
+    await expect(cacheReleaseSource(siteUrl(), root, ".torrent", 10)).rejects.toThrow(FAILED);
+  }
+  expect(siteRequests).toBe(5);
+  // The site's own name gets a private address after the first request.
+  siteRoute = (request, response) => { siteRequests++; go(homeUrl("/", "changing.example"))(request, response); };
+  await expect(cacheReleaseSource(siteUrl("/", "changing.example"), root, ".torrent", 10)).rejects.toThrow(FAILED);
+  expect(siteRequests).toBe(6);
+  // A site file gave these links.
+  for (const link of [homeUrl(), homeUrl("/", "home.example")]) {
+    await expect(cacheReleaseSource(link, root, ".torrent", 10, true)).rejects.toThrow(FAILED);
+  }
+  expect(homeRequests).toEqual([]);
+});
+
+it("uses an indexer on the home network, which can send its own name or a site", async () => {
+  homeRequests = [];
+  siteRoute = send("fixture");
+  homeRoute = (request, response) => (request.url === "/api" ? go("/file") : request.url === "/file" ? go(siteUrl("/")) : send("no"))(request, response);
+  expect(readFileSync(await cacheReleaseSource(homeUrl(), root, ".torrent", 10), "utf8")).toBe("fixture");
+  expect(homeRequests).toEqual(["/api", "/file"]);
+  // The site that the indexer names cannot come back.
+  siteRoute = go(homeUrl("/secret"));
+  await expect(cacheReleaseSource(homeUrl(), root, ".torrent", 10)).rejects.toThrow(FAILED);
+  expect(homeRequests).not.toContain("/secret");
 });

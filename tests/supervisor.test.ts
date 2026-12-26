@@ -1,11 +1,11 @@
 /**
- * Phase 1 exit evidence: hello-world out-of-process plugin mounts, resolves
+ * The hello-world out-of-process plugin mounts, resolves
  * declared capabilities, emits events into the log, survives kill -9 with
  * policy-driven restart, unmounts reversibly, and its activity reconstructs
  * from the event-log replay API.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, cleanupTempDirectories } from "./support/temp-directory.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrate, openDatabase, type Db } from "@tantalar/db";
@@ -77,11 +77,59 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await supervisor.stopAll();
-  await db.destroy();
+  try {
+    await supervisor.stopAll();
+    await db.destroy();
+  } finally { cleanupTempDirectories(); }
 });
 
-describe("hello-world plugin lifecycle (Phase 1 exit)", () => {
+describe("hello-world plugin lifecycle", () => {
+  it("inherits only allowed runtime variables and trusted entry environment, including after restart", async () => {
+    const envDb = await openDatabase({ dialect: "sqlite", sqlitePath: join(dir, "environment.db") });
+    await migrate(envDb);
+    const envContainer = new ServiceContainer();
+    const probeManifest = { ...manifest, requires: [], provides: ["dev.tantalar.capability.environment"] };
+    const script = `
+      const { createInterface } = require('node:readline');
+      createInterface({ input: process.stdin }).on('line', line => {
+        const { id, op } = JSON.parse(line);
+        const result = op === 'handshake'
+          ? { manifest: ${JSON.stringify(probeManifest)}, protocolVersion: 1 }
+          : op === 'call' ? { value: process.env } : { ok: true };
+        process.stdout.write(JSON.stringify({ id, result }) + '\\n');
+      });
+    `;
+    const sup = new Supervisor({
+      bus: new EventBus(envDb), container: envContainer, scheduler: new Scheduler(envDb), restartPolicy: policy,
+      resolveEntry: () => ({ command: process.execPath, args: ["--eval", script], env: { ENTRY_ONLY: "trusted", TZ: "Etc/UTC", TANTALAR_PLUGIN_ID: "spoofed" } }),
+      prepareEntry: async (_manifest, entry) => ({ ...entry, env: { ...entry.env, PREPARED_ONLY: "prepared" } }),
+    });
+    vi.stubEnv("TANTALAR_SECRET_DATABASE_POSTGRES_URL", "postgres://server-secret");
+    vi.stubEnv("TANTALAR_SECRET_UNRELATED", "unrelated-secret");
+    vi.stubEnv("ARBITRARY_HOST_VARIABLE", "server-only");
+    vi.stubEnv("AWS_SECRET_ACCESS_KEY", "cloud-secret");
+    vi.stubEnv("NODE_OPTIONS", "--no-warnings");
+    vi.stubEnv("LD_PRELOAD", "/must-not-load.so");
+    vi.stubEnv("LANG", "C");
+    vi.stubEnv("TZ", "Europe/London");
+    try {
+      await sup.mount(probeManifest, { example: "config" });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const env = await envContainer.resolve("dev.tantalar.capability.environment").invoke("inspect", {}) as Record<string, string>;
+        for (const name of ["TANTALAR_SECRET_DATABASE_POSTGRES_URL", "TANTALAR_SECRET_UNRELATED", "ARBITRARY_HOST_VARIABLE", "AWS_SECRET_ACCESS_KEY", "NODE_OPTIONS", "LD_PRELOAD"]) {
+          expect(env, name).not.toHaveProperty(name);
+        }
+        expect(env).toMatchObject({ LANG: "C", PATH: process.env.PATH, TZ: "Etc/UTC", ENTRY_ONLY: "trusted", PREPARED_ONLY: "prepared", TANTALAR_PLUGIN_ID: manifest.id });
+        expect(JSON.parse(env.TANTALAR_PLUGIN_CONFIG!)).toEqual({ example: "config" });
+        if (attempt === 0) await sup.restart(probeManifest.id);
+      }
+    } finally {
+      await sup.stopAll();
+      await envDb.destroy();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("fails to mount when a required capability is missing", async () => {
     const bad = { ...manifest, requires: ["dev.tantalar.capability.does.not.exist"] };
     await expect(supervisor.mount(bad)).rejects.toThrow(CapabilityResolutionError);
@@ -174,6 +222,27 @@ describe("hello-world plugin lifecycle (Phase 1 exit)", () => {
     ]);
     expect(outcome).toBeInstanceOf(Error);
     await ioSup.stopAll().catch(() => undefined);
+  });
+
+  it("starts a plugin again when its process closes the control pipe during its start", async () => {
+    const early: PluginManifest = { id: "dev.tantalar.plugin.early-exit", version: "0.1.0", protocolVersion: 1,
+      provides: ["dev.tantalar.capability.early-exit"], requires: [], subscriptions: [], entry: { command: "sh" } };
+    // The first process answers the handshake without a control pipe, so the next write fails before its exit is known.
+    const marker = join(dir, "early-exit-started");
+    const script = `read -r line; id=$(printf %s "$line" | sed 's/.*"id":"\\([^"]*\\)".*/\\1/')
+answer() { printf '{"id":"%s","result":%s}\\n' "$id" "$1"; }
+if [ ! -e "$MARKER" ]; then touch "$MARKER"; exec 0<&-; answer "$HELLO"; sleep 0.3; exit 1; fi
+answer "$HELLO"
+while read -r line; do id=$(printf %s "$line" | sed 's/.*"id":"\\([^"]*\\)".*/\\1/'); answer '{"ok":true}'; done`;
+    const sup = new Supervisor({ bus, container, scheduler, healthIntervalMs: 60_000,
+      restartPolicy: { ...policy, initialBackoffMs: 10 },
+      resolveEntry: () => ({ command: "sh", args: ["-c", script], env: { MARKER: marker, HELLO: JSON.stringify({ manifest: early, protocolVersion: 1 }) } }) });
+    try {
+      expect(await sup.mount(early, {}).catch((error: Error) => error)).toMatchObject({ state: "restarting" });
+      await vi.waitFor(() => expect(sup.get(early.id)?.state).toBe("healthy"), 5000);
+      expect(sup.get(early.id)?.restartCount).toBe(1);
+      expect(container.resolve("dev.tantalar.capability.early-exit").pluginId).toBe(early.id);
+    } finally { await sup.stopAll().catch(() => undefined); }
   });
 
   it("marks failed when restarts exceed the window policy", async () => {

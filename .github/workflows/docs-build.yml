@@ -1,0 +1,132 @@
+name: Docs build
+
+# Builds and tests the documentation site for this app commit. It never
+# deploys and it receives no secrets. The caller deploys the uploaded
+# artifact `docs-site-<target>` and checks its SHA-256 against `sha256`.
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: Build target
+        type: string
+        required: true
+      config:
+        description: Worker configuration to check
+        type: string
+        default: app/docs-site/wrangler.jsonc
+    outputs:
+      sha256:
+        description: SHA-256 of site.tar.gz
+        value: ${{ jobs.build.outputs.sha256 }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: app
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Read the docs pin
+        id: pin
+        run: echo "commit=$(node app/scripts/docs-release.mjs pin)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: tantalarapp/tantalar-docs
+          ref: ${{ steps.pin.outputs.commit }}
+          path: docs-source
+          persist-credentials: false
+
+      # Before any install or build, so the source hash sees only source files.
+      - name: Prepare docs for this release
+        env:
+          TARGET: ${{ inputs.target }}
+          APP_COMMIT: ${{ github.sha }}
+        run: node app/scripts/docs-release.mjs prepare --docs docs-source --out docs-build --target "$TARGET" --app-commit "$APP_COMMIT"
+
+      # Corepack runs the pnpm version that each package.json names.
+      - name: Enable Corepack
+        run: |
+          mkdir -p "$RUNNER_TEMP/corepack"
+          corepack enable --install-directory "$RUNNER_TEMP/corepack" pnpm
+          echo "$RUNNER_TEMP/corepack" >> "$GITHUB_PATH"
+      - name: Build the app SDK for the sample check
+        working-directory: app
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+      - name: Build docs
+        working-directory: docs-build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Check the built site
+        run: node app/scripts/docs-release.mjs verify-dist --dist docs-build/dist --release docs-build/public/release.json
+      - name: Check rendered release and install instructions
+        working-directory: docs-build
+        run: |
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          import { load } from "cheerio";
+          const { version, target, appCommit } = JSON.parse(readFileSync("dist/release.json"));
+          const page = path => load(readFileSync("dist/" + path + "/index.html"))("main").text();
+          const release = page("overview/releases");
+          assert.ok(release.includes(version), "Missing app version on release page");
+          if (target !== "production") assert.ok(release.includes(appCommit.slice(0, 12)), "Missing app commit");
+          const install = page("install/docker");
+          assert.equal(install.split("export TANTALAR_IMAGE_TAG=" + version).length - 1, 2, "Check both install examples");
+          JS
+      - name: Check links and samples against the app
+        working-directory: docs-build
+        run: |
+          pnpm check:links
+          pnpm check:samples "$GITHUB_WORKSPACE/app"
+      - name: Resolve the documented Docker images
+        working-directory: docs-build
+        env:
+          POSTGRES_PASSWORD: compose-validation-only
+        run: |
+          TANTALAR_IMAGE_TAG="$(node -p "require('./dist/release.json').version")"
+          export TANTALAR_IMAGE_TAG
+          for db in sqlite postgres; do
+            for vpn in no yes; do
+              files=(-f "dist/examples/compose.$db.yml")
+              if [ "$vpn" = yes ]; then files+=(-f dist/examples/compose.vpn.yml); fi
+              docker compose "${files[@]}" config --format json |
+                jq -e --arg image "ghcr.io/tantalarapp/tantalar:$TANTALAR_IMAGE_TAG" '.services.tantalar.image == $image'
+            done
+          done
+      - name: Browser smoke tests
+        working-directory: docs-build
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm test --workers=2
+      - name: Check the Worker configuration
+        env:
+          CONFIG: ${{ inputs.config }}
+        run: |
+          rm -rf app/docs-site/site && cp -R docs-build/dist app/docs-site/site
+          npx --yes wrangler@4.127.1 deploy --config "$CONFIG" --dry-run
+
+      - name: Package the tested site
+        id: package
+        run: |
+          tar -czf site.tar.gz -C docs-build/dist .
+          echo "sha256=$(sha256sum site.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docs-site-${{ inputs.target }}
+          path: site.tar.gz
+          retention-days: 7

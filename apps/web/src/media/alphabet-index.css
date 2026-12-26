@@ -1,0 +1,152 @@
+/*
+ * Alphabet index for Movies and Series. A quiet column of letters on
+ * the right edge. It jumps inside the full list. The pointed letter grows and
+ * its neighbours follow it. A held drag moves the catalogue live. The letter
+ * of the rows at the top of the screen sits on a small neutral surface.
+ * Letters with no titles fade. Only transform, opacity and colour change, in
+ * 160ms or less. Reduced motion keeps the colour change only.
+ */
+
+.tantalar-media-catalog {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: calc(var(--tantalar-space-unit, 4px) * 2);
+}
+@media (min-width: 48rem) {
+  .tantalar-media-catalog { column-gap: calc(var(--tantalar-space-unit, 4px) * 4); }
+}
+
+.tantalar-alphabet {
+  --tantalar-alphabet-top: calc(var(--app-shell-header-offset, 64px) + var(--tantalar-space-unit, 4px) * 4);
+  /* Room below the page title, where the rail rests before the page scrolls,
+     so it fits there and when it sticks under the header. */
+  --tantalar-alphabet-room: calc(100dvh - var(--app-shell-header-offset, 64px) - 6rem);
+  /* 27 rows share that room: 16 to 24px each. */
+  --tantalar-alphabet-row: clamp(1rem, calc(var(--tantalar-alphabet-room) / 27), 1.5rem);
+  position: sticky;
+  top: var(--tantalar-alphabet-top);
+  z-index: 1;
+  /* A drag holds the strip in place (inline transform); at release it eases into its place. */
+  transition: transform 160ms var(--tantalar-media-ease, ease-out);
+}
+.tantalar-alphabet[data-scrubbing] { transition: none; }
+
+.tantalar-alphabet__rail {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 1.75rem;
+  max-height: var(--tantalar-alphabet-room);
+  /* Scrolls only on short screens. The wheel goes to the catalogue (see AlphabetIndex). */
+  overflow-y: auto;
+  scrollbar-width: none;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.tantalar-alphabet__rail::-webkit-scrollbar { display: none; }
+
+.tantalar-alphabet__entry {
+  display: flex;
+  flex: 0 0 var(--tantalar-alphabet-row);
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--tantalar-radius-md, 8px) * 0.75);
+  background: transparent;
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  font: inherit;
+  font-size: calc(var(--tantalar-font-size-base, 15px) * 11 / 15);
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: color 140ms var(--tantalar-media-ease, ease-out), background-color 140ms var(--tantalar-media-ease, ease-out);
+}
+.tantalar-alphabet__entry[aria-disabled="true"] { color: color-mix(in srgb, var(--tantalar-color-text-dimmed, #9aa0b4) 45%, transparent); cursor: default; }
+.tantalar-alphabet__entry:focus-visible {
+  outline: 2px solid var(--tantalar-color-primary, #4d8df6);
+  outline-offset: -2px;
+  color: var(--tantalar-color-text, #eef0f6);
+}
+.tantalar-alphabet__entry[aria-current="true"] {
+  color: var(--tantalar-color-text, #eef0f6);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 10%, transparent);
+  box-shadow: inset 0 0 0 1px var(--tantalar-media-hairline, rgb(127 127 127 / 24%));
+}
+
+/* The glyph moves, the button does not, so hit areas never shift. It grows
+   toward the content, away from the screen edge. */
+.tantalar-alphabet__glyph {
+  display: inline-block;
+  transform-origin: 70% 50%;
+  transition: transform 140ms var(--tantalar-media-ease, ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tantalar-alphabet__entry:not([aria-disabled="true"]):hover { color: var(--tantalar-color-text, #eef0f6); }
+  .tantalar-alphabet__entry:not([aria-disabled="true"]):hover .tantalar-alphabet__glyph { transform: scale(1.45); }
+  .tantalar-alphabet__entry:hover + .tantalar-alphabet__entry .tantalar-alphabet__glyph,
+  .tantalar-alphabet__entry:has(+ .tantalar-alphabet__entry:hover) .tantalar-alphabet__glyph { transform: scale(1.2); }
+}
+.tantalar-alphabet__entry:focus-visible .tantalar-alphabet__glyph,
+.tantalar-alphabet__entry[data-preview] .tantalar-alphabet__glyph { transform: scale(1.45); }
+/* During a drag only the shown letter grows, not the letter that the page
+   scrolled under the pointer. These selectors outrank the hover rules. */
+.tantalar-alphabet[data-scrubbing] .tantalar-alphabet__entry .tantalar-alphabet__glyph { transform: none; }
+.tantalar-alphabet[data-scrubbing] .tantalar-alphabet__entry[data-preview] .tantalar-alphabet__glyph { transform: scale(1.45); }
+.tantalar-alphabet[data-scrubbing] .tantalar-alphabet__rail { cursor: ns-resize; }
+.tantalar-alphabet[data-scrubbing] .tantalar-alphabet__entry { cursor: inherit; }
+.tantalar-alphabet__entry[data-preview] { color: var(--tantalar-color-text, #eef0f6); }
+
+/* While a finger or the mouse drags along the rail, the letter shows beside it. */
+.tantalar-alphabet__bubble {
+  position: absolute;
+  right: calc(100% + var(--tantalar-space-unit, 4px) * 3);
+  display: grid;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  margin-top: -1.5rem;
+  border-radius: calc(var(--tantalar-radius-md, 8px) * 1.5);
+  background: color-mix(in srgb, var(--tantalar-color-surface-raised, #222634) var(--media-glass-fill, 100%), transparent);
+  backdrop-filter: var(--media-glass-filter, none);
+  -webkit-backdrop-filter: var(--media-glass-filter, none);
+  box-shadow: inset 0 0 0 1px var(--tantalar-media-hairline, rgb(127 127 127 / 24%)), 0 4px 8px rgb(0 0 0 / 20%);
+  color: var(--tantalar-color-text, #eef0f6);
+  font-size: calc(var(--tantalar-font-size-base, 15px) * 22 / 15);
+  font-weight: 600;
+  pointer-events: none;
+  animation: tantalar-alphabet-bubble 120ms var(--tantalar-media-ease, ease-out);
+}
+@keyframes tantalar-alphabet-bubble {
+  from { opacity: 0; transform: translateX(4px) scale(0.96); }
+}
+
+@media (max-width: 47.99em) {
+  .tantalar-alphabet__rail { width: 1.5rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-alphabet,
+  .tantalar-alphabet__glyph { transition: none; }
+  .tantalar-alphabet__entry:focus-visible .tantalar-alphabet__glyph,
+  .tantalar-alphabet__entry[data-preview] .tantalar-alphabet__glyph,
+  .tantalar-alphabet__entry:hover .tantalar-alphabet__glyph,
+  .tantalar-alphabet__entry:hover + .tantalar-alphabet__entry .tantalar-alphabet__glyph,
+  .tantalar-alphabet__entry:has(+ .tantalar-alphabet__entry:hover) .tantalar-alphabet__glyph,
+  .tantalar-alphabet[data-scrubbing] .tantalar-alphabet__entry[data-preview] .tantalar-alphabet__glyph { transform: none; }
+  .tantalar-alphabet__bubble { animation-name: tantalar-alphabet-fade; }
+}
+@keyframes tantalar-alphabet-fade { from { opacity: 0; } }
+
+@media (forced-colors: active) {
+  .tantalar-alphabet__entry[aria-current="true"] { outline: 1px solid CanvasText; }
+  .tantalar-alphabet__entry[aria-disabled="true"] { color: GrayText; }
+}

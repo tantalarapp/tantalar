@@ -4,7 +4,7 @@
  * over the supervisor's control channel; `runPlugin` implements that framing
  * so a plugin author never touches protocol code.
  */
-import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
 import {
   PROTOCOL_VERSION,
   validateManifest,
@@ -23,14 +23,14 @@ export interface PluginContext {
   /** Invoke a required capability provided by another plugin or core. */
   invoke(capability: string, operation: string, payload: Record<string, unknown>): Promise<unknown>;
   /**
-   * Phase 2 auth introspection (mcp-server.md §3): validate a presented API
+   * Auth introspection (mcp-server.md §3): validate a presented API
    * key and learn its identity + scopes. Raw keys are never returned or
    * logged by core; this call exists precisely to avoid DB access in plugins.
    */
   introspectApiKey(key: string): Promise<{ valid: boolean; identity: string; scopes: string[] }>;
   log(level: "debug" | "info" | "warn" | "error", message: string): void;
   /**
-   * Wave 3 (TAN-013) durable storage bridge. Documents live in core's
+   * Durable storage bridge. Documents live in core's
    * database under this plugin's id, so state survives restarts and crash
    * recovery. Plugins never receive a database handle — only these calls.
    */
@@ -41,6 +41,25 @@ export interface PluginContext {
   };
 }
 
+export type ImportProgressPhase = "hashing" | "copying" | "verifying" | "recycling";
+
+/** Absolute bytes done in the current phase; bytes restart when the phase changes. */
+export interface ImportProgress {
+  phase: ImportProgressPhase;
+  bytes: number;
+  totalBytes: number;
+}
+
+/**
+ * Optional third handler argument. Reports are ephemeral control frames bound
+ * to the running call: core keeps them in memory only and never persists them.
+ */
+export type ReportProgress = (progress: ImportProgress) => void;
+
+const PROGRESS_PHASES: readonly ImportProgressPhase[] = ["hashing", "copying", "verifying", "recycling"];
+/** Minimum gap between frames in one phase; phase starts and completion always send. */
+const PROGRESS_FRAME_INTERVAL_MS = 1000;
+
 export interface PluginDefinition {
   manifest: PluginManifest;
   /** Called once after handshake when the plugin mounts. */
@@ -48,12 +67,41 @@ export interface PluginDefinition {
   /** Called on unmount; must release everything mount acquired. */
   unmount(ctx: PluginContext): Promise<void> | void;
   /** Capability invocation handlers keyed by capability name. */
-  handlers?: Record<string, (operation: string, payload: Record<string, unknown>) => Promise<unknown>>;
+  handlers?: Record<
+    string,
+    (operation: string, payload: Record<string, unknown>, reportProgress?: ReportProgress) => Promise<unknown>
+  >;
   /**
    * Event delivery callback for plugins that declare `subscriptions`.
    * Return value is ignored; throwing marks the delivery failed.
    */
   onEventDelivery?: (envelope: Record<string, unknown>) => Promise<void> | void;
+}
+
+type CapabilityHandler = NonNullable<PluginDefinition["handlers"]>[string];
+
+/**
+ * Add the `revision` operation to a handler that answers from its own memory.
+ * While the revision is the same, the `reads` operations give the same answers.
+ * Any other operation can change memory before it saves, emits or fails, so the
+ * revision is null while one runs and new when it ends. A new process never
+ * repeats a revision.
+ */
+export function withRevision(reads: readonly string[], handler: CapabilityHandler): CapabilityHandler {
+  const epoch = randomUUID();
+  let running = 0;
+  let finished = 0;
+  return async (operation, payload, reportProgress) => {
+    if (operation === "revision") return { revision: running > 0 ? null : `${epoch}:${finished}` };
+    if (reads.includes(operation)) return handler(operation, payload, reportProgress);
+    running++;
+    try {
+      return await handler(operation, payload, reportProgress);
+    } finally {
+      running--;
+      finished++;
+    }
+  };
 }
 
 export function definePlugin(def: PluginDefinition): PluginDefinition {
@@ -107,7 +155,7 @@ export function runPlugin(plugin: PluginDefinition): void {
     invoke: async (capability, operation, payload) => {
       const id = nextId();
       send({ id, op: "invoke", payload: { capability, operation, payload } });
-      const timeout = capability === "dev.tantalar.capability.vpn.network-control" && ["configure", "disconnect", "reconnect"].includes(operation) ? 120_000 : 15_000;
+      const timeout = capability === "dev.tantalar.capability.vpn.network-control" && ["configure", "protect", "disconnect", "reconnect"].includes(operation) ? 120_000 : 15_000;
       const raw = (await waitForResponse(id, timeout)) as
         | { value?: unknown; error?: string }
         | undefined;
@@ -131,8 +179,8 @@ export function runPlugin(plugin: PluginDefinition): void {
       };
     },
     log: (level, message) => {
-      // Fire-and-forget diagnostics; core records them in structured logs.
-      send({ id: nextId(), op: "log", payload: { level, message } });
+      // Fire-and-forget diagnostics; omit id so core does not write a wasted reply.
+      send({ op: "log", payload: { level, message } });
     },
     storage: {
       get: async (key) => {
@@ -150,7 +198,9 @@ export function runPlugin(plugin: PluginDefinition): void {
       put: async (key, doc) => {
         const id = nextId();
         send({ id, op: "storage", payload: { action: "put", key, doc } });
-        await waitForResponse(id);
+        const raw = (await waitForResponse(id)) as { error?: string } | undefined;
+        if (raw && typeof raw === "object" && "error" in raw && raw.error)
+          throw new Error(String(raw.error));
       },
       delete: async (key) => {
         const id = nextId();
@@ -163,10 +213,7 @@ export function runPlugin(plugin: PluginDefinition): void {
     },
   };
 
-  const rl = createInterface({ input: process.stdin });
-  // The owner is gone. Stop sockets immediately; the next owner restores durable checkpoints.
-  rl.on("close", () => process.exit(0));
-  rl.on("line", (line) => {
+  const handleLine = (line: string): void => {
     let msg: IncomingMessage & { result?: unknown };
     try {
       msg = JSON.parse(line);
@@ -213,13 +260,16 @@ export function runPlugin(plugin: PluginDefinition): void {
             if (!handler) {
               send({ id: msg.id, result: { error: `no handler for ${String(capability)}` } });
             } else {
+              const progress = progressReporter(msg.id, send);
               try {
-                const out = await handler(String(operation), (payload as Record<string, unknown>) ?? {});
+                const out = await handler(String(operation), (payload as Record<string, unknown>) ?? {}, progress.report);
+                progress.close();
                 send({ id: msg.id, result: { value: out } });
               } catch (err) {
                 // Typed plugin errors keep their stable code across the
                 // control channel so core can map them onto HTTP statuses;
                 // plain errors pass through as before.
+                progress.close();
                 const e = err as Error & { code?: string };
                 const text = e?.code ? `${e.code}: ${e?.message ?? String(err)}` : (e?.message ?? String(err));
                 send({ id: msg.id, result: { error: text } });
@@ -234,5 +284,71 @@ export function runPlugin(plugin: PluginDefinition): void {
         send({ id: msg.id, result: { error: (err as Error).message } });
       }
     })();
+  };
+
+  let pendingChunks: Buffer[] = [];
+  const emitSlice = (buf: Buffer, start: number, end: number): void => {
+    const trimmedEnd = end > start && buf[end - 1] === 0x0d ? end - 1 : end;
+    handleLine(buf.toString("utf8", start, trimmedEnd));
+  };
+  process.stdin.on("data", (raw: Buffer | string) => {
+    const chunk = typeof raw === "string" ? Buffer.from(raw, "utf8") : raw;
+    let newline = chunk.indexOf(0x0a);
+    if (newline === -1) {
+      if (chunk.length > 0) pendingChunks.push(chunk);
+      return;
+    }
+    let start = 0;
+    if (pendingChunks.length > 0) {
+      pendingChunks.push(chunk.subarray(0, newline));
+      const merged = Buffer.concat(pendingChunks);
+      pendingChunks = [];
+      emitSlice(merged, 0, merged.length);
+      start = newline + 1;
+      newline = chunk.indexOf(0x0a, start);
+    }
+    while (newline !== -1) {
+      emitSlice(chunk, start, newline);
+      start = newline + 1;
+      newline = chunk.indexOf(0x0a, start);
+    }
+    if (start < chunk.length) pendingChunks.push(chunk.subarray(start));
   });
+  // The owner is gone. Stop sockets immediately; the next owner restores durable checkpoints.
+  const onStdinGone = (): void => {
+    if (pendingChunks.length > 0) {
+      const merged = Buffer.concat(pendingChunks);
+      pendingChunks = [];
+      if (merged.length > 0) emitSlice(merged, 0, merged.length);
+    }
+    process.exit(0);
+  };
+  process.stdin.on("end", onStdinGone);
+  process.stdin.on("close", onStdinGone);
+}
+
+/** Throttled progress frames for one call; reports after `close` are dropped. */
+function progressReporter(
+  requestId: string,
+  send: (msg: Record<string, unknown>) => void,
+): { report: ReportProgress; close: () => void } {
+  let open = true;
+  let last: { phase: ImportProgressPhase; bytes: number; totalBytes: number; sentAt: number } | null = null;
+  const report: ReportProgress = (progress) => {
+    if (!open || !progress || typeof progress !== "object") return;
+    const { phase, bytes, totalBytes } = progress;
+    if (!PROGRESS_PHASES.includes(phase)) return;
+    if (!Number.isFinite(bytes) || !Number.isFinite(totalBytes) || bytes < 0 || bytes > totalBytes) return;
+    const now = performance.now();
+    if (last && last.phase === phase) {
+      if (totalBytes !== last.totalBytes || bytes <= last.bytes) return;
+      if (bytes < totalBytes && now - last.sentAt < PROGRESS_FRAME_INTERVAL_MS) return;
+    } else if (last && PROGRESS_PHASES.indexOf(phase) < PROGRESS_PHASES.indexOf(last.phase)) {
+      return;
+    }
+    last = { phase, bytes, totalBytes, sentAt: now };
+    // No top-level id: a frame is not a reply and needs no acknowledgement.
+    send({ op: "progress", payload: { requestId, phase, bytes, totalBytes } });
+  };
+  return { report, close: () => { open = false; } };
 }

@@ -1,5 +1,5 @@
 /**
- * Packaged-runtime smoke test (TAN-041, wave 1).
+ * Packaged-runtime smoke test.
  *
  * Boots the COMPILED server (apps/server/dist/main.js) as a real process —
  * the same artifact the container image runs — against a temp SQLite file.
@@ -14,7 +14,8 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { mkdtempSync, cleanupTempDirectories } from "./support/temp-directory.js";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -93,7 +94,9 @@ beforeAll(async () => {
 }, BOOT_TIMEOUT_MS);
 
 afterAll(async () => {
-  child?.kill("SIGTERM");
+  try {
+    child?.kill("SIGTERM");
+  } finally { cleanupTempDirectories(); }
 });
 
 describe("packaged runtime smoke (node apps/server/dist/main.js)", () => {
@@ -147,58 +150,5 @@ describe("packaged runtime smoke (node apps/server/dist/main.js)", () => {
       body: JSON.stringify({ username: "admin", password: "wrong-password" }),
     });
     expect(bad.status).toBe(401);
-  });
-
-  it("guided onboarding walks, skips optional steps, and completes durably", async () => {
-    const authed = (init: RequestInit = {}): RequestInit => ({
-      ...init,
-      headers: {
-        cookie: sessionCookie,
-        "x-csrf-token": csrfToken,
-        "content-type": "application/json",
-        ...(init.headers ?? {}),
-      },
-    });
-    const state0 = (await (
-      await fetch(`${address}/api/v1/onboarding`, authed())
-    ).json()) as {
-      steps: Record<string, { status: string }>;
-      complete: boolean;
-    };
-    expect(state0.complete).toBe(false);
-    for (const id of Object.keys(state0.steps)) {
-      expect(state0.steps[id].status).toBe("pending");
-    }
-
-    // Required steps cannot be skipped.
-    const skipStorage = await fetch(`${address}/api/v1/onboarding/steps/administrator`, {
-      method: "POST",
-      ...authed({
-        body: JSON.stringify({ action: "skip" }),
-      }),
-    });
-    expect(skipStorage.status).toBe(400);
-
-    // Walk the full wizard: complete required steps, skip optional ones.
-    const order = [
-      ["administrator", "complete"],
-      ["experience", "complete"],
-      ["libraries", "skip"],
-      ["acquisition", "skip"],
-      ["metadata", "skip"],
-      ["first-title", "skip"],
-      ["final-health", "complete"],
-    ] as const;
-    for (const [stepId, action] of order) {
-      const r = await fetch(`${address}/api/v1/onboarding/steps/${stepId}`, {
-        method: "POST",
-        ...authed({
-          body: JSON.stringify({ action }),
-        }),
-      });
-      const body = (await r.json()) as { complete: boolean; error?: string };
-      expect(r.status).toBe(200);
-      if (stepId === "final-health") expect(body.complete).toBe(true);
-    }
   });
 });

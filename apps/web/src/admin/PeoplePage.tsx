@@ -1,11 +1,15 @@
 import { useContext, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Checkbox, Drawer, Group, NativeSelect, PasswordInput, Stack, Tabs, Text, TextInput } from "@mantine/core";
+import { Button, Checkbox, Group, NativeSelect, PasswordInput, Stack, Tabs, Text, TextInput } from "@mantine/core";
 import { api, type UserAccount } from "../api";
 import { CollectionUserContext, DenseGrid, initialExplorerQuery } from "./DenseGrid";
 import { PictureEditor, ProfilePicture } from "../components/ProfilePicture";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
 import { formatShortDate } from "../date";
+import { plural } from "./bulk-actions";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { PageActions } from "../components/PageActions";
+import { PaneFooter, SidePane } from "../components/SidePane";
 import "./people.css";
 
 export function UsersView() {
@@ -35,7 +39,8 @@ export function UsersView() {
   };
   return <Stack gap="md" className="tantalar-people">
     <ActionNotice message={note} title="People" severity={severity} revision={revision} />
-    <Group justify="space-between"><Text c="dimmed">{users.data ? `${users.data.total ?? users.data.users.length} accounts` : "Accounts"}</Text><Button onClick={() => { setCreating(true); setError(null); setRole("viewer"); }}>Add person</Button></Group>
+    <PageActions><Button onClick={() => { setCreating(true); setError(null); setRole("viewer"); }}>Add person</Button></PageActions>
+    <Text size="sm" c="dimmed">{users.data ? plural(users.data.total ?? users.data.users.length, "account") : "Accounts"}</Text>
     {users.isError ? <Stack role="alert"><Text>{users.error.message}</Text><Button variant="default" onClick={() => void users.refetch()}>Retry</Button></Stack> : null}
     <DenseGrid<UserAccount> testId="users-grid" ariaLabel="people" data={users.data?.users ?? []} total={users.data?.total ?? users.data?.users.length ?? 0} onQueryChange={setQuery} loading={users.isFetching}
       defaultView="medium" rowTestId={user => `user-${user.username}`} emptyMessage="No matching people. Adjust your search or add a person."
@@ -49,18 +54,18 @@ export function UsersView() {
         { id: "actions", header: "Actions", size: 130, enableHiding: false, cell: ({ row }) => <Button variant="default" size="compact-sm" onClick={() => setEditing(row.original)}>Manage profile</Button> },
       ]}
     />
-    <Drawer opened={creating} onClose={() => { if (!busy) { setCreating(false); setPassword(""); } }} title="Add person" closeButtonProps={{ "aria-label": "Close add person" }} position="right" size="sm">
+    <SidePane opened={creating} onClose={() => { if (!busy) { setCreating(false); setPassword(""); } }} title="Add person" closeLabel="Close add person" closeDisabled={busy} size="sm">
       <Stack component="form" onSubmit={event => { event.preventDefault(); void create(); }}>
         <TextInput label="Username" autoComplete="off" required maxLength={64} value={username} onChange={event => setUsername(event.currentTarget.value)} />
         <PasswordInput label="Temporary password" autoComplete="new-password" required minLength={8} maxLength={128} value={password} onChange={event => setPassword(event.currentTarget.value)} />
         <NativeSelect label="Access level" value={role} onChange={event => setRole(event.currentTarget.value as "admin" | "viewer")} data={[{ value: "viewer", label: "Viewer" }, { value: "admin", label: "Administrator" }]} />
         {error ? <Text role="alert" c="var(--tantalar-color-danger)">{error}</Text> : null}
-        <Button type="submit" loading={busy}>Create account</Button>
+        <PaneFooter><Button variant="default" disabled={busy} onClick={() => { setCreating(false); setPassword(""); }}>Cancel</Button><Button type="submit" loading={busy}>Create account</Button></PaneFooter>
       </Stack>
-    </Drawer>
-    <Drawer opened={editing !== null} onClose={() => setEditing(null)} title={editing ? `Manage ${editing.username}` : "Manage person"} closeButtonProps={{ "aria-label": "Close profile" }} position="right" size="md">
+    </SidePane>
+    <SidePane opened={editing !== null} onClose={() => setEditing(null)} title={editing ? `Manage ${editing.username}` : "Manage person"} closeLabel="Close profile">
       {editing ? <PersonEditor key={editing.id} user={editing} ownAccount={actorId === editing.id} onUpdate={setEditing} /> : null}
-    </Drawer>
+    </SidePane>
   </Stack>;
 }
 
@@ -104,10 +109,20 @@ function PersonEditor({ user, ownAccount, onUpdate }: { user: UserAccount; ownAc
           <PasswordInput label="New password" autoComplete="new-password" minLength={8} maxLength={128} required value={password} onChange={event => setPassword(event.currentTarget.value)} />
           <Text size="sm" c="dimmed">Resetting the password signs out existing sessions.</Text><Button variant="default" type="submit" disabled={password.length < 8} loading={busy}>Reset password</Button>
         </Stack>
-        <Button variant="default" disabled={busy} onClick={() => setConfirmation("revoke")}>Sign out all sessions</Button>
-        {user.active === false ? <Button variant="default" loading={busy} onClick={() => void act(() => api.setUserActive(user.id, true), "Account reactivated.", { active: true })}>Reactivate account</Button> : <Button variant="default" disabled={ownAccount || busy} onClick={() => setConfirmation("deactivate")}>Deactivate account</Button>}
+        <Button variant="default" disabled={busy} onClick={() => { setNote(null); setConfirmation("revoke"); }}>Sign out all sessions</Button>
+        {user.active === false ? <Button variant="default" loading={busy} onClick={() => void act(() => api.setUserActive(user.id, true), "Account reactivated.", { active: true })}>Reactivate account</Button> : <Button variant="default" disabled={ownAccount || busy} onClick={() => { setNote(null); setConfirmation("deactivate"); }}>Deactivate account</Button>}
         {ownAccount ? <Text size="xs" c="dimmed">You cannot deactivate your own account.</Text> : null}
-        {confirmation ? <Stack role="region" aria-label="Confirm account action" className="tantalar-people__confirmation"><Text>{confirmation === "deactivate" ? "This account will lose access. Watch history and settings will be kept." : "All active sessions for this account will be signed out."}</Text><Group><Button variant="default" disabled={busy} onClick={() => setConfirmation(null)}>Cancel</Button><Button loading={busy} onClick={() => void (confirmation === "deactivate" ? act(() => api.setUserActive(user.id, false), "Account deactivated.", { active: false }) : act(() => api.revokeUserSessions(user.id), "All sessions signed out."))}>Confirm {confirmation === "deactivate" ? "deactivation" : "sign out"}</Button></Group></Stack> : null}
+        <ConfirmDialog
+          opened={confirmation !== null}
+          title={confirmation === "deactivate" ? `Deactivate ${user.username}?` : `Sign out all sessions for ${user.username}?`}
+          confirmLabel={confirmation === "deactivate" ? "Confirm deactivation" : "Confirm sign out"}
+          busy={busy}
+          error={severity === "error" ? note : undefined}
+          onCancel={() => setConfirmation(null)}
+          onConfirm={() => void (confirmation === "deactivate" ? act(() => api.setUserActive(user.id, false), "Account deactivated.", { active: false }) : act(() => api.revokeUserSessions(user.id), "All sessions signed out."))}
+        >
+          {confirmation === "deactivate" ? "This account loses access. Tantalar keeps its watch history and settings." : "Tantalar signs out every active session for this account. The person must sign in again."}
+        </ConfirmDialog>
       </Stack></Tabs.Panel>
     </Tabs>
   </Stack>;

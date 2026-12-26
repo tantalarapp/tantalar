@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, cleanupTempDirectories } from "./support/temp-directory.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrate, openDatabase, type Db } from "@tantalar/db";
@@ -18,7 +18,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await db.destroy();
+  try {
+    await db.destroy();
+  } finally { cleanupTempDirectories(); }
 });
 
 describe("scheduler persistence and idempotency", () => {
@@ -99,5 +101,71 @@ describe("scheduler persistence and idempotency", () => {
     intervalScheduler.stop();
     expect(errors).toHaveLength(1);
     expect(String((errors[0] as Error).message)).toContain("expected scheduler failure");
+  });
+
+  it("runs a due job once after the job that holds its resource, and runs other jobs meanwhile", async () => {
+    const busy = new Scheduler(db, 1000);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const runs: string[] = [];
+    const declare = (key: string, resource: string, work: () => Promise<void> | void) =>
+      busy.declareJob("test.busy", key, "every 6h", async () => { runs.push(key); await work(); }, { resource });
+    const wanted = await declare("wanted-search", "acquisition-search", () => held);
+    const upgrade = await declare("upgrade-search", "acquisition-search", () => undefined);
+    const other = await declare("other", "other", () => undefined);
+    const due = (...keys: string[]) => db.updateTable("scheduler_jobs").set({ nextRunAt: "2020-01-01T00:00:00Z" }).where("jobKey", "in", keys).execute();
+    await due(wanted);
+    const first = busy.tick();
+    while (!runs.length) await new Promise((resolve) => setTimeout(resolve, 5));
+
+    await due(upgrade, other);
+    await busy.tick();
+    await busy.tick();
+    expect(runs).toEqual(["wanted-search", "other"]);
+    // "Run now" cannot use the busy resource either, and does not move the scheduled run.
+    await busy.runNow(upgrade);
+
+    release();
+    await first;
+    await busy.tick();
+    await busy.tick();
+    expect(runs).toEqual(["wanted-search", "other", "upgrade-search"]);
+    const { runs: history } = await busy.listRuns(upgrade);
+    expect(history.map((run) => [run.trigger, run.state])).toEqual([["scheduled", "succeeded"], ["manual", "blocked"]]);
+    const row = await db.selectFrom("scheduler_jobs").select("nextRunAt").where("jobKey", "=", upgrade).executeTakeFirstOrThrow();
+    expect(Date.parse(row.nextRunAt!)).toBeGreaterThan(Date.now() + 5 * 3_600_000);
+  });
+
+  it("ends a run whose start was saved while the database reported an error, and runs the job again", async () => {
+    let breaks = false;
+    // The connection ends after the write, so the row is saved and the caller gets an error.
+    const flaky = new Proxy(db, { get(target, key) {
+      const value = Reflect.get(target, key) as unknown;
+      if (key !== "insertInto" || !breaks) return typeof value === "function" ? value.bind(target) : value;
+      return (table: "scheduler_runs") => ({ values: (row: never) => ({ execute: async () => {
+        await target.insertInto(table).values(row).execute();
+        breaks = false;
+        throw new Error("Connection terminated unexpectedly");
+      } }) });
+    } });
+    const server = new Scheduler(flaky, 1000);
+    let runs = 0;
+    const job = await server.declareJob("core.library.films", "scan", "every 6h", () => { runs += 1; });
+    await db.updateTable("scheduler_jobs").set({ nextRunAt: "2020-01-01T00:00:00Z" }).where("jobKey", "=", job).execute();
+    breaks = true;
+    await expect(server.tick()).rejects.toThrow("Connection terminated");
+    expect(runs).toBe(0);
+    await server.tick();
+    await server.tick();
+    expect(runs).toBe(1);
+    // A run that stays "running" makes the library busy for file work until the next start of the server.
+    // Runs of the same millisecond have no fixed order.
+    const states = async () => (await server.listRuns(job)).runs.map((run) => run.state).sort();
+    expect(await states()).toEqual(["failed", "succeeded"]);
+    // "Run now" ends such a run too, and starts.
+    breaks = true;
+    await expect(server.runNow(job)).rejects.toThrow("Connection terminated");
+    await server.runNow(job);
+    expect(await states()).toEqual(["failed", "failed", "succeeded", "succeeded"]);
   });
 });

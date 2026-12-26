@@ -1,7 +1,6 @@
 // Tantalar plugin contract — canonical protobuf IDL (ADR-0004).
 // PROTOCOL_VERSION: 1. Breaking changes to any message or service below
-// require a major bump of protocolVersion and a compatibility shim window
-// (phase-2-plugin-sdk.md, "Rollback / migration notes").
+// require a major bump of protocolVersion and a compatibility shim window.
 syntax = "proto3";
 
 package tantalar.plugin.v1;
@@ -106,7 +105,7 @@ service EventBusStream {
   rpc Stream(stream AckDelivery) returns (stream EventDelivery);
 }
 
-// ---- Auth introspection (Phase 2) -------------------------------------------
+// ---- Auth introspection -------------------------------------------
 
 message IntrospectRequest {
   string api_key = 1;        // raw presented credential; never logged
@@ -123,7 +122,7 @@ service AuthIntrospection {
   rpc Introspect(IntrospectRequest) returns (IntrospectResponse);
 }
 
-// ---- Control service (stdio framing in Phase 1/2; gRPC transport later) ------
+// ---- Control service (stdio framing; gRPC transport later) ------
 // Each op maps 1:1 to the newline-delimited JSON messages on the control pipe:
 //   handshake -> HelloRequest/HelloResponse
 //   mount     -> MountRequest/MountResponse

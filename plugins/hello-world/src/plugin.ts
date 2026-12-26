@@ -1,5 +1,5 @@
 /**
- * Hello-world plugin (Phase 1 exit fixture).
+ * Hello-world plugin (test fixture).
  * Out-of-process: speaks the gRPC contract over a Unix socket or loopback TCP.
  * Provides dev.tantalar.capability.hello.greet; subscribes to nothing.
  */
@@ -37,7 +37,7 @@ const plugin: PluginDefinition = definePlugin({
 });
 
 // ---- transport: newline-delimited JSON-RPC-ish over stdin/stdout ----------
-// The supervisor spawns this process with a control pipe; Phase 1 uses stdio
+// The supervisor spawns this process with a control pipe; the transport uses stdio
 // framing for the handshake and gRPC-equivalent messages. Kept deliberately
 // simple: each line is a JSON message, responses carry the request id.
 
@@ -62,7 +62,7 @@ async function main(): Promise<void> {
       send({ id: nextId(), op: "emit", payload: { type, payload, ...opts } });
     },
     invoke: async (capability: string, operation: string, payload: Record<string, unknown>) => {
-      // Phase 1: capability invocation from plugin side goes over the same pipe.
+      // Capability invocation from plugin side goes over the same pipe.
       const id = nextId();
       send({ id, op: "invoke", payload: { capability, operation, payload } });
       return await waitForResponse(id);

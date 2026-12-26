@@ -111,6 +111,51 @@ describe("My activity", () => {
     });
   });
 
+  it("keeps zero-progress rows out of In progress, as Continue watching does", async () => {
+    // A title at "0 sec" must not show Resume.
+    // An opened-but-not-played title, or a Play again restart, saves position 0.
+    const ZERO = { ...IN_PROGRESS, fileId: "movie-zero", title: "1917", positionMs: 0 };
+    vi.mocked(api.history).mockResolvedValue({ history: [ZERO, IN_PROGRESS] });
+    renderPage();
+
+    expect(await screen.findByTestId("activity-row-movie-in-progress")).toBeTruthy();
+    expect(screen.queryByTestId("activity-row-movie-zero")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Resume 1917" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "History" }));
+    expect(screen.queryByTestId("activity-row-movie-zero")).toBeNull();
+  });
+
+  it("shows the empty state when the only rows have no progress", async () => {
+    vi.mocked(api.history).mockResolvedValue({ history: [{ ...IN_PROGRESS, positionMs: 0 }] });
+    renderPage();
+
+    expect(await screen.findByRole("heading", { name: "Nothing watched yet" })).toBeTruthy();
+  });
+
+  it("shows library proxy artwork from the history response", async () => {
+    const proxied = { ...IN_PROGRESS, artworkUrl: "/api/v1/library/movie-in-progress/artwork/poster" };
+    vi.mocked(api.history).mockResolvedValue({ history: [proxied] });
+    renderPage();
+
+    const artwork = await screen.findByTestId("activity-artwork-movie-in-progress");
+    expect(artwork.getAttribute("src")).toBe(`${window.location.origin}/api/v1/library/movie-in-progress/artwork/poster`);
+  });
+
+  it("does not load artwork from other hosts or paths", async () => {
+    const unsafe = [
+      { ...IN_PROGRESS, fileId: "a", artworkUrl: "https://evil.invalid/p.jpg" },
+      { ...IN_PROGRESS, fileId: "b", artworkUrl: "http://image.tmdb.org/t/p/w342/p.jpg" },
+      { ...IN_PROGRESS, fileId: "c", artworkUrl: "/api/v1/users/me" },
+      { ...IN_PROGRESS, fileId: "d", artworkUrl: "javascript:alert(1)" },
+    ];
+    vi.mocked(api.history).mockResolvedValue({ history: unsafe });
+    renderPage();
+
+    for (const entry of unsafe) {
+      expect(await screen.findByTestId(`activity-artwork-fallback-${entry.fileId}`)).toBeTruthy();
+    }
+  });
+
   it("falls back locally when allowed artwork fails", async () => {
     vi.mocked(api.history).mockResolvedValue({ history: [COMPLETED] });
     renderPage();
@@ -126,7 +171,6 @@ describe("My activity", () => {
     renderPage();
 
     expect(await screen.findByRole("heading", { name: "Nothing watched yet" })).toBeTruthy();
-    expect(screen.getByText("Start something from Home or your library.")).toBeTruthy();
   });
 
   it("shows a retryable error without exposing an admin activity view", async () => {

@@ -1,0 +1,181 @@
+name: Packages
+
+# Builds the downloads for macOS, Windows and Linux. Then it installs, updates
+# and removes each one on its own system. It publishes nothing.
+# It runs as a part of a release, or by hand. It does not run for each push.
+on:
+  workflow_call:
+    secrets:
+      APPLE_CERTIFICATE: { required: false }
+      APPLE_CERTIFICATE_PASSWORD: { required: false }
+      APPLE_SIGNING_IDENTITY: { required: false }
+      APPLE_API_ISSUER: { required: false }
+      APPLE_API_KEY: { required: false }
+      APPLE_API_KEY_FILE: { required: false }
+  workflow_dispatch:
+    inputs:
+      systems:
+        description: Systems to build and test
+        type: choice
+        options: [windows, all]
+        default: windows
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm --filter @tantalar/web run build
+      - name: Build the packages
+        run: |
+          for target in linux-x64 linux-arm64 darwin-universal win32-x64; do
+            node packaging/build.mjs "$target" artifacts/packages
+          done
+          # An archive keeps the permissions and is much faster than 5,000 files.
+          for target in darwin-universal win32-x64; do
+            tar -czf "artifacts/packages/server-$target.tar.gz" -C artifacts/packages "server-$target"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-linux
+          path: artifacts/packages/tantalar-linux-*.tar.gz
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: servers
+          path: artifacts/packages/server-*.tar.gz
+          compression-level: 0
+          retention-days: 1
+
+  linux:
+    needs: build
+    if: inputs.systems != 'windows'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-linux
+          path: release
+      - name: Use the package
+        run: |
+          mkdir "$RUNNER_TEMP/server"
+          tar -xzf "release/tantalar-linux-${{ matrix.arch }}.tar.gz" -C "$RUNNER_TEMP/server"
+          "$RUNNER_TEMP/server/runtime/node" packaging/test-package.mjs "$RUNNER_TEMP/server"
+      - name: Install, update and remove it as a normal user and as root
+        run: |
+          (cd release && sha256sum tantalar-linux-* > SHA256SUMS)
+          # A runner has no login session. This starts the services of the user.
+          sudo loginctl enable-linger "$USER"
+          sleep 5
+          packaging/test-install.sh release
+          sudo CI=true packaging/test-install.sh release
+
+  desktop:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(inputs.systems == 'windows' && '["windows"]' || '["macos", "windows"]') }}
+    runs-on: ${{ matrix.system == 'macos' && 'macos-15' || 'windows-2025' }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      SERVER: ${{ matrix.system == 'macos' && 'server-darwin-universal' || 'server-win32-x64' }}
+      FILE: ${{ matrix.system == 'macos' && 'Tantalar-mac.dmg' || 'Tantalar-windows.exe' }}
+      HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: servers
+          path: packages
+      - run: tar -xzf "packages/$SERVER.tar.gz" -C packages
+      - name: Use the package
+        run: node packaging/test-package.mjs "packages/$SERVER"
+      - name: Prepare the Apple signature
+        if: matrix.system == 'macos' && env.HAS_APPLE_CERTIFICATE == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_FILE: ${{ secrets.APPLE_API_KEY_FILE }}
+          SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          API_KEY: ${{ secrets.APPLE_API_KEY }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -t 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          base64 --decode <<< "$APPLE_CERTIFICATE" > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -k "$keychain" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          printf '%s' "$APPLE_API_KEY_FILE" > "$RUNNER_TEMP/notary.p8"
+          {
+            echo "APPLE_SIGNING_IDENTITY=$SIGNING_IDENTITY"
+            echo "APPLE_API_ISSUER=$API_ISSUER"
+            echo "APPLE_API_KEY=$API_KEY"
+            echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/notary.p8"
+          } >> "$GITHUB_ENV"
+      - name: Build the app
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
+          node packaging/build-desktop.mjs packages
+          mkdir release
+          mv "packages/$FILE" release/
+          cd release
+          if [ "$RUNNER_OS" = macOS ]; then shasum -a 256 *; else sha256sum --text *; fi | tee SHA256SUMS
+      # These apps trust a test key. They are only for the next step, and no job uploads them.
+      - name: Build two test apps that can update (Windows)
+        if: matrix.system == 'windows'
+        run: |
+          for one in old new; do
+            mkdir -p "button/$one"
+            cp -r "packages/$SERVER" "button/$one/"
+            node packaging/test-release.mjs patch "button/$one/$SERVER" button/key $([ "$one" = old ] || echo 999.0.0)
+            node packaging/build-desktop.mjs "button/$one"
+            rm -r "button/$one/$SERVER"
+          done
+          mkdir button/wrong-key button/older
+          cp "button/new/$FILE" button/wrong-key/
+          cp "button/new/$FILE" button/older/
+          node packaging/test-release.mjs sign button/new button/key 999.0.0
+          node packaging/test-release.mjs sign button/wrong-key button/other-key 999.0.0
+          node packaging/test-release.mjs sign button/older button/key 0.0.0
+      - name: Install, update and remove it (macOS)
+        if: matrix.system == 'macos'
+        run: packaging/test-install.sh release
+      - name: Install, update and remove it (Windows)
+        if: matrix.system == 'windows'
+        shell: powershell
+        run: packaging/test-install.ps1 release button
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.system }}
+          path: release/${{ env.FILE }}
+          compression-level: 0
+          retention-days: 7

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { signIn } from "./helpers";
 
-test("release action feedback stays in notifications on desktop and mobile", async ({ page }) => {
+test("release action failure shows beside the grid and success goes to the activity panel", async ({ page }) => {
   await page.route("**/api/v1/users/*/ui-preferences", route => route.fulfill({ json: { preferences: {} } }));
   await page.route("**/api/v1/acquisition/managed/movie/movie-notice", route => route.fulfill({ json: {
     item: { id: "movie-notice", kind: "movie", title: "Observatory", year: 2026, monitored: true, episodes: [], tags: [] }, files: [],
@@ -21,12 +21,12 @@ test("release action feedback stays in notifications on desktop and mobile", asy
     await page.setViewportSize({ width, height: 900 });
     await expect(grid.getByRole("button", { name: "Grab", exact: true })).toBeVisible();
     await grid.getByRole("button", { name: "Grab", exact: true }).scrollIntoViewIfNeeded();
-    const before = await grid.evaluate(element => (element as HTMLElement).offsetTop);
     await grid.getByRole("button", { name: "Grab", exact: true }).click();
-    const notice = page.locator("article.tantalar-notice").filter({ hasText: "Download failed" });
+    const notice = page.getByTestId("inline-notice").filter({ hasText: "Download failed" });
     await expect(notice).toHaveAttribute("role", "alert");
     await expect(notice).toContainText("The indexer could not provide the release file.");
-    expect(await grid.evaluate(element => (element as HTMLElement).offsetTop)).toBe(before);
+    await expect(notice).toBeInViewport();
+    await expect(page.locator("article.tantalar-notice")).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: `../artifacts/release-notification-${width}.png`, animations: "disabled" });
     await notice.getByRole("button", { name: "Dismiss Download failed" }).click();
@@ -34,5 +34,8 @@ test("release action feedback stays in notifications on desktop and mobile", asy
   }
   fail = false;
   await grid.getByRole("button", { name: "Grab", exact: true }).click();
-  await expect(page.locator("article.tantalar-notice").filter({ hasText: "Release queued." })).toHaveAttribute("role", "status");
+  await expect(page.getByTestId("activity-unread")).toBeVisible();
+  await page.getByTestId("activity-indicator").click();
+  await expect(page.getByTestId("activity-panel")).toContainText("Release queued.");
+  await expect(page.getByTestId("inline-notice")).toHaveCount(0);
 });

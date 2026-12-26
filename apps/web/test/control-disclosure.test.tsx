@@ -58,22 +58,24 @@ function NavigationHarness({ initialArea = "overview", initialChild }: { initial
 }
 
 describe("Control navigation disclosures", () => {
-  it("opens an inactive group at its canonical default and lets the active group collapse", () => {
+  it("toggles a group heading without a route change and navigates only from its pages", () => {
     render(<NavigationHarness />);
     const acquisition = screen.getByTestId("control-nav-acquisition");
     const acquisitionChildren = document.getElementById("control-nav-acquisition-children")!;
-    expect(productCss).toMatch(/\.tantalar-nav-children\[hidden\]\s*\{[^}]*display:\s*none/);
     expect(acquisition.getAttribute("aria-expanded")).toBe("false");
     expect(acquisitionChildren.hidden).toBe(true);
     expect(getComputedStyle(acquisitionChildren).display).toBe("none");
     expect(screen.queryByRole("button", { name: "Indexers" })).toBeNull();
 
     fireEvent.click(acquisition);
-    expect(screen.getByTestId("route").textContent).toBe("acquisition/indexers");
+    expect(screen.getByTestId("route").textContent).toBe("overview/root");
     expect(acquisition.getAttribute("aria-expanded")).toBe("true");
     expect(acquisitionChildren.hidden).toBe(false);
     expect(getComputedStyle(acquisitionChildren).display).not.toBe("none");
     expect(screen.getByRole("button", { name: "Indexers" })).toBeTruthy();
+    expect(screen.getByTestId("control-nav-acquisition-indexers").hasAttribute("aria-current")).toBe(false);
+    fireEvent.click(screen.getByTestId("control-nav-acquisition-indexers"));
+    expect(screen.getByTestId("route").textContent).toBe("acquisition/indexers");
     expect(screen.getByTestId("control-nav-acquisition-indexers").getAttribute("aria-current")).toBe("page");
 
     const routeBeforeCollapse = screen.getByTestId("route").textContent;
@@ -83,6 +85,20 @@ describe("Control navigation disclosures", () => {
     expect(acquisitionChildren.hidden).toBe(true);
     expect(getComputedStyle(acquisitionChildren).display).toBe("none");
     expect(screen.queryByRole("button", { name: "Indexers" })).toBeNull();
+  });
+
+  it("toggles every group heading, also the one of the current page, without leaving the page", () => {
+    render(<NavigationHarness initialArea="audit" initialChild="trace" />);
+    for (const group of ["media", "acquisition", "integrations", "audit", "system"]) {
+      const heading = screen.getByTestId(`control-nav-${group}`);
+      const before = heading.getAttribute("aria-expanded");
+      fireEvent.click(heading);
+      expect(heading.getAttribute("aria-expanded")).not.toBe(before);
+      expect(screen.getByTestId("route").textContent).toBe("audit/trace");
+    }
+    // Pages without children stay direct links.
+    fireEvent.click(screen.getByTestId("control-nav-jobs"));
+    expect(screen.getByTestId("route").textContent).toBe("jobs/root");
   });
 
   it("opens and selects a deep-linked child", () => {
@@ -100,8 +116,6 @@ describe("Control overview", () => {
       </MantineProvider>,
     );
     expect(screen.getAllByRole("heading", { name: "Overview" })).toHaveLength(1);
-    expect(screen.queryByText("Administration console")).toBeNull();
-    expect(screen.queryByText("Configure the server without leaving the product")).toBeNull();
     expect(screen.getByText("System status dashboard")).toBeTruthy();
   });
 });

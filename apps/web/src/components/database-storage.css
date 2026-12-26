@@ -1,0 +1,12 @@
+/* Database storage problems. Spacing uses the 4px token unit; colour uses the theme tokens only. */
+.tantalar-storage-issues {
+  --storage-unit: var(--tantalar-space-unit, 4px);
+  display: grid;
+  gap: calc(var(--storage-unit) * 3);
+  margin: calc(var(--storage-unit) * 2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.tantalar-storage-issues li { display: grid; gap: var(--storage-unit); min-width: 0; }
+.tantalar-storage-issues__message { color: var(--tantalar-color-text, #eef0f6); font-weight: 500; overflow-wrap: anywhere; }
+.tantalar-storage-issues__remedy { color: var(--tantalar-color-text-dimmed, #9aa0b4); line-height: 1.45; overflow-wrap: anywhere; }

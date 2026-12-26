@@ -1,0 +1,26 @@
+/* Two selects side by side; one column on narrow screens. Spacing on the 4px unit. */
+.tantalar-library-defaults__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 16px;
+  margin-top: 12px;
+  max-width: 640px;
+}
+
+.tantalar-library-defaults__field {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  min-width: 0;
+}
+
+/* The live region exists from the start, so screen readers announce a result. Empty, it has no height. */
+.tantalar-library-defaults__status:empty {
+  margin-top: -4px;
+}
+
+/* A save is running: the select keeps focus but takes no change. */
+.tantalar-library-defaults__field select[aria-disabled="true"] {
+  cursor: progress;
+  opacity: 0.7;
+}

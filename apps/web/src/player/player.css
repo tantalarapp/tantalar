@@ -1,0 +1,282 @@
+/* Full-window player. The picture fills the window. A top bar (back and title)
+   and the transport float over it and hide together when playback is idle.
+   The transport scrim uses the Media glass level (media/media.css): solid is
+   opaque, frosted and clear blur the picture. A gradient above it softens its top edge. */
+.tantalar-player {
+  --player-unit: var(--tantalar-space-unit, 4px);
+  --player-text: var(--tantalar-color-media-text, #eef0f6);
+  --player-overlay: var(--tantalar-color-media-overlay, #10121a);
+  --player-accent: var(--tantalar-color-media-accent, #80b4ff);
+  --player-surface: var(--tantalar-color-media-surface, #222634);
+  --player-ease: var(--tantalar-media-ease, cubic-bezier(0.23, 1, 0.32, 1));
+  --player-gutter: calc(var(--player-unit) * 6);
+  position: relative; height: 100dvh; min-width: 0; overflow: hidden;
+  background: var(--tantalar-color-media-bg, #000000); color: var(--player-text);
+}
+.tantalar-page-container--immersive.mantine-Container-root { padding: 0; max-width: none; }
+
+.tantalar-player__surface {
+  container-type: inline-size;
+  position: relative; display: flex; align-items: center; justify-content: center;
+  width: 100%; height: 100%; overflow: hidden; background: var(--tantalar-color-media-bg, #000000);
+}
+.tantalar-player__surface video { width: 100%; height: 100%; object-fit: contain; }
+.tantalar-player__surface[data-idle="true"] { cursor: none; }
+
+/* Top bar: back and title. */
+.tantalar-player__top {
+  position: absolute; inset: 0 0 auto; z-index: 1;
+  display: flex; align-items: center; gap: calc(var(--player-unit) * 3);
+  padding: calc(var(--player-unit) * 4) var(--player-gutter) calc(var(--player-unit) * 12);
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--player-overlay) 78%, transparent), color-mix(in srgb, var(--player-overlay) 40%, transparent) 55%, transparent);
+  color: var(--player-text);
+  pointer-events: none;
+  transition: opacity 200ms var(--player-ease), transform 200ms var(--player-ease);
+}
+.tantalar-player__top > * { pointer-events: auto; }
+.tantalar-player__titles { display: flex; flex-direction: column; gap: calc(var(--player-unit) / 2); min-width: 0; }
+.tantalar-player__heading.mantine-Title-root {
+  margin: 0; color: var(--player-text);
+  font-size: calc(var(--tantalar-font-size-base, 15px) * 20 / 15); font-weight: 600; line-height: 1.2;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tantalar-player__summary-row { display: flex; align-items: center; gap: calc(var(--player-unit) * 2); min-width: 0; }
+.tantalar-player__summary.mantine-Text-root {
+  margin: 0; color: color-mix(in srgb, var(--player-text) 74%, transparent);
+  font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); font-variant-numeric: tabular-nums;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* Transport. */
+.tantalar-player__controls {
+  position: absolute; inset: auto 0 0; z-index: 1;
+  padding: calc(var(--player-unit) * 2) var(--player-gutter) calc(var(--player-unit) * 4);
+  color: var(--player-text);
+  transition: opacity 200ms var(--player-ease), transform 200ms var(--player-ease);
+}
+/* An open menu covers the waiting and failure notice. */
+.tantalar-player__controls:has([aria-expanded="true"]) { z-index: 2; }
+/* Fade the glass alone so menus above the timeline keep their contrast. */
+.tantalar-player__controls::before {
+  --fade-height: calc(var(--player-unit) * 16);
+  content: ""; position: absolute; inset: calc(-1 * var(--fade-height)) 0 0; z-index: -1; pointer-events: none;
+  background-color: color-mix(in srgb, var(--player-overlay) max(70%, var(--media-glass-fill, 80%)), transparent);
+  -webkit-backdrop-filter: var(--media-glass-filter, none);
+  backdrop-filter: var(--media-glass-filter, none);
+  mask-image: linear-gradient(to bottom, transparent, black var(--fade-height));
+}
+.tantalar-player__controls[data-hidden="true"] { opacity: 0; transform: translateY(calc(var(--player-unit) * 2)); pointer-events: none; }
+.tantalar-player__top[data-hidden="true"] { opacity: 0; transform: translateY(calc(var(--player-unit) * -2)); }
+.tantalar-player__top[data-hidden="true"] > * { pointer-events: none; }
+.tantalar-player__controls:has(:focus-visible) { opacity: 1; transform: none; pointer-events: auto; }
+.tantalar-player__surface:has(.tantalar-player__controls :focus-visible) .tantalar-player__top { opacity: 1; transform: none; }
+
+.tantalar-player__timeline { display: flex; align-items: center; margin-bottom: var(--player-unit); }
+.tantalar-player__timeline input { flex: 1; min-width: 0; }
+.tantalar-player__transport { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: calc(var(--player-unit) * 2); }
+.tantalar-player__cluster { display: flex; align-items: center; gap: var(--player-unit); min-width: 0; }
+.tantalar-player__cluster--center { gap: calc(var(--player-unit) * 3); }
+.tantalar-player__cluster--end { justify-content: flex-end; }
+.tantalar-player__timer {
+  flex-shrink: 0; margin-inline-start: calc(var(--player-unit) * 2); white-space: nowrap;
+  font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); font-variant-numeric: tabular-nums;
+  color: var(--player-text); background: transparent;
+}
+
+.tantalar-player__controls input[type="range"] {
+  -webkit-appearance: none; appearance: none; height: calc(var(--player-unit) * 6); margin: 0;
+  background: transparent; cursor: pointer; accent-color: var(--player-accent);
+}
+.tantalar-player__controls .tantalar-player__volume { width: calc(var(--player-unit) * 20); min-width: 0; }
+.tantalar-player__controls input[type="range"]:disabled { cursor: default; opacity: 0.5; }
+.tantalar-player__controls input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--player-accent) var(--seek, 0%), color-mix(in srgb, var(--player-text) 26%, transparent) var(--seek, 0%));
+}
+.tantalar-player__controls input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 0; border-radius: 50%;
+  background: var(--player-text); box-shadow: 0 1px 3px rgb(0 0 0 / 40%); transition: transform 120ms ease-out;
+}
+.tantalar-player__controls input[type="range"]:is(:hover, :active, :focus-visible)::-webkit-slider-thumb { transform: scale(1.2); }
+.tantalar-player__controls input[type="range"]::-moz-range-track { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--player-text) 26%, transparent); }
+.tantalar-player__controls input[type="range"]::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--player-accent); }
+.tantalar-player__controls input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--player-text); }
+
+.tantalar-player__button {
+  position: relative; display: grid; place-items: center; flex-shrink: 0;
+  width: calc(var(--player-unit) * 11); height: calc(var(--player-unit) * 11); padding: calc(var(--player-unit) * 2);
+  border: 0; border-radius: 50%; color: var(--player-text); background: transparent; cursor: pointer;
+  transition: background-color 120ms ease-out, transform 120ms ease-out;
+}
+.tantalar-player__button:hover, .tantalar-player__button[aria-expanded="true"] { background: color-mix(in srgb, var(--player-text) 12%, transparent); }
+.tantalar-player__button:active:not(:disabled) { transform: scale(0.96); }
+.tantalar-player__button:disabled { opacity: 0.45; cursor: default; }
+.tantalar-player__button:is([aria-pressed="true"], [data-active="true"])::after {
+  content: ""; position: absolute; width: calc(var(--player-unit) * 5); height: 2px; bottom: calc(var(--player-unit) * 1.5); left: 50%;
+  transform: translateX(-50%); border-radius: 1px; background: var(--player-accent);
+}
+/* AirPlay on another device: the accent marks the button as well as its bar. */
+.tantalar-player__airplay { margin-inline-start: auto; }
+.tantalar-player__airplay[data-active="true"] { color: var(--player-accent); }
+.tantalar-player__button svg, .tantalar-player__menu-row svg { fill: currentColor; flex-shrink: 0; width: calc(var(--player-unit) * 5); height: calc(var(--player-unit) * 5); }
+.tantalar-player__button--primary { width: calc(var(--player-unit) * 14); height: calc(var(--player-unit) * 14); }
+.tantalar-player__button--primary svg { width: calc(var(--player-unit) * 7); height: calc(var(--player-unit) * 7); }
+/* The play triangle's visual centre sits left of its box. */
+.tantalar-player__button--primary[aria-label="Play"] svg { translate: 1px 0; }
+.tantalar-player__skip svg { width: calc(var(--player-unit) * 6); height: calc(var(--player-unit) * 6); }
+.tantalar-player__back svg { width: calc(var(--player-unit) * 4.5); height: calc(var(--player-unit) * 4.5); }
+.tantalar-player :is(.tantalar-player__controls, .tantalar-player__top) :focus-visible { outline: 2px solid var(--player-accent); outline-offset: calc(var(--player-unit) / 2); }
+
+/* Settings and info panels. Text needs a solid surface over the picture. */
+/* Mantine writes width: auto inline. A capped min-width keeps rows from clipping their values. */
+.tantalar-player__surface .tantalar-player__panel {
+  width: calc(var(--player-unit) * 82);
+  min-width: min(calc(var(--player-unit) * 82), calc(100vw - var(--player-gutter) * 2));
+  max-width: calc(100vw - var(--player-gutter) * 2);
+  max-height: min(var(--player-panel-height, 55dvh), 55dvh, calc(var(--player-unit) * 90)); overflow-y: auto;
+  margin-bottom: calc(var(--player-unit) * 2); padding: calc(var(--player-unit) * 2);
+  border: 0; border-radius: calc(var(--tantalar-radius-md, 8px) * 1.75);
+  background: var(--player-surface); color: var(--player-text); font-size: var(--tantalar-font-size-base, 15px);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--player-text) 14%, transparent), 0 8px 24px rgb(0 0 0 / 35%);
+}
+/* The info panel carries live figures: give it the height of the picture above the transport. */
+.tantalar-player__surface .tantalar-player__panel[role="dialog"] {
+  width: calc(var(--player-unit) * 96); min-width: min(calc(var(--player-unit) * 96), calc(100vw - var(--player-gutter) * 2));
+  max-height: min(var(--player-panel-height, 70dvh), 70dvh);
+}
+.tantalar-player__panel-title { margin: 0; padding: calc(var(--player-unit) * 2); font-size: inherit; font-weight: 600; }
+.tantalar-player__panel-header { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--player-unit) * 2); }
+.tantalar-player__panel .tantalar-player__button { border-radius: var(--tantalar-radius-md, 8px); }
+.tantalar-player__menu-row {
+  display: flex; align-items: center; justify-content: space-between; gap: calc(var(--player-unit) * 3);
+  min-height: calc(var(--player-unit) * 11); width: 100%; padding: calc(var(--player-unit) * 2);
+  border: 0; border-radius: var(--tantalar-radius-md, 8px); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.tantalar-player__menu-row[aria-label="Back to settings"] { justify-content: flex-start; }
+.tantalar-player__menu-row:hover, .tantalar-player__menu-row:focus-visible { background: color-mix(in srgb, var(--player-text) 10%, transparent); }
+.tantalar-player__menu-row[aria-disabled="true"] { color: color-mix(in srgb, var(--player-text) 50%, var(--player-surface)); cursor: not-allowed; }
+.tantalar-player__menu-value { max-width: 65%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: color-mix(in srgb, var(--player-text) 75%, var(--player-surface)); }
+.tantalar-player__menu-detail { display: block; overflow-wrap: anywhere; font-size: 0.9em; color: color-mix(in srgb, var(--player-text) 75%, var(--player-surface)); }
+.tantalar-player__menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tantalar-player__menu-trail { display: flex; align-items: center; gap: calc(var(--player-unit) * 2); flex-shrink: 0; max-width: 55%; }
+.tantalar-player__menu-trail .tantalar-player__menu-value { max-width: none; font-size: 0.9em; }
+.tantalar-player__menu-divider { height: 1px; margin: var(--player-unit) calc(var(--player-unit) * 2); background: color-mix(in srgb, var(--player-text) 10%, transparent); }
+.tantalar-player__menu-check { display: grid; place-items: center; width: calc(var(--player-unit) * 5); flex-shrink: 0; }
+.tantalar-player__menu-row[aria-checked="true"] .tantalar-player__menu-check { color: var(--player-accent); }
+.tantalar-player__switch { display: flex; align-items: center; width: calc(var(--player-unit) * 9); height: calc(var(--player-unit) * 5); padding: calc(var(--player-unit) / 2); border: 1px solid var(--player-text); border-radius: calc(var(--player-unit) * 5); background: var(--player-overlay); }
+.tantalar-player__switch > span { width: calc(var(--player-unit) * 3); height: calc(var(--player-unit) * 3); border-radius: inherit; background: var(--player-text); }
+.tantalar-player__switch[data-checked="true"] { justify-content: flex-end; border-color: var(--player-accent); background: var(--player-accent); }
+.tantalar-player__switch[data-checked="true"] > span { background: var(--player-overlay); }
+.tantalar-player__info, .tantalar-player__shortcuts { margin: 0; padding: calc(var(--player-unit) * 2); }
+.tantalar-player__info > div, .tantalar-player__shortcuts > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: calc(var(--player-unit) * 4); align-items: center; padding-block: var(--player-unit); }
+.tantalar-player__info dt, .tantalar-player__shortcuts dt { color: color-mix(in srgb, var(--player-text) 75%, var(--player-surface)); }
+.tantalar-player__info dd, .tantalar-player__shortcuts dd { margin: 0; text-align: right; }
+.tantalar-player__reason { padding: calc(var(--player-unit) * 2); margin: 0; }
+/* A small glass panel, so that the picture stays visible behind the figures. */
+.tantalar-player__surface .tantalar-player__panel--stats[role="dialog"] {
+  width: calc(var(--player-unit) * 76); min-width: min(calc(var(--player-unit) * 76), calc(100vw - var(--player-gutter) * 2));
+  padding: var(--player-unit); font-size: 12px; line-height: 1.35;
+  background: color-mix(in srgb, var(--player-surface) max(78%, var(--media-glass-fill, 78%)), transparent);
+  -webkit-backdrop-filter: var(--media-glass-filter, none); backdrop-filter: var(--media-glass-filter, none);
+}
+.tantalar-player__panel--stats .tantalar-player__info { padding-block: 0; }
+@media (pointer: fine) {
+  .tantalar-player__surface .tantalar-player__panel--stats .tantalar-player__button { width: calc(var(--player-unit) * 7); height: calc(var(--player-unit) * 7); min-width: 0; min-height: 0; }
+  .tantalar-player__panel--stats .tantalar-player__button svg { width: 12px; height: 12px; }
+  .tantalar-player__panel--stats .tantalar-player__menu-row { min-height: calc(var(--player-unit) * 7); }
+}
+.tantalar-player__panel--stats .tantalar-player__info > div { gap: calc(var(--player-unit) * 3); align-items: baseline; padding-block: calc(var(--player-unit) / 2); }
+.tantalar-player__panel--stats :is(dt, .tantalar-player__reason) { color: color-mix(in srgb, var(--player-text) 82%, transparent); }
+/* The figures set the width of the panel. The sentence wraps inside it. */
+.tantalar-player__panel--stats .tantalar-player__reason { box-sizing: border-box; width: 0; min-width: 100%; }
+.tantalar-player__panel--stats dd { max-width: calc(var(--player-unit) * 46); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.tantalar-player__shortcuts dd { display: flex; gap: var(--player-unit); }
+.tantalar-player__shortcuts kbd { border: 1px solid color-mix(in srgb, var(--player-text) 30%, var(--player-surface)); border-radius: calc(var(--tantalar-radius-md, 8px) / 2); background: var(--player-overlay); color: inherit; padding: var(--player-unit) calc(var(--player-unit) * 2); font-size: 0.85em; }
+
+/* Status and errors sit below the top bar. */
+.tantalar-player__feedback {
+  position: absolute; inset: calc(var(--player-unit) * 20) var(--player-gutter) auto; z-index: 1;
+  display: flex; flex-direction: column; align-items: flex-start; gap: calc(var(--player-unit) * 2); pointer-events: none;
+}
+.tantalar-player__status, .tantalar-player__error {
+  width: fit-content; max-width: 100%; margin: 0; overflow-wrap: anywhere;
+  padding: calc(var(--player-unit) * 1.5) calc(var(--player-unit) * 3); border-radius: calc(var(--tantalar-radius-md, 8px) * 1.25);
+  background: color-mix(in srgb, var(--player-overlay) max(70%, var(--media-glass-fill, 80%)), transparent);
+  -webkit-backdrop-filter: var(--media-glass-filter, none); backdrop-filter: var(--media-glass-filter, none);
+  color: var(--player-text);
+}
+.tantalar-player__live { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Waiting and failure sit in the centre of the picture. Clicks between them still reach the picture. */
+.tantalar-player__notice {
+  position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(var(--player-unit) * 2);
+  padding: calc(var(--player-unit) * 16) var(--player-gutter); text-align: center;
+}
+.tantalar-player__notice p { margin: 0; max-width: 28rem; text-wrap: pretty; overflow-wrap: anywhere; text-shadow: 0 0 4px var(--player-overlay); }
+.tantalar-player__notice > [role="alert"] { display: flex; flex-direction: column; align-items: center; gap: var(--player-unit); }
+.tantalar-player__notice .tantalar-player__notice-title { font-weight: 600; }
+.tantalar-player__notice-text { color: color-mix(in srgb, var(--player-text) 80%, var(--player-overlay)); }
+.tantalar-player__notice-detail { font-size: calc(var(--tantalar-font-size-base, 15px) * 13 / 15); color: color-mix(in srgb, var(--player-text) 65%, var(--player-overlay)); }
+.tantalar-player__spinner {
+  width: calc(var(--player-unit) * 10); height: calc(var(--player-unit) * 10); margin-bottom: var(--player-unit);
+  border: 3px solid color-mix(in srgb, var(--player-text) 22%, transparent); border-top-color: var(--player-text); border-radius: 50%;
+  animation: tantalar-player-spin 800ms linear infinite;
+}
+@keyframes tantalar-player-spin { to { transform: rotate(1turn); } }
+.tantalar-player__action {
+  pointer-events: auto; min-height: calc(var(--player-unit) * 11); margin-top: calc(var(--player-unit) * 2); padding: 0 calc(var(--player-unit) * 5);
+  border: 0; border-radius: var(--tantalar-radius-md, 8px); background: var(--player-text); color: var(--player-overlay);
+  font: inherit; font-weight: 600; cursor: pointer; touch-action: manipulation;
+  transition: background-color 120ms ease-out, transform 120ms ease-out;
+}
+@media (hover: hover) and (pointer: fine) { .tantalar-player__action:hover { background: color-mix(in srgb, var(--player-text) 86%, var(--player-overlay)); } }
+.tantalar-player__action:active { transform: scale(0.96); }
+.tantalar-player__action:focus-visible { outline: 2px solid var(--player-accent); outline-offset: calc(var(--player-unit) / 2); }
+
+/* Before the player opens, the page keeps the way back. */
+.tantalar-player--state .tantalar-player__top { background: none; }
+
+@media (max-width: 47.99em) {
+  .tantalar-player { --player-gutter: calc(var(--player-unit) * 3); }
+  .tantalar-player__controls { padding-bottom: max(calc(var(--player-unit) * 3), env(safe-area-inset-bottom)); }
+  .tantalar-player__top { padding-top: max(calc(var(--player-unit) * 2), env(safe-area-inset-top)); }
+  .tantalar-player__surface .tantalar-player__panel { max-height: min(var(--player-panel-height, 55dvh), 55dvh, calc(var(--player-unit) * 82)); }
+}
+/* Narrow pictures: skip and play on their own row, the other controls share one row. */
+@container (max-width: 37rem) {
+  .tantalar-player__transport {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto repeat(4, minmax(0, 1fr));
+    gap: var(--player-unit);
+  }
+  .tantalar-player__cluster--start, .tantalar-player__cluster--end { display: contents; }
+  .tantalar-player__cluster--center { grid-row: 1; grid-column: 1 / -1; justify-self: center; gap: calc(var(--player-unit) * 4); }
+  .tantalar-player__cluster--start > .tantalar-player__button,
+  .tantalar-player__cluster--end > .tantalar-player__button,
+  .tantalar-player__cluster--end > * > .tantalar-player__button {
+    width: 100%; max-width: calc(var(--player-unit) * 11); justify-self: center; padding-inline: 0;
+  }
+  .tantalar-player__controls .tantalar-player__volume { width: 100%; }
+  .tantalar-player__timer { margin-inline: var(--player-unit); font-size: calc(var(--tantalar-font-size-base, 15px) * 13 / 15); }
+}
+/* Landscape phones: a shorter transport leaves more of the picture. */
+@media (max-height: 30rem) {
+  .tantalar-player__top { padding-top: calc(var(--player-unit) * 2); padding-bottom: calc(var(--player-unit) * 8); }
+  .tantalar-player__controls { padding-bottom: calc(var(--player-unit) * 2); }
+  .tantalar-player__timeline { margin-bottom: 0; }
+  .tantalar-player__button--primary { width: calc(var(--player-unit) * 11); height: calc(var(--player-unit) * 11); }
+  .tantalar-player__button--primary svg { width: calc(var(--player-unit) * 6); height: calc(var(--player-unit) * 6); }
+  .tantalar-player__feedback { top: calc(var(--player-unit) * 16); }
+}
+@media (max-width: 37rem) {
+  :root:has(.tantalar-player) .tantalar-notice-viewport[data-corner^="bottom"] { bottom: calc(var(--tantalar-space-unit, 4px) * 48); }
+}
+@keyframes tantalar-player-wait { to { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-player__controls, .tantalar-player__top, .tantalar-player__button, .tantalar-player__action { transition: none; }
+  /* A slow opacity change still shows that the player works. */
+  .tantalar-player__spinner { animation: tantalar-player-wait 2s ease-in-out infinite alternate; }
+  .tantalar-player__controls[data-hidden="true"], .tantalar-player__top[data-hidden="true"] { transform: none; }
+  .tantalar-player__button:active:not(:disabled), .tantalar-player__action:active { transform: none; }
+  .tantalar-player__controls input[type="range"]::-webkit-slider-thumb { transition: none; }
+}

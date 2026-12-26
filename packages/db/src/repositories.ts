@@ -1,12 +1,12 @@
 /**
- * Wave 3 (TAN-013/020/021): durable repositories for media state.
+ * Durable repositories for media state.
  *
  *  - PluginDocumentStore: JSON documents per (pluginId, key). This is the
  *    backing store for the supervisor storage bridge; plugins reach it ONLY
  *    through that bridge (they never see a DB handle).
  *  - LibraryRepository: core-owned library definitions. Removal NEVER
  *    deletes media files — deleting files requires a separate explicit
- *    confirmDeleteMedia step performed by LibraryService (TAN-020).
+ *    confirmDeleteMedia step performed by LibraryService.
  *  - MediaCatalogRepository: durable fileId → path/import-identity records.
  *    Imports are idempotent on (sourceHash, destinationPath) enforced by a
  *    unique index; put() is an upsert so a re-import of identical content
@@ -16,9 +16,19 @@
  * these repositories fail closed on obviously invalid rows (empty ids,
  * empty paths) but do not touch the filesystem themselves.
  */
-import type { Kysely } from "kysely";
-import type { Db, LibrariesTable, MediaCatalogTable, PluginDocumentsTable } from "./index.js";
-import { uuidv7 } from "@tantalar/contracts";
+import { sql, type Kysely, type Selectable } from "kysely";
+import { getSqliteDatabase, type Db, type LibrariesTable, type MediaCatalogTable, type PluginDocumentsTable } from "./index.js";
+import { uuidv7, type MediaCatalogRecord } from "@tantalar/contracts";
+
+/**
+ * A JSON column as text on both databases, for JSON.parse. SQLite stores text.
+ * PostgreSQL otherwise returns a parsed JSONB value: an object fails in
+ * JSON.parse, a stored text looks like unparsed JSON, and the driver plugin
+ * changes snake_case keys. After selectAll(), this column replaces the parsed one.
+ */
+export function jsonText<const Column extends string>(column: Column) {
+  return sql<string>`cast(${sql.ref(column)} as text)`.as(column);
+}
 
 // ---- Plugin document store ---------------------------------------------------
 
@@ -32,14 +42,12 @@ export class PluginDocumentStore {
     if (!pluginId || !docKey) throw new Error("pluginId and docKey required");
     const [row] = await this.#db
       .selectFrom("plugin_documents")
-      .selectAll()
+      .select(["updatedAt", jsonText("doc")])
       .where("pluginId", "=", pluginId)
       .where("docKey", "=", docKey)
       .execute();
     if (!row) return null;
-    // SQLite stores a JSON string; Postgres JSONB comes back already parsed.
-    const doc = typeof row.doc === "string" ? (JSON.parse(row.doc) as unknown) : row.doc;
-    return { doc, updatedAt: row.updatedAt };
+    return { doc: JSON.parse(row.doc) as unknown, updatedAt: row.updatedAt };
   }
 
   async put(pluginId: string, docKey: string, doc: unknown): Promise<void> {
@@ -96,6 +104,11 @@ function rowToLibrary(row: LibrariesTable): LibraryRecord {
   };
 }
 
+const libraryError = (message: string, statusCode: number) => Object.assign(new Error(message), { statusCode });
+const nameTaken = (name: string) => libraryError(`a library named \"${name}\" already exists`, 409);
+/** The unique library name. SQLite names the constraint in the message, PostgreSQL gives a code. */
+const isUniqueViolation = (err: unknown) => String((err as Error).message).includes("UNIQUE") || (err as { code?: string }).code === "23505";
+
 export class LibraryRepository {
   readonly #db: Kysely<Db>;
   constructor(db: Kysely<Db>) {
@@ -103,7 +116,7 @@ export class LibraryRepository {
   }
 
   async create(input: { name: string; rootPath: string; kind: "series" | "movie" | "mixed" }): Promise<LibraryRecord> {
-    if (!input.name.trim()) throw new Error("library name required");
+    if (!input.name.trim()) throw libraryError("library name required", 400);
     if (!input.rootPath.trim()) throw new Error("library rootPath required");
     const now = new Date().toISOString();
     const row: LibrariesTable = {
@@ -118,10 +131,7 @@ export class LibraryRepository {
     try {
       await this.#db.insertInto("libraries").values(row).execute();
     } catch (err) {
-      if (String((err as Error).message).includes("UNIQUE") || (err as { code?: string }).code === "23505") {
-        throw Object.assign(new Error(`a library named \"${input.name}\" already exists`), { statusCode: 409 });
-      }
-      throw err;
+      throw isUniqueViolation(err) ? nameTaken(input.name) : err;
     }
     return rowToLibrary(row);
   }
@@ -142,7 +152,7 @@ export class LibraryRepository {
   ): Promise<LibraryRecord | null> {
     const updates: Partial<LibrariesTable> = { updatedAt: new Date().toISOString() };
     if (patch.name !== undefined) {
-      if (!patch.name.trim()) throw new Error("library name required");
+      if (!patch.name.trim()) throw libraryError("library name required", 400);
       updates.name = patch.name;
     }
     if (patch.rootPath !== undefined) {
@@ -159,10 +169,7 @@ export class LibraryRepository {
         .executeTakeFirst();
       if (Number(result?.numUpdatedRows ?? 0) === 0) return null;
     } catch (err) {
-      if (String((err as Error).message).includes("UNIQUE")) {
-        throw Object.assign(new Error(`a library named \"${patch.name}\" already exists`), { statusCode: 409 });
-      }
-      throw err;
+      throw isUniqueViolation(err) ? nameTaken(String(patch.name)) : err;
     }
     return this.get(id);
   }
@@ -193,23 +200,14 @@ export class LibraryRepository {
 
 // ---- Media catalog repository ----------------------------------------------------
 
-export interface MediaCatalogRecord {
-  fileId: string;
-  libraryId: string;
-  itemKey: string;
-  path: string;
-  quality: string;
-  method: "hardlink" | "copy" | "existing";
-  sourceHash: string;
-  importedAt: string;
-  updatedAt: string;
-}
+export type { MediaCatalogRecord } from "@tantalar/contracts";
 
-function rowToCatalog(row: MediaCatalogTable): MediaCatalogRecord {
+function rowToCatalog(row: Selectable<MediaCatalogTable>): MediaCatalogRecord {
   return {
     fileId: row.fileId,
     libraryId: row.libraryId,
     itemKey: row.itemKey,
+    versionId: row.versionId ?? "default",
     path: row.path,
     quality: row.quality,
     method: row.method,
@@ -276,6 +274,7 @@ export class MediaCatalogRepository {
     fileId?: string;
     libraryId: string;
     itemKey: string;
+    versionId?: string;
     path: string;
     quality: string;
     method: "hardlink" | "copy" | "existing";
@@ -296,10 +295,11 @@ export class MediaCatalogRepository {
       return { record: updated ?? existing, created: false };
     }
     const now = new Date().toISOString();
-    const row: MediaCatalogTable = {
+    const row: Selectable<MediaCatalogTable> = {
       fileId: input.fileId ?? uuidv7(),
       libraryId: input.libraryId,
       itemKey: input.itemKey,
+      versionId: input.versionId ?? "default",
       path: input.path,
       quality: input.quality,
       method: input.method,
@@ -321,11 +321,167 @@ export class MediaCatalogRepository {
     return { record: rowToCatalog(row), created: true };
   }
 
-  async delete(fileId: string): Promise<boolean> {
+  /**
+   * Batch idempotent upsert for library rescans. Preserves exact `put()` conflict
+   * semantics while executing inside one transaction instead of N autocommits.
+   */
+  async putBatch(inputs: ReadonlyArray<{
+    fileId?: string;
+    libraryId: string;
+    itemKey: string;
+    versionId?: string;
+    path: string;
+    quality: string;
+    method: "hardlink" | "copy" | "existing";
+    sourceHash: string;
+  }>): Promise<Array<{ record: MediaCatalogRecord; created: boolean }>> {
+    if (inputs.length === 0) return [];
+    for (const input of inputs) {
+      if (!input.libraryId || !input.itemKey || !input.path || !input.sourceHash)
+        throw new Error("libraryId, itemKey, path and sourceHash required");
+    }
+    const sqlite = getSqliteDatabase(this.#db);
+    if (sqlite && sqlite.open && !sqlite.inTransaction) {
+      const insertStmt = sqlite.prepare(
+        `INSERT INTO media_catalog (
+          file_id, library_id, item_key, version_id, path, quality, method, source_hash, imported_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (source_hash, path) DO NOTHING`,
+      );
+      const findStmt = sqlite.prepare(
+        `SELECT file_id AS fileId, library_id AS libraryId, item_key AS itemKey, version_id AS versionId,
+                path, quality, method, source_hash AS sourceHash, imported_at AS importedAt, updated_at AS updatedAt
+           FROM media_catalog WHERE source_hash = ? AND path = ? LIMIT 1`,
+      );
+      const updateStmt = sqlite.prepare(
+        `UPDATE media_catalog SET quality = ?, method = ?, updated_at = ? WHERE file_id = ?`,
+      );
+      const runBatch = sqlite.transaction((batch: typeof inputs) => {
+        const now = new Date().toISOString();
+        const results: Array<{ record: MediaCatalogRecord; created: boolean }> = new Array(batch.length);
+        for (let i = 0; i < batch.length; i++) {
+          const input = batch[i]!;
+          const fileId = input.fileId ?? uuidv7();
+          const versionId = input.versionId ?? "default";
+          const info = insertStmt.run(
+            fileId, input.libraryId, input.itemKey, versionId, input.path,
+            input.quality, input.method, input.sourceHash, now, now,
+          );
+          if (info.changes > 0) {
+            results[i] = {
+              record: {
+                fileId,
+                libraryId: input.libraryId,
+                itemKey: input.itemKey,
+                versionId,
+                path: input.path,
+                quality: input.quality,
+                method: input.method,
+                sourceHash: input.sourceHash,
+                importedAt: now,
+                updatedAt: now,
+              },
+              created: true,
+            };
+          } else {
+            const existing = findStmt.get(input.sourceHash, input.path) as Selectable<MediaCatalogTable> | undefined;
+            if (!existing) throw new Error(`media_catalog unique conflict without matching import identity for ${input.path}`);
+            const updatedAt = new Date().toISOString();
+            updateStmt.run(input.quality, input.method, updatedAt, existing.fileId);
+            results[i] = {
+              record: rowToCatalog({ ...existing, quality: input.quality, method: input.method, updatedAt }),
+              created: false,
+            };
+          }
+        }
+        return results;
+      });
+      return runBatch(inputs);
+    }
+    const runFallback = async (trx: Kysely<Db>): Promise<Array<{ record: MediaCatalogRecord; created: boolean }>> => {
+      const results: Array<{ record: MediaCatalogRecord; created: boolean }> = [];
+      for (const input of inputs) {
+        const [existing] = await trx
+          .selectFrom("media_catalog")
+          .selectAll()
+          .where("sourceHash", "=", input.sourceHash)
+          .where("path", "=", input.path)
+          .execute();
+        if (existing) {
+          const updatedAt = new Date().toISOString();
+          await trx
+            .updateTable("media_catalog")
+            .set({ quality: input.quality, method: input.method, updatedAt })
+            .where("fileId", "=", existing.fileId)
+            .execute();
+          results.push({ record: rowToCatalog({ ...existing, quality: input.quality, method: input.method, updatedAt }), created: false });
+          continue;
+        }
+        const now = new Date().toISOString();
+        const row: Selectable<MediaCatalogTable> = {
+          fileId: input.fileId ?? uuidv7(),
+          libraryId: input.libraryId,
+          itemKey: input.itemKey,
+          versionId: input.versionId ?? "default",
+          path: input.path,
+          quality: input.quality,
+          method: input.method,
+          sourceHash: input.sourceHash,
+          importedAt: now,
+          updatedAt: now,
+        };
+        await trx.insertInto("media_catalog").values(row).execute();
+        results.push({ record: rowToCatalog(row), created: true });
+      }
+      return results;
+    };
+    return this.#db.isTransaction ? runFallback(this.#db) : this.#db.transaction().execute(runFallback);
+  }
+
+  /**
+   * Record a detected quality for a file that Tantalar did not import.
+   * Only an `existing` row whose quality is still unknown changes, so a
+   * quality recorded by an import is never overwritten.
+   */
+  async fillExistingQuality(fileId: string, quality: string): Promise<MediaCatalogRecord | null> {
+    if (quality === "unknown") return null;
     const result = await this.#db
-      .deleteFrom("media_catalog")
+      .updateTable("media_catalog")
+      .set({ quality, updatedAt: new Date().toISOString() })
       .where("fileId", "=", fileId)
+      .where("method", "=", "existing")
+      .where("quality", "=", "unknown")
       .executeTakeFirst();
+    return Number(result.numUpdatedRows ?? 0) > 0 ? this.get(fileId) : null;
+  }
+
+  /**
+   * Give rows the new path of their file. Everything else, such as the match, stays.
+   * A row that changed meanwhile, or whose import identity exists at the new path, is
+   * left out. Returns the file IDs that moved.
+   */
+  async movePaths(moves: ReadonlyArray<{ fileId: string; from: string; to: string }>): Promise<Set<string>> {
+    const moved = new Set<string>();
+    if (!moves.length) return moved;
+    await this.#db.transaction().execute(async (trx) => {
+      const updatedAt = new Date().toISOString();
+      for (const { fileId, from, to } of moves) {
+        const result = await trx.updateTable("media_catalog").set({ path: to, updatedAt })
+          .where("fileId", "=", fileId).where("path", "=", from)
+          .where(({ not, exists, selectFrom }) => not(exists(selectFrom("media_catalog as other").select("other.fileId")
+            .where("other.path", "=", to).whereRef("other.sourceHash", "=", "media_catalog.sourceHash"))))
+          .executeTakeFirst();
+        if (Number(result.numUpdatedRows) > 0) moved.add(fileId);
+      }
+    });
+    return moved;
+  }
+
+  /** With `expectedItemKey`, a row whose match changed meanwhile is kept. */
+  async delete(fileId: string, expectedItemKey?: string): Promise<boolean> {
+    let query = this.#db.deleteFrom("media_catalog").where("fileId", "=", fileId);
+    if (expectedItemKey !== undefined) query = query.where("itemKey", "=", expectedItemKey);
+    const result = await query.executeTakeFirst();
     return Number(result?.numDeletedRows ?? 0) > 0;
   }
 }

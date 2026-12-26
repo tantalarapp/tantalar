@@ -1,18 +1,15 @@
+import { VersionProfiles } from "./version-profiles.js";
 import { Type } from "@sinclair/typebox";
 import { PluginDocumentStore, type Db } from "@tantalar/db";
 import type { Kysely } from "kysely";
 import type { QualityProfile } from "@tantalar/contracts";
 
-export const qualityLabels = ["2160p", "1080p", "720p", "480p"] as const;
-const quality = Type.Union(qualityLabels.map(q => Type.Literal(q)));
+import { QualityProfileBody, qualityLabels, validateQualityProfile } from "./quality-profile.js";
+export { QualityProfileBody, qualityLabels, validateQualityProfile } from "./quality-profile.js";
 const size = Type.Number({ minimum: 0, maximum: 10000 });
 const nullableSize = Type.Unsafe<number | null>({ type: ["number", "null"], minimum: 0, maximum: 10000 });
 export const QualitySettingsBody = Type.Object({
-  profiles: Type.Array(Type.Object({
-    name: Type.Union([Type.Literal("any"), Type.Literal("hd"), Type.Literal("uhd")]),
-    preferredQualities: Type.Array(quality, { minItems: 1, maxItems: 4, uniqueItems: true }),
-    upgradeAllowed: Type.Boolean(), cutoff: quality, preferProperRepack: Type.Boolean(),
-  }, { additionalProperties: false }), { minItems: 3, maxItems: 3 }),
+  profiles: Type.Array(QualityProfileBody, { minItems: 3, maxItems: 3 }),
   sizes: Type.Object(Object.fromEntries(["movie", "series"].map(kind => [kind, Type.Object(Object.fromEntries(qualityLabels.map(q => [q, Type.Object({ min: size, preferred: nullableSize, max: nullableSize }, { additionalProperties: false })])), { additionalProperties: false })])), { additionalProperties: false }),
   recycleBinDays: Type.Integer({ minimum: 0, maximum: 3650 }),
 }, { additionalProperties: false });
@@ -40,16 +37,18 @@ export function defaultQualityConfiguration(): QualityConfiguration {
 export class QualitySettings {
   private readonly store: PluginDocumentStore;
   constructor(private readonly db: Kysely<Db>) { this.store = new PluginDocumentStore(db); }
-  async installed(itemKey: string) {
-    return this.db.selectFrom("media_catalog").selectAll().where("itemKey", "=", itemKey).orderBy("updatedAt", "desc").executeTakeFirst();
+  get versions(): VersionProfiles { return new VersionProfiles(this.db); }
+  async installed(itemKey: string, versionId = "default") {
+    return this.db.selectFrom("media_catalog").selectAll().where("itemKey", "=", itemKey).where("versionId", "=", versionId).orderBy("updatedAt", "desc").executeTakeFirst();
   }
   async read(): Promise<QualityConfiguration> {
     return (await this.store.get("dev.tantalar.core.quality", "settings"))?.doc as QualityConfiguration ?? defaultQualityConfiguration();
   }
   async save(value: QualityConfiguration): Promise<void> {
-    if (new Set(value.profiles.map(p => p.name)).size !== 3 || value.profiles.some(p => !p.preferredQualities.includes(p.cutoff))) {
+    if (new Set(value.profiles.map(p => p.name)).size !== 3) {
       throw Object.assign(new Error("Each profile needs a unique name and an allowed cutoff quality."), { statusCode: 400 });
     }
+    value.profiles.forEach(validateQualityProfile);
     for (const definitions of Object.values(value.sizes)) for (const rule of Object.values(definitions)) {
       if ((rule.max !== null && rule.max < rule.min) || (rule.preferred !== null && (rule.preferred < rule.min || rule.max !== null && rule.preferred > rule.max))) {
         throw Object.assign(new Error("Size values must satisfy minimum ≤ preferred ≤ maximum."), { statusCode: 400 });
@@ -57,11 +56,22 @@ export class QualitySettings {
     }
     await this.store.put("dev.tantalar.core.quality", "settings", value);
   }
-  async effective(profile: QualityProfile, kind: "movie" | "series", runtimeMinutes?: number): Promise<QualityProfile> {
+  async effective(profile: QualityProfile, kind: "movie" | "series", runtimeMinutes?: number, inheritGlobalProfile = true): Promise<QualityProfile> {
     const settings = await this.read();
-    const configured = settings.profiles.find(p => p.name === profile.name);
+    const configured = inheritGlobalProfile && settings.profiles.find(p => p.name === profile.name);
     return { ...profile, ...configured, sizeDefinitions: settings.sizes[kind], ...(runtimeMinutes && runtimeMinutes > 0 ? { runtimeMinutes } : {}) };
   }
+}
+
+/** Describe only an explicit cutoff from the effective version or title profile. */
+export function releaseQualityTarget(profile: QualityProfile) {
+  const { preferredQualities, cutoff, installedQuality: installed } = profile;
+  if (!cutoff || !preferredQualities.includes(cutoff)) return undefined;
+  const rank = installed ? preferredQualities.indexOf(installed) : -1;
+  return {
+    profile: profile.name, cutoff, installed,
+    ...(rank >= 0 && installed !== "unknown" ? { met: rank <= preferredQualities.indexOf(cutoff) } : {}),
+  };
 }
 
 /** Size chooses between eligible releases; it never makes an installed file an upgrade candidate. */

@@ -1,0 +1,24 @@
+# Tantalar with Docker Compose. Save this file in a new folder and run there:
+#   docker compose up -d
+# Then open http://localhost:8790
+#
+# To update: docker compose pull && docker compose up -d
+services:
+  tantalar:
+    image: ghcr.io/tantalarapp/tantalar
+    container_name: tantalar
+    restart: unless-stopped
+    ports:
+      # On a server with a public address, use "127.0.0.1:8790:8790" until you
+      # have made the first account.
+      - "8790:8790"
+    volumes:
+      # Keep these two names in an update. With other names, Tantalar starts empty.
+      - tantalar-data:/data
+      - tantalar-config:/config
+      # Your films and series. Change the part before the colon to your folder.
+      - ./media:/media
+
+volumes:
+  tantalar-data:
+  tantalar-config:

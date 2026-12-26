@@ -2,6 +2,7 @@ import { isIP } from "node:net";
 import { connect as connectTls, type ConnectionOptions, type TLSSocket } from "node:tls";
 import { setTimeout as delay } from "node:timers/promises";
 import type { NntpArticle, NntpServerConfig, NntpTransport } from "./engine.js";
+import type { SpeedLimiter } from "./speed-limit.js";
 
 export type NntpErrorCode =
   | "NNTP_AUTH_FAILED"
@@ -11,6 +12,7 @@ export type NntpErrorCode =
   | "NNTP_CONNECT_TIMEOUT"
   | "NNTP_RESPONSE_TOO_LARGE"
   | "NNTP_RESPONSE_TIMEOUT"
+  | "NNTP_STAT_REFUSED"
   | "ARTICLE_MISSING";
 
 export class NntpError extends Error {
@@ -29,12 +31,10 @@ export interface TlsNntpServerConfig extends NntpServerConfig {
   readonly connectTimeoutMs?: number;
   readonly responseTimeoutMs?: number;
   readonly maxArticleBytes?: number;
-}
-
-interface LineWaiter {
-  readonly resolve: (line: string) => void;
-  readonly reject: (error: Error) => void;
-  readonly timer: NodeJS.Timeout;
+  /** Called with the byte count of each chunk this server sends, including fill and failed responses. */
+  readonly onReceived?: (bytes: number) => void;
+  /** Shared by all connections to this server. Its limit can change while they are open. */
+  readonly limiter?: SpeedLimiter;
 }
 
 function boundedInteger(value: number | undefined, fallback: number, min: number, max: number): number {
@@ -53,15 +53,46 @@ function safeMessageId(value: string): string {
   return id.startsWith("<") && id.endsWith(">") ? id : `<${id}>`;
 }
 
+/** 430 is the standard reply. Some providers send 451 for an article that they removed. */
+const MISSING_ARTICLE = new Set([430, 451]);
+
+const CRLF = Buffer.from("\r\n");
+const CRLF_DOT = Buffer.from("\r\n.");
+
+type PendingRead =
+  | {
+      readonly kind: "line";
+      readonly resolve: (line: string) => void;
+      readonly reject: (error: Error) => void;
+      timer: NodeJS.Timeout;
+    }
+  | {
+      readonly kind: "article";
+      readonly resolve: (body: Buffer) => void;
+      readonly reject: (error: Error) => void;
+      timer: NodeJS.Timeout;
+      chunks: Buffer[];
+      totalOutBytes: number;
+      /** True once the first empty line separating NNTP headers from body has been passed. */
+      inBody: boolean;
+      /** True when the next byte to consume is at column 0 of a line (used in body fast path). */
+      atLineStart: boolean;
+      received: number;
+    };
+
 class NntpConnection {
   readonly #server: TlsNntpServerConfig;
   readonly #connectTimeoutMs: number;
   readonly #responseTimeoutMs: number;
   readonly #maxArticleBytes: number;
   #socket: TLSSocket | null = null;
-  #buffer = "";
-  readonly #lines: string[] = [];
-  readonly #waiters: LineWaiter[] = [];
+  /** Unconsumed raw bytes from the TLS socket. Kept as a single tail buffer between chunks (typically < 1 line). */
+  #tail: Buffer = Buffer.alloc(0);
+  #pending: PendingRead | null = null;
+  /** Set while the speed limit stops this connection from reading. */
+  #waiting: NodeJS.Timeout | null = null;
+  /** The time at which the limiter has paid the bytes of this connection. */
+  #paidAt = 0;
   #closed = false;
 
   constructor(server: TlsNntpServerConfig) {
@@ -73,6 +104,11 @@ class NntpConnection {
 
   get usable(): boolean {
     return !this.#closed && this.#socket !== null && !this.#socket.destroyed;
+  }
+
+  /** An idle connection has no unread bytes. A server can send a 400 line before it closes one. */
+  get reusable(): boolean {
+    return this.usable && this.#tail.length === 0;
   }
 
   async connect(): Promise<void> {
@@ -89,8 +125,10 @@ class NntpConnection {
     };
     const socket = connectTls(options);
     this.#socket = socket;
-    socket.setEncoding("latin1");
-    socket.on("data", (chunk: string) => this.#onData(chunk));
+    socket.on("data", (chunk: Buffer | string) => {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk, "latin1") : chunk;
+      this.#onData(buf);
+    });
     socket.on("error", (error) => this.#fail(error));
     socket.on("close", () => this.#fail(new NntpError("NNTP_CLOSED", "NNTP connection closed")));
 
@@ -125,32 +163,32 @@ class NntpConnection {
     await this.#authenticate();
   }
 
-  async article(messageId: string): Promise<NntpArticle> {
+  async articleBuffer(messageId: string): Promise<{ messageId: string; body: Buffer }> {
     await this.connect();
     const id = safeMessageId(messageId);
     this.#write(`ARTICLE ${id}`);
     const status = await this.#readResponseLine();
     const code = this.#statusCode(status);
-    if (code === 430) throw new NntpError("ARTICLE_MISSING", `article ${id} is unavailable on ${this.#server.name}`);
+    if (MISSING_ARTICLE.has(code)) throw new NntpError("ARTICLE_MISSING", `article ${id} is unavailable on ${this.#server.name}`);
+    // 400 closes the session, for example an idle time limit. It is not an answer about the article.
+    if (code === 400) throw new NntpError("NNTP_CLOSED", "NNTP server closed the connection (400)");
     if (code !== 220) throw new NntpError("NNTP_BAD_RESPONSE", `NNTP ARTICLE failed (${code || "invalid response"})`);
+    const body = await this.#readArticleBody();
+    return { messageId: id, body };
+  }
 
-    const lines: string[] = [];
-    let received = 0;
-    for (;;) {
-      const line = await this.#nextLine();
-      if (line === ".") break;
-      const decoded = line.startsWith("..") ? line.slice(1) : line;
-      received += Buffer.byteLength(decoded, "latin1") + 2;
-      if (received > this.#maxArticleBytes) {
-        this.destroy();
-        throw new NntpError("NNTP_RESPONSE_TOO_LARGE", `NNTP article exceeds ${this.#maxArticleBytes} bytes`);
-      }
-      lines.push(decoded);
-    }
+  async article(messageId: string): Promise<NntpArticle> {
+    const { messageId: id, body } = await this.articleBuffer(messageId);
+    return { messageId: id, body: body.toString("latin1") };
+  }
 
-    const bodyStart = lines.indexOf("");
-    const bodyLines = bodyStart >= 0 ? lines.slice(bodyStart + 1) : lines;
-    return { messageId: id, body: `${bodyLines.join("\r\n")}\r\n` };
+  async stat(messageId: string): Promise<boolean> {
+    await this.connect();
+    this.#write(`STAT ${safeMessageId(messageId)}`);
+    const code = this.#statusCode(await this.#readResponseLine());
+    if (code === 223) return true;
+    if (MISSING_ARTICLE.has(code)) return false;
+    throw new NntpError(code >= 500 ? "NNTP_STAT_REFUSED" : "NNTP_BAD_RESPONSE", `NNTP STAT failed (${code || "invalid response"})`);
   }
 
   async close(): Promise<void> {
@@ -167,8 +205,11 @@ class NntpConnection {
   destroy(): void {
     if (this.#closed) return;
     this.#closed = true;
+    if (this.#waiting) clearTimeout(this.#waiting);
+    this.#waiting = null;
     this.#socket?.destroy();
     this.#socket = null;
+    this.#tail = Buffer.alloc(0);
     this.#fail(new NntpError("NNTP_CLOSED", "NNTP connection closed"));
   }
 
@@ -212,62 +253,267 @@ class NntpConnection {
     this.#socket.write(`${line}\r\n`, "latin1");
   }
 
-  async #readResponseLine(): Promise<string> {
-    return this.#nextLine();
-  }
-
   #statusCode(line: string): number {
     return /^\d{3}(?:\s|-)/.test(line) ? Number(line.slice(0, 3)) : 0;
   }
 
-  #nextLine(): Promise<string> {
-    const ready = this.#lines.shift();
-    if (ready !== undefined) return Promise.resolve(ready);
+  #armTimeout(pending: PendingRead): void {
+    // The server is not late while this side does not read. The time starts when it reads again.
+    if (this.#waiting) return;
+    pending.timer = setTimeout(() => {
+      if (this.#pending !== pending) return;
+      this.#pending = null;
+      this.destroy();
+      pending.reject(new NntpError("NNTP_RESPONSE_TIMEOUT", "NNTP server response timed out"));
+    }, this.#responseTimeoutMs);
+  }
+
+  #readResponseLine(): Promise<string> {
+    if (this.#tail.length > 0) {
+      const end = this.#tail.indexOf(CRLF);
+      if (end >= 0) {
+        const line = this.#tail.toString("latin1", 0, end);
+        this.#tail = end + 2 < this.#tail.length ? this.#tail.subarray(end + 2) : Buffer.alloc(0);
+        return Promise.resolve(line);
+      }
+    }
     if (this.#closed) return Promise.reject(new NntpError("NNTP_CLOSED", "NNTP connection closed"));
     return new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        const index = this.#waiters.findIndex((waiter) => waiter.timer === timer);
-        if (index >= 0) this.#waiters.splice(index, 1);
-        this.destroy();
-        reject(new NntpError("NNTP_RESPONSE_TIMEOUT", "NNTP server response timed out"));
-      }, this.#responseTimeoutMs);
-      this.#waiters.push({ resolve, reject, timer });
+      const pending: PendingRead = { kind: "line", resolve, reject, timer: null as unknown as NodeJS.Timeout };
+      this.#pending = pending;
+      this.#armTimeout(pending);
     });
   }
 
-  #onData(chunk: string): void {
-    this.#buffer += chunk;
-    for (;;) {
-      const end = this.#buffer.indexOf("\r\n");
-      if (end < 0) break;
-      const line = this.#buffer.slice(0, end);
-      this.#buffer = this.#buffer.slice(end + 2);
-      const waiter = this.#waiters.shift();
-      if (waiter) {
-        clearTimeout(waiter.timer);
-        waiter.resolve(line);
-      } else {
-        this.#lines.push(line);
+  #readArticleBody(): Promise<Buffer> {
+    if (this.#closed) return Promise.reject(new NntpError("NNTP_CLOSED", "NNTP connection closed"));
+    return new Promise<Buffer>((resolve, reject) => {
+      const pending: PendingRead = {
+        kind: "article",
+        resolve,
+        reject,
+        timer: null as unknown as NodeJS.Timeout,
+        chunks: [],
+        totalOutBytes: 0,
+        inBody: false,
+        atLineStart: true,
+        received: 0,
+      };
+      this.#pending = pending;
+      this.#armTimeout(pending);
+      if (this.#tail.length > 0) {
+        const buf = this.#tail;
+        this.#tail = Buffer.alloc(0);
+        this.#consume(buf);
+      }
+    });
+  }
+
+  #onData(chunk: Buffer): void {
+    this.#server.onReceived?.(chunk.length);
+    if (chunk.length === 0) return;
+    const data = this.#tail.length > 0 ? Buffer.concat([this.#tail, chunk]) : chunk;
+    this.#tail = Buffer.alloc(0);
+    this.#consume(data);
+    const { limiter } = this.#server;
+    const paidAt = limiter?.received(chunk.length);
+    if (!limiter || !paidAt || this.#closed) return;
+    this.#paidAt = paidAt;
+    if (this.#waiting) return;
+    this.#socket?.pause();
+    if (this.#pending) clearTimeout(this.#pending.timer);
+    this.#waitForLimit(limiter);
+  }
+
+  #waitForLimit(limiter: SpeedLimiter): void {
+    const wait = limiter.waitMs(this.#paidAt);
+    // The server can close a connection that waits. Then nobody reads it again.
+    if (wait > 0 && !this.#socket?.destroyed) {
+      this.#waiting = setTimeout(() => this.#waitForLimit(limiter), wait);
+      return;
+    }
+    this.#waiting = null;
+    if (this.#pending) this.#armTimeout(this.#pending);
+    this.#socket?.resume();
+  }
+
+  #consume(data: Buffer): void {
+    let pos = 0;
+    const len = data.length;
+    const pending = this.#pending;
+
+    if (!pending) {
+      this.#tail = data;
+      if (this.#tail.length > this.#maxArticleBytes) this.destroy();
+      return;
+    }
+
+    if (pending.kind === "line") {
+      const end = data.indexOf(CRLF, pos);
+      if (end < 0) {
+        this.#tail = data;
+        if (this.#tail.length > this.#maxArticleBytes) {
+          this.#pending = null;
+          clearTimeout(pending.timer);
+          this.destroy();
+          pending.reject(new NntpError("NNTP_RESPONSE_TOO_LARGE", `NNTP article exceeds ${this.#maxArticleBytes} bytes`));
+        }
+        return;
+      }
+      const line = data.toString("latin1", 0, end);
+      this.#tail = end + 2 < len ? data.subarray(end + 2) : Buffer.alloc(0);
+      this.#pending = null;
+      clearTimeout(pending.timer);
+      pending.resolve(line);
+      return;
+    }
+
+    // Article mode: scan header lines until the first empty line, then switch to
+    // fast CRLF_DOT ("\r\n.") scanning so body lines are transferred in large
+    // zero-copy slices with ~300x fewer boundary scans.
+    clearTimeout(pending.timer);
+
+    const tooLarge = (): void => {
+      this.#pending = null;
+      this.destroy();
+      pending.reject(new NntpError("NNTP_RESPONSE_TOO_LARGE", `NNTP article exceeds ${this.#maxArticleBytes} bytes`));
+    };
+
+    const pushBodySlice = (start: number, end: number): boolean => {
+      const sliceLen = end - start;
+      if (sliceLen <= 0) return true;
+      pending.received += sliceLen;
+      if (pending.received > this.#maxArticleBytes) {
+        tooLarge();
+        return false;
+      }
+      pending.chunks.push(data.subarray(start, end));
+      pending.totalOutBytes += sliceLen;
+      return true;
+    };
+
+    // Step 1: Headers (typically a few hundred bytes before the first empty line).
+    while (!pending.inBody && pos < len) {
+      const crlf = data.indexOf(CRLF, pos);
+      if (crlf < 0) break;
+      const lineLen = crlf - pos;
+      if (lineLen === 1 && data[pos] === 0x2e) {
+        this.#tail = crlf + 2 < len ? data.subarray(crlf + 2) : Buffer.alloc(0);
+        this.#finishArticle(pending);
+        return;
+      }
+      const dotStuffed = lineLen >= 2 && data[pos] === 0x2e && data[pos + 1] === 0x2e;
+      const sliceStart = dotStuffed ? pos + 1 : pos;
+      const sliceEnd = crlf + 2;
+      pending.received += sliceEnd - sliceStart;
+      if (pending.received > this.#maxArticleBytes) {
+        tooLarge();
+        return;
+      }
+      if (lineLen === 0) {
+        // First empty line marks end of headers: discard accumulated header chunks.
+        pending.chunks.length = 0;
+        pending.totalOutBytes = 0;
+        pending.inBody = true;
+        pending.atLineStart = true;
+        pos = sliceEnd;
+        break;
+      }
+      pending.chunks.push(data.subarray(sliceStart, sliceEnd));
+      pending.totalOutBytes += sliceEnd - sliceStart;
+      pos = sliceEnd;
+    }
+
+    // Step 2: Body fast path — jump directly between "\r\n." occurrences.
+    if (pending.inBody) {
+      while (pos < len) {
+        if (pending.atLineStart && data[pos] === 0x2e) {
+          // Need up to 3 bytes (".\r\n") to classify terminator vs dot-stuffing vs normal line.
+          if (pos + 1 >= len) break;
+          const next = data[pos + 1]!;
+          if (next === 0x2e) {
+            // Dot-stuffed "..": drop the first '.' and continue inside the line.
+            pos += 1;
+            pending.atLineStart = false;
+            continue;
+          }
+          if (next === 0x0d) {
+            if (pos + 2 >= len) break;
+            if (data[pos + 2] === 0x0a) {
+              // End-of-article ".\r\n" terminator.
+              this.#tail = pos + 3 < len ? data.subarray(pos + 3) : Buffer.alloc(0);
+              this.#finishArticle(pending);
+              return;
+            }
+          }
+          pending.atLineStart = false;
+        }
+
+        const hit = data.indexOf(CRLF_DOT, pos);
+        if (hit >= 0) {
+          // Everything up to and including "\r\n" before "." is literal body data.
+          if (!pushBodySlice(pos, hit + 2)) return;
+          pos = hit + 2;
+          pending.atLineStart = true;
+          continue;
+        }
+
+        // No "\r\n." in the remainder; hold back a trailing "\r" or "\r\n" that
+        // could start "\r\n." on the next TLS chunk.
+        let safeEnd = len;
+        if (safeEnd >= pos + 2 && data[safeEnd - 2] === 0x0d && data[safeEnd - 1] === 0x0a) {
+          safeEnd -= 2;
+        } else if (safeEnd >= pos + 1 && data[safeEnd - 1] === 0x0d) {
+          safeEnd -= 1;
+        }
+        if (safeEnd > pos) {
+          if (!pushBodySlice(pos, safeEnd)) return;
+          pos = safeEnd;
+          pending.atLineStart = false;
+        }
+        break;
       }
     }
-    if (Buffer.byteLength(this.#buffer, "latin1") > this.#maxArticleBytes) {
-      this.destroy();
+
+    this.#tail = pos < len ? Buffer.from(data.subarray(pos)) : Buffer.alloc(0);
+    // At line start in the body, "." or ".\r" may be a split ".\r\n" terminator
+    // rather than body data; exclude those bytes from the article size limit.
+    const terminatorPrefix = pending.inBody && pending.atLineStart
+      && ((this.#tail.length === 1 && this.#tail[0] === 0x2e)
+        || (this.#tail.length === 2 && this.#tail[0] === 0x2e && this.#tail[1] === 0x0d))
+      ? this.#tail.length
+      : 0;
+    if (pending.received + this.#tail.length - terminatorPrefix > this.#maxArticleBytes) {
+      tooLarge();
+      return;
     }
+    this.#armTimeout(pending);
+  }
+
+  #finishArticle(pending: Extract<PendingRead, { kind: "article" }>): void {
+    this.#pending = null;
+    clearTimeout(pending.timer);
+    if (pending.chunks.length === 0) {
+      pending.resolve(CRLF);
+      return;
+    }
+    const body = pending.chunks.length === 1 ? pending.chunks[0]! : Buffer.concat(pending.chunks, pending.totalOutBytes);
+    pending.resolve(body.length > 0 ? body : CRLF);
   }
 
   #fail(error: Error): void {
-    while (this.#waiters.length > 0) {
-      const waiter = this.#waiters.shift()!;
-      clearTimeout(waiter.timer);
-      waiter.reject(error);
-    }
+    const pending = this.#pending;
+    if (!pending) return;
+    this.#pending = null;
+    clearTimeout(pending.timer);
+    pending.reject(error);
   }
 }
 
 interface PoolWaiter {
   readonly resolve: () => void;
   readonly reject: (error: Error) => void;
-  readonly timer: NodeJS.Timeout;
+  timer: NodeJS.Timeout;
 }
 
 /**
@@ -298,15 +544,25 @@ export class TlsNntpTransport implements NntpTransport {
   }
 
   async article(messageId: string): Promise<NntpArticle> {
+    const { messageId: id, body } = await this.articleBuffer(messageId);
+    return { messageId: id, body: body.toString("latin1") };
+  }
+
+  async articleBuffer(messageId: string): Promise<{ messageId: string; body: Buffer }> {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.#withConnection((connection) => connection.article(messageId));
+        return await this.#withConnection((connection) => connection.articleBuffer(messageId));
       } catch (error) {
         const code = (error as { code?: string }).code ?? "";
         if (this.#closed || attempt >= 2 || !["NNTP_CLOSED", "NNTP_CONNECT_TIMEOUT", "NNTP_RESPONSE_TIMEOUT", "ECONNRESET", "ETIMEDOUT", "EPIPE", "ECONNREFUSED"].includes(code)) throw error;
         await delay(250 * 2 ** attempt);
       }
     }
+  }
+
+  /** One attempt: the caller treats an error as unknown. */
+  async stat(messageId: string): Promise<boolean> {
+    return this.#withConnection((connection) => connection.stat(messageId));
   }
 
   async close(): Promise<void> {
@@ -325,6 +581,12 @@ export class TlsNntpTransport implements NntpTransport {
   async #withConnection<T>(run: (connection: NntpConnection) => Promise<T>): Promise<T> {
     await this.#acquirePermit();
     let connection = this.#idle.pop();
+    // The server closed this connection while it was idle. Its last line is not the greeting of a new one.
+    while (connection && !connection.reusable) {
+      connection.destroy();
+      this.#connections.delete(connection);
+      connection = this.#idle.pop();
+    }
     if (!connection) {
       connection = new NntpConnection(this.#server);
       this.#connections.add(connection);
@@ -335,7 +597,8 @@ export class TlsNntpTransport implements NntpTransport {
     } catch (error) {
       // A complete 430 response leaves the session usable. Reconnecting for every
       // missing article can hit provider connection limits during PAR2 recovery.
-      if ((error as { code?: string }).code !== "ARTICLE_MISSING") {
+      // A server without STAT also sends a complete reply.
+      if (!["ARTICLE_MISSING", "NNTP_STAT_REFUSED"].includes((error as { code?: string }).code ?? "")) {
         connection.destroy();
         this.#connections.delete(connection);
       }
@@ -354,12 +617,18 @@ export class TlsNntpTransport implements NntpTransport {
     }
     const timeoutMs = boundedInteger(this.#server.responseTimeoutMs, 12_000, 250, 120_000);
     return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        const index = this.#waiters.findIndex((waiter) => waiter.timer === timer);
+      const expire = () => {
+        // With a speed limit the other requests are slow on purpose. Each of them still has its own time limit.
+        if (this.#server.limiter?.active) {
+          waiter.timer = setTimeout(expire, timeoutMs);
+          return;
+        }
+        const index = this.#waiters.indexOf(waiter);
         if (index >= 0) this.#waiters.splice(index, 1);
         reject(new NntpError("NNTP_RESPONSE_TIMEOUT", "NNTP connection pool wait timed out"));
-      }, timeoutMs);
-      this.#waiters.push({ resolve, reject, timer });
+      };
+      const waiter: PoolWaiter = { resolve, reject, timer: setTimeout(expire, timeoutMs) };
+      this.#waiters.push(waiter);
     });
   }
 

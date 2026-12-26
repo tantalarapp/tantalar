@@ -1,33 +1,38 @@
-import { useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Group, Stack, Text } from "@mantine/core";
+import { IconPhotoBadgePlus, IconSquareAndArrowDown, IconSquareAndArrowUp, IconTrash } from "symbols-react";
 import { api, type UserAvatar } from "../api";
 import { ActionNotice, useActionFeedback } from "./ActionNotice";
 import "./profile-picture.css";
 
-const PRESETS = ["smile", "wink", "glasses", "robot", "cat", "owl"] as const;
 const ARTWORK = Object.entries(import.meta.glob<string>("../assets/profile-artwork/*.jpg", { eager: true, query: "?url", import: "default" }))
   .map(([path, url]) => ({ id: `default:${path.split("/").pop()!.replace(".jpg", "")}`, url, name: path.split("/").pop()!.replace(".jpg", "").replaceAll("-", " ") }));
 
+/** A person without a picture gets one of the bundled pictures. The same name always gets the same one. */
+function defaultPicture(name: string): string {
+  const pictures = ARTWORK.filter(picture => picture.id !== "default:logo-cinematic");
+  const hash = Array.from(name).reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)!) % 65521, 0);
+  return pictures[hash % pictures.length]!.url;
+}
+
 export function ProfilePicture({ avatar, name, decorative = false }: { avatar?: UserAvatar; name: string; decorative?: boolean }) {
-  const preset = PRESETS.find(value => value === avatar?.preset) ?? "smile";
-  return <span className="tantalar-profile-picture" data-preset={preset}>
-    {avatar?.url ? <img src={avatar.url} alt={decorative ? "" : `${name}'s profile picture`} /> :
-      <svg viewBox="0 0 100 100" role={decorative ? undefined : "img"} aria-label={decorative ? undefined : `${name}'s ${preset} avatar`} aria-hidden={decorative || undefined}>
-        <rect width="100" height="100" fill="currentColor" />
-        <g className="tantalar-profile-picture__face" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round">
-          {preset === "cat" ? <path d="M20 48V22L38 36M80 48V22L62 36M15 62L32 66M85 62L68 66" /> : null}
-          {preset === "robot" ? <><path d="M50 20V12M26 31H74V77H26Z" /><path d="M39 64H61" /></> : <path d="M35 65Q50 80 65 65" />}
-          {preset === "glasses" || preset === "owl" ? <><circle cx="34" cy="45" r="13" /><circle cx="66" cy="45" r="13" /><path d="M47 44H53" /></> : null}
-          <circle cx="35" cy="45" r="3" fill="currentColor" stroke="none" />
-          {preset === "wink" ? <path d="M59 45Q65 39 71 45" /> : <circle cx="65" cy="45" r="3" fill="currentColor" stroke="none" />}
-          {preset === "owl" ? <path d="M46 60L50 65L54 60" /> : null}
-        </g>
-      </svg>}
+  return <span className="tantalar-profile-picture" data-preset={avatar?.url ? undefined : avatar?.preset ?? undefined}>
+    <img src={avatar?.url ?? defaultPicture(name)} alt={decorative ? "" : `${name}'s profile picture`} />
   </span>;
 }
 
-export function PictureEditor({ userId, username, avatar, onSaved }: { userId: string; username: string; avatar?: UserAvatar; onSaved: (avatar: UserAvatar) => void }) {
+/**
+ * With `onPreview`, the page shows the picture itself (for example beside the
+ * name), so the editor omits its own current-picture row.
+ */
+export function PictureEditor({ userId, username, avatar, onSaved, onPreview }: {
+  userId: string;
+  username: string;
+  avatar?: UserAvatar;
+  onSaved: (avatar: UserAvatar) => void;
+  onPreview?: (draft: UserAvatar | undefined) => void;
+}) {
   const qc = useQueryClient();
   const album = useQuery({ queryKey: ["profile-album"], queryFn: api.profileAlbum });
   const artwork = album.data ? [...ARTWORK.filter(picture => !album.data.hiddenDefaults.includes(picture.id)), ...album.data.pictures] : [];
@@ -43,6 +48,7 @@ export function PictureEditor({ userId, username, avatar, onSaved }: { userId: s
   const [selectedArtwork, setSelectedArtwork] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice, severity, revision] = useActionFeedback();
+  useEffect(() => { onPreview?.(choice ? preview : undefined); }, [onPreview, preview, choice]);
   const upload = async (file?: File) => {
     if (!file) return;
     if (file.size > 2 * 1024 * 1024 || !["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
@@ -122,10 +128,10 @@ export function PictureEditor({ userId, username, avatar, onSaved }: { userId: s
   };
   return <Stack gap="md" className="tantalar-picture-editor">
     <ActionNotice message={notice} title="Profile" severity={severity} revision={revision} />
-    <div className="tantalar-picture-editor__current">
+    {onPreview ? null : <div className="tantalar-picture-editor__current">
       <div className="tantalar-picture-editor__preview" key={preview?.url ?? preview?.preset}><ProfilePicture avatar={preview} name={username} /></div>
       <div><Text size="sm" fw={600}>Profile picture</Text><Text size="xs" c="dimmed">{choice ? "Unsaved selection" : "Current picture"}</Text></div>
-    </div>
+    </div>}
     {currentArtwork ? <div className="tantalar-picture-editor__carousel" role="region" aria-roledescription="carousel" aria-label="Profile artwork">
       <button type="button" aria-label="Previous artwork" disabled={busy || artwork.length < 2} onClick={() => moveTo(activeIndex - 1)}>‹</button>
       <div role="group" aria-label="Choose an avatar" className="tantalar-picture-editor__choices"
@@ -145,16 +151,20 @@ export function PictureEditor({ userId, username, avatar, onSaved }: { userId: s
       <button type="button" aria-label="Next artwork" disabled={busy || artwork.length < 2} onClick={() => moveTo(activeIndex + 1)}>›</button>
     </div> : <Text size="sm" c="dimmed">{album.isPending ? "Loading profile album…" : album.isError ? "Profile album unavailable." : "The profile album is empty."}</Text>}
     {currentArtwork ? <Text size="xs" ta="center" aria-live="polite" className="tantalar-picture-editor__caption">{currentArtwork.name} · {activeIndex + 1} / {artwork.length}</Text> : null}
-    <Group gap="xs" justify="center">
-      {album.data?.canManage ? <Button component="label" size="xs" variant="default" disabled={busy}>Import pictures<input className="tantalar-picture-editor__file" type="file" aria-label="Import album pictures" multiple accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; if (files.length) void importPictures(files); }} /></Button> : null}
-      <Button size="xs" variant="subtle" disabled={busy || !currentArtwork} onClick={() => void exportPicture()}>Export picture</Button>
-      {album.data?.canManage ? <Button size="xs" variant="subtle" disabled={busy || !currentArtwork} onClick={() => setDeleteId(currentArtwork!.id)}>Delete picture</Button> : null}
+    <Group gap={4} justify="center" role="group" aria-label="Album actions" className="tantalar-picture-editor__actions">
+      {album.data?.canManage ? <Button component="label" size="xs" variant="subtle" disabled={busy} leftSection={<IconSquareAndArrowDown aria-hidden="true" />}>Import<input className="tantalar-picture-editor__file" type="file" aria-label="Import album pictures" multiple accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; if (files.length) void importPictures(files); }} /></Button> : null}
+      <Button size="xs" variant="subtle" aria-label="Export picture" leftSection={<IconSquareAndArrowUp aria-hidden="true" />} disabled={busy || !currentArtwork} onClick={() => void exportPicture()}>Export</Button>
+      {album.data?.canManage ? <Button size="xs" className="tantalar-picture-editor__delete" variant="subtle" color="red" aria-label="Delete picture" leftSection={<IconTrash aria-hidden="true" />} disabled={busy || !currentArtwork} onClick={() => setDeleteId(currentArtwork!.id)}>Delete</Button> : null}
     </Group>
     {deleteId ? <div role="group" aria-label="Confirm album deletion"><Text size="sm">Remove this picture from the shared album? Existing profile pictures will stay unchanged.</Text><Group gap="xs" mt="xs"><Button size="xs" variant="default" disabled={busy} onClick={() => setDeleteId(null)}>Cancel</Button><Button size="xs" color="red" loading={busy} onClick={() => void deletePicture()}>Remove from album</Button></Group></div> : null}
     {album.isError ? <Text size="xs" role="alert">Album changes could not be loaded. <button type="button" onClick={() => void album.refetch()}>Retry album</button></Text> : null}
-    <label className="tantalar-picture-editor__upload">Upload photo<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={event => { setSelectedArtwork(null); void upload(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
-    <Text size="xs" c="dimmed">JPEG, PNG or WebP · Up to 2 MB · Cropped to a square</Text>
+    <label className="tantalar-picture-editor__upload">
+      <IconPhotoBadgePlus aria-hidden="true" />
+      <span>Upload photo</span>
+      <Text component="span" size="xs" c="dimmed">JPEG, PNG or WebP · 2 MB max · Square crop</Text>
+      <input className="tantalar-picture-editor__file" aria-label="Upload photo" type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={event => { setSelectedArtwork(null); void upload(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
+    </label>
     {error ? <Text role="alert" c="var(--tantalar-color-danger)">{error}</Text> : null}
-    <Group justify="flex-end"><Button type="button" variant="default" disabled={!choice || busy} onClick={() => { setChoice(null); setSelectedArtwork(null); setPreview(avatar); setError(null); }}>Revert</Button><Button type="button" disabled={!choice} loading={busy} onClick={() => void save()}>Save picture</Button></Group>
+    <Group justify="flex-end" gap="xs"><Button type="button" variant="subtle" disabled={!choice || busy} onClick={() => { setChoice(null); setSelectedArtwork(null); setPreview(avatar); setError(null); }}>Revert</Button><Button type="button" disabled={!choice} loading={busy} onClick={() => void save()}>Save picture</Button></Group>
   </Stack>;
 }

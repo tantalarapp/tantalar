@@ -3,24 +3,30 @@
  * and MCP plugins mounted with synthetic media fixtures (no copyrighted
  * content), then expose the fixture to the tests.
  *
- * The web app is served by the Playwright webServer (vite dev) which proxies
+ * The web app is built and served by the Playwright webServer (vite preview), which proxies
  * /api to this server.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Kysely } from "kysely";
-import { migrate, openDatabase, type Db } from "../packages/db/dist/index.js";
+import { DownloadJobStore, LibraryRepository, MediaCatalogRepository, migrate, openDatabase, type Db } from "../packages/db/dist/index.js";
 import { EventBus } from "../apps/server/src/events.js";
 import { ServiceContainer } from "../apps/server/src/container.js";
 import { Scheduler } from "../apps/server/src/scheduler.js";
 import { Supervisor } from "../apps/server/src/supervisor.js";
 import { AuthService } from "../apps/server/src/auth.js";
+import { DEFAULT_HLS_FFMPEG_ARGS } from "../apps/server/src/kernel.js";
+import { LibraryService } from "../apps/server/src/library.js";
+import { LibraryScans } from "../apps/server/src/library-scans.js";
+import { registerLibraryJobs } from "../apps/server/src/runtime-jobs.js";
 import { buildServer } from "../apps/server/src/http.js";
-import { OnboardingService, ONBOARDING_STEPS } from "../apps/server/src/onboarding.js";
+import { checkStorage } from "../apps/server/src/storage-check.js";
+import { OnboardingService, SETUP_FLOW } from "../apps/server/src/onboarding.js";
 import { Backups } from "../apps/server/src/backups.js";
-import { DEFAULT_CONFIG } from "../packages/config/src/index.js";
+import { DEFAULT_CONFIG, type FlowsPolicy } from "../packages/config/src/index.js";
+import { FlowEngine, type FlowBuiltinActions } from "../apps/server/src/flow-engine.js";
 
 const SERVING_ID = "dev.tantalar.plugin.serving";
 const SERVING_CAP = "dev.tantalar.capability.serving";
@@ -32,19 +38,21 @@ const MCP_PORT = Number(process.env.TANTALAR_E2E_MCP_PORT ?? 18_672);
 export const E2E_USER = "admin";
 export const E2E_PASS = "password-admin-1";
 
-async function start() {
-  const dir = mkdtempSync(join(tmpdir(), "tantalar-e2e-"));
+async function start(dir: string, cleanups: Array<() => Promise<unknown>>) {
+  const realTranscode = Boolean(process.env.TANTALAR_E2E_FFMPEG);
+  const hlsRoot = join(dir, "hls");
   const mediaRoot = join(dir, "media");
   mkdirSync(mediaRoot, { recursive: true });
 
   const db: Kysely<Db> = await openDatabase({ dialect: "sqlite", sqlitePath: join(dir, "t.db") });
+  cleanups.push(() => db.destroy());
   await migrate(db);
   const bus = new EventBus(db);
   const auth = new AuthService(db);
   const onboarding = new OnboardingService(db);
   if (process.env.TANTALAR_E2E_ONBOARDING !== "1") {
     await onboarding.preferences({ mediaEnabled: true });
-    for (const step of ONBOARDING_STEPS) await onboarding.setStep(step, "complete", { status: "done", detail: "E2E fixture." });
+    for (const step of SETUP_FLOW) await onboarding.setStep(step, "complete", { status: "done", detail: "E2E fixture." });
   }
   const container = new ServiceContainer();
   container.register({ pluginId: "core", capability: "dev.tantalar.capability.event.emit", invoke: async () => ({ ok: true }) });
@@ -71,6 +79,8 @@ async function start() {
       };
     },
   });
+
+  cleanups.push(() => supervisor.stopAll());
 
   let mcpConfig: Record<string, unknown> = {
     http: { enabled: true, bind: "127.0.0.1", port: MCP_PORT, tlsViaProxy: false },
@@ -117,13 +127,20 @@ async function start() {
     entry: { command: SERVING_ENTRY },
   };
   await supervisor.mount(manifest, {
-    ffmpegCommand: process.execPath,
-    ffmpegArgs: ["-e", "setInterval(()=>{},1000)"],
+    ffmpegCommand: realTranscode ? process.env.TANTALAR_E2E_FFMPEG : process.execPath,
+    ffmpegArgs: realTranscode
+      ? [...DEFAULT_HLS_FFMPEG_ARGS.slice(0, -1).filter(arg => arg !== "-re"), "-force_key_frames", "expr:gte(t,n_forced*2)", DEFAULT_HLS_FFMPEG_ARGS.at(-1)!]
+      : ["-e", "setInterval(()=>{},1000)"],
+    ...(realTranscode ? { segmentsDir: hlsRoot } : {}),
     maxWorkers: 2,
     idleTimeoutMs: 120_000,
     hangTimeoutMs: 120_000,
     stateFile: join(dir, "serving-state.json"),
   });
+  if (realTranscode) {
+    const { policy } = await (container.resolve(SERVING_CAP) as any).invoke("playback-policy", {});
+    await (container.resolve(SERVING_CAP) as any).invoke("set-playback-policy", { ...policy, hardwareAcceleration: "software" });
+  }
   await supervisor.mount({
     id: MCP_ID,
     version: "0.1.0",
@@ -155,6 +172,7 @@ async function start() {
         "-f", "lavfi", "-i", "testsrc=duration=30:size=320x240:rate=10",
         "-f", "lavfi", "-i", "sine=frequency=440:duration=30",
         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        ...(realTranscode && name === "mkv-hevc-dts" ? ["-map", "0:v:0", "-map", "1:a:0", "-map", "1:a:0"] : []),
         "-c:a", "aac", "-shortest", "-f", "mp4", "-y", p,
       ], { stdio: "ignore" });
     } else {
@@ -165,7 +183,7 @@ async function start() {
   const files: Record<string, string> = {
     "mp4-h264-aac": genFixture("mp4-h264-aac", true),
     "mp4-h264-aac-ep2": genFixture("mp4-h264-aac-ep2", true),
-    "mkv-hevc-dts": genFixture("mkv-hevc-dts", false),
+    "mkv-hevc-dts": genFixture("mkv-hevc-dts", realTranscode),
     "avi-av1-truehd": genFixture("avi-av1-truehd", false),
   };
 
@@ -179,7 +197,6 @@ async function start() {
     "-c:a", "aac", "-shortest", "-f", "mpegts", "-y", tsSegment,
   ], { stdio: "ignore" });
   const tsBytes = readFileSync(tsSegment);
-  const hlsRoot = join(dir, "hls");
   mkdirSync(hlsRoot);
   writeFileSync(join(hlsRoot, "seg0.ts"), tsBytes);
   writeFileSync(join(hlsRoot, "playlist.m3u8"), "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:8\n#EXTINF:8.0,\nseg0.ts\n#EXT-X-ENDLIST\n");
@@ -188,6 +205,8 @@ async function start() {
   const fixtureOf: Record<string, string> = {
     "f-ep1": "mp4-h264-aac",
     "f-ep2": "mp4-h264-aac-ep2",
+    "f-clock-1": "mp4-h264-aac",
+    "f-clock-2": "mp4-h264-aac-ep2",
     "f-mkv-hevc-dts": "mkv-hevc-dts",
     "f-restricted": "avi-av1-truehd",
   };
@@ -213,11 +232,17 @@ async function start() {
       audioCodec: a,
       sizeBytes: statSync(files[fixtureOf[fileId] ?? fileId.replace(/^f-/, "")]!).size,
       subtitles: subs,
+      ...(realTranscode && fileId === "f-mkv-hevc-dts" ? { durationMs: 30_000, audioTracks: [
+        { streamIndex: 1, lang: "eng", codec: "aac", default: true }, { streamIndex: 2, lang: "eng", codec: "aac" },
+      ] } : {}),
     });
 
-  // Series with two episodes (autoplay-next flow) + an HLS item + subtitle item.
+  // Two single episodes without a show + an HLS item + subtitle item.
   await entry("f-ep1", "series-show/s01e01", "series", "mp4", "h264", "aac", "lib-main");
   await entry("f-ep2", "series-show/s01e02", "series", "mp4", "h264", "aac", "lib-main");
+  // A managed show with two episodes, with the keys that the server gives them (autoplay-next flow).
+  await entry("f-clock-1", "series-clock:S01E01", "series", "mp4", "h264", "aac", "lib-main");
+  await entry("f-clock-2", "series-clock:S01E02", "series", "mp4", "h264", "aac", "lib-main");
   await entry("f-mkv-hevc-dts", "mkv-item", "movie", "mkv", "hevc", "dts", "lib-main", [
     {
       trackId: "sub-srt-en",
@@ -238,9 +263,40 @@ async function start() {
   const jobScheduler = new Scheduler(db, 100_000, bus);
   const backups = new Backups(db, dir, join(dir, "t.db"), DEFAULT_CONFIG, jobScheduler);
   await backups.register();
-  await jobScheduler.declareJob("fixture", "library-scan", "every 12h", () => ({ outcome: "3 files checked, 1 added.", counts: { checked: 3, added: 1 } }), { name: "Library scan", scope: "Movies" });
+  await jobScheduler.declareJob("fixture", "library-scan", "every 168h", () => ({ outcome: "3 files checked, 1 added.", counts: { checked: 3, added: 1 } }), { name: "Library scan", scope: "Movies" });
   await jobScheduler.declareJob("fixture", "download-sync", "every 2s", () => ({ outcome: "Downloads reconciled." }), { name: "Download reconciliation", scope: "All downloads", protected: true });
+  // Visual Flows: one allowlisted host, scripts off. Dry runs need
+  // the engine; live actions never run in the browser tests.
+  const flowsPolicy: FlowsPolicy = { http: { allowHosts: ["hooks.example.test"] }, scripts: { enabled: false, dir: join(dir, "scripts") } };
+  const refuse = async (): Promise<Record<string, unknown>> => { throw new Error("Live flow actions are off in E2E."); };
+  const flowActions: FlowBuiltinActions = { libraryRescan: refuse, metadataRefresh: refuse, downloads: refuse, webhookSend: refuse, activityNote: refuse };
+  const flowEngine = new FlowEngine({ db, bus, policy: flowsPolicy, actions: flowActions });
+  let library: LibraryService | undefined;
+  let releaseScan: () => void;
+  if (process.env.TANTALAR_E2E_ONBOARDING === "1") {
+    const previousRoots = process.env.TANTALAR_MEDIA_ROOTS;
+    process.env.TANTALAR_MEDIA_ROOTS = mediaRoot;
+    cleanups.push(async () => {
+      if (previousRoots === undefined) delete process.env.TANTALAR_MEDIA_ROOTS;
+      else process.env.TANTALAR_MEDIA_ROOTS = previousRoots;
+    });
+    for (const name of ["Movies", "TV_Shows"]) mkdirSync(join(mediaRoot, name), { recursive: true });
+    // Keep a real scan open across page changes without relying on scan speed.
+    for (const name of ["First", "Second"]) writeFileSync(join(mediaRoot, "Movies", name + ".mkv"), "fixture");
+    let checked = 0;
+    const pending = new Promise<void>(resolve => { releaseScan = resolve; });
+    library = new LibraryService({
+      bus, libraries: new LibraryRepository(db), mediaCatalog: new MediaCatalogRepository(db),
+      onCatalogUpsert: async () => { if (++checked === 2) await pending; },
+    });
+    const stopJobs = await registerLibraryJobs(jobScheduler, library, container, bus, db);
+    cleanups.push(async () => { releaseScan(); await jobScheduler.drain(); await stopJobs(); });
+  }
   const app = await buildServer({
+    storageCheck: () => checkStorage(join(dir, "t.db")),
+    flowsPolicy,
+    flowEngine,
+    ...(library ? { library, libraryScans: new LibraryScans(jobScheduler, library) } : {}),
     auth,
     db,
     bus,
@@ -272,45 +328,72 @@ async function start() {
       resolvePath: (fileId: string) => files[fixtureOf[fileId] ?? fileId.replace(/^f-/, "")] ?? null,
       mediaRoots: [mediaRoot],
       hlsRoot,
-      resolveSegmentPath: (_sessionId, name) => join(hlsRoot, name),
+      resolveSegmentPath: (sessionId, name) => realTranscode ? join(hlsRoot, sessionId, name) : join(hlsRoot, name),
       segmentPayload: () => tsBytes,
     }),
   });
+  if (library) app.post("/api/e2e/finish-scan", async () => { releaseScan(); return { ok: true }; });
+  cleanups.push(() => app.close());
   await app.listen({ port: Number(process.env.TANTALAR_API_PORT ?? 3199), host: "127.0.0.1" });
+  // Exercise the real first-account flow before testing personal preferences.
+  if (process.env.TANTALAR_E2E_ONBOARDING === "1") return { db, app, supervisor, bus, serving, dir };
   await auth.createUser(E2E_USER, E2E_PASS, "admin");
 
   const [adminRow] = await db.selectFrom("users").select("id").where("username", "=", E2E_USER).execute();
   await serving().invoke("set-viewer", { userId: adminRow!.id, libraries: ["*"] });
 
-  return { db, app, supervisor, bus, adminId: adminRow!.id, serving };
+  return { db, app, supervisor, bus, adminId: adminRow!.id, serving, dir };
 }
 
 export default async function globalSetup() {
-  const started = await start();
-  // Seed a grab→import correlation chain so the Activity/Trajectory view has
-  // a full decision story to reconstruct in the e2e suite.
-  const corr = "corr-e2e-phase6";
-  for (const [type, payload] of [
-    ["dev.tantalar.event.indexer.searched", { query: "Show S01E01" }],
-    ["dev.tantalar.event.comparison.verdict", { itemKey: "series-show:s01e01", winnerGuid: "good-rel", rankedGuids: ["good-rel"] }],
-    ["dev.tantalar.event.grab.decision", { itemKey: "series-show:s01e01", decided: true, guid: "good-rel", mode: "automatic" }],
-    ["dev.tantalar.event.client.dispatch", { itemKey: "good-rel", downloadId: "d-e2e" }],
-    ["dev.tantalar.event.download.completed", { downloadId: "d-e2e" }],
-    ["dev.tantalar.event.import.started", { itemKey: "series-show:s01e01" }],
-    ["dev.tantalar.event.import.completed", { path: "/library/series-show/s01e01.mkv" }],
-  ] as const) {
-    await started.bus
-      .publish({ type, producer: "core", payload, correlationId: corr })
-      .catch(() => undefined);
-  }
-  // Keep the server alive for the whole run; teardown on exit.
-  const teardown = async () => {
-    await started.supervisor.stopAll().catch(() => undefined);
-    await started.app.close().catch(() => undefined);
-    await started.db.destroy().catch(() => undefined);
+  const dir = mkdtempSync(join(tmpdir(), "tantalar-e2e-"));
+  const cleanups: Array<() => Promise<unknown>> = [];
+  const cleanup = async () => {
+    try {
+      for (const close of cleanups.splice(0).reverse()) await close().catch(() => undefined);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   };
-  process.on("exit", () => void teardown());
-  process.on("SIGINT", () => void teardown().then(() => process.exit(0)));
-  process.on("SIGTERM", () => void teardown().then(() => process.exit(0)));
-  return teardown;
+  try {
+    const started = await start(dir, cleanups);
+    // Seed a grab→import correlation chain so the Activity/Trajectory view has
+    // a full decision story to reconstruct in the e2e suite.
+    const corr = "corr-e2e-activity";
+    for (const [type, payload] of [
+      ["dev.tantalar.event.indexer.searched", { query: "Show S01E01" }],
+      ["dev.tantalar.event.comparison.verdict", { itemKey: "series-show:s01e01", winnerGuid: "good-rel", rankedGuids: ["good-rel"] }],
+      ["dev.tantalar.event.grab.decision", { itemKey: "series-show:s01e01", decided: true, guid: "good-rel", mode: "automatic" }],
+      ["dev.tantalar.event.client.dispatch", { itemKey: "good-rel", downloadId: "d-e2e" }],
+      ["dev.tantalar.event.download.completed", { downloadId: "d-e2e" }],
+      ["dev.tantalar.event.import.started", { itemKey: "series-show:s01e01" }],
+      ["dev.tantalar.event.import.completed", { path: "/library/series-show/s01e01.mkv" }],
+    ] as const) {
+      await started.bus
+        .publish({ type, producer: "core", payload, correlationId: corr })
+        .catch(() => undefined);
+    }
+    // Imported downloads that left the queue: the Overview lists them, and only the history has them.
+    const downloads = new DownloadJobStore(started.db);
+    for (let i = 1; i <= 6; i++) {
+      const { record } = await downloads.create({ itemKey: `movie-history-${i}`, title: `Synthetic.Film.${i}.2024.1080p.WEB-DL`, source: "usenet",
+        providerPluginId: "fixture", providerJobId: `history-${i}`, sourceRef: `sha256:${String(i).padStart(64, "0")}` });
+      await started.db.updateTable("download_jobs").set({ state: "completed", removed: 1, progressPercent: 100,
+        importHandoffPath: `/library/film-${i}.mkv`, updatedAt: `2024-01-0${i}T12:00:00.000Z` }).where("jobId", "=", record.jobId).execute();
+    }
+    // Setup can fail before Playwright receives the teardown callback.
+    const onExit = () => rmSync(dir, { recursive: true, force: true });
+    const onSignal = () => { void teardown().then(() => process.exit(0)); };
+    const teardown = async () => {
+      process.off("exit", onExit);
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+      await cleanup();
+    };
+    process.on("exit", onExit);
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+    return teardown;
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }

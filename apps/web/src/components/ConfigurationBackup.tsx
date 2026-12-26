@@ -4,21 +4,26 @@ import { Alert, Button, FileInput, Group, NumberInput, Stack, Switch, Text, Text
 import { api } from "../api";
 import { ActionNotice, useActionFeedback } from "./ActionNotice";
 import { formatDateTime } from "../date";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { Disclosure } from "./Disclosure";
 import "./configuration-backup.css";
 
 const KEY = ["configuration-backup"];
 const CONSEQUENCE = "Import replaces settings, credentials, accounts and database state at restart. Media files are excluded. Use a trusted file from the same Tantalar version. Sign in with an account from that file after restart. Host configuration and environment overrides remain active.";
 
-export function ConfigurationImport() {
+/** `compact` drops the heading and the long warning, for pages that give their own short warning. */
+export function ConfigurationImport({ compact = false }: { compact?: boolean } = {}) {
   const qc = useQueryClient();
   const status = useQuery({ queryKey: KEY, queryFn: api.backupSettings, retry: false });
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const isPending = pending || status.data?.pendingImport;
   const run = async (cancel = false) => {
-    if (!cancel && (!file || !window.confirm(CONSEQUENCE))) return;
+    if (!cancel && !file) return;
+    setConfirming(false);
     setBusy(true); setError(null);
     try {
       if (cancel) { await api.cancelConfigurationImport(); setPending(false); }
@@ -34,8 +39,7 @@ export function ConfigurationImport() {
     finally { setBusy(false); }
   };
   return <Stack gap="sm">
-    <Title order={2}>Import configuration</Title>
-    <Text size="sm">{CONSEQUENCE}</Text>
+    {compact ? null : <><Title order={2}>Import configuration</Title><Text size="sm">{CONSEQUENCE}</Text></>}
     {status.isPending ? <Text aria-busy="true">Loading import status…</Text> : null}
     {status.isError ? <Alert title="Import status unavailable"><Text>{(status.error as Error).message}</Text><Button variant="default" onClick={() => void status.refetch()}>Retry</Button></Alert> : null}
     {status.data?.supported === false ? <Text role="note">Configuration files require SQLite storage.</Text> : null}
@@ -43,9 +47,12 @@ export function ConfigurationImport() {
       <Text>Import validated and pending. Restart Tantalar, then sign in with an administrator account from the imported file.</Text>
       <Button variant="default" loading={busy} onClick={() => void run(true)}>Cancel pending import</Button>
     </Alert> : <>
-      <FileInput label="Configuration file" accept=".json,application/json" value={file} onChange={setFile} disabled={busy || !status.data?.supported} clearable />
-      <Group><Button disabled={!file || !status.data?.supported} loading={busy} onClick={() => void run()}>Validate and import</Button></Group>
+      <FileInput label={compact ? "Backup file" : "Configuration file"} accept=".json,application/json" value={file} onChange={setFile} disabled={busy || !status.data?.supported} clearable />
+      <Group><Button disabled={!file || !status.data?.supported} loading={busy} onClick={() => setConfirming(true)}>{compact ? "Check and restore" : "Validate and import"}</Button></Group>
     </>}
+    <ConfirmDialog opened={confirming} title="Replace this server's configuration?" confirmLabel={compact ? "Check and restore" : "Validate and import"} onCancel={() => setConfirming(false)} onConfirm={() => void run()}>
+      {CONSEQUENCE}
+    </ConfirmDialog>
     {error ? <Alert role="alert" title="Import failed">{error}</Alert> : null}
   </Stack>;
 }
@@ -59,6 +66,7 @@ export function ConfigurationBackup() {
   const [enabled, setEnabled] = useState(true);
   const [busy, setBusy] = useState(false);
   const [restorePath, setRestorePath] = useState("");
+  const [confirmRestore, setConfirmRestore] = useState(false);
   const [note, setNote, severity, revision] = useActionFeedback();
   useEffect(() => {
     if (!settings.data) return;
@@ -106,12 +114,14 @@ export function ConfigurationBackup() {
         <Group><Button type="submit" loading={busy} disabled={retention === ""}>Save backup settings</Button></Group>
       </Stack></form> : null}
     </Stack>
-    <details><summary>Restore a server backup</summary><Stack gap="sm">
+    <Disclosure label="Server backup restore"><Stack gap="sm">
       <TextInput label="Server backup path" value={restorePath} onChange={event => setRestorePath(event.currentTarget.value)} placeholder="/data/backups/tantalar-config-….json" />
-      <Group><Button variant="default" disabled={busy || !restorePath.trim()} onClick={() => {
-        if (window.confirm(CONSEQUENCE)) void run(async () => (await api.restore(restorePath.trim())).note);
-      }}>Validate and restore</Button></Group>
-    </Stack></details>
+      <Group><Button variant="default" disabled={busy || !restorePath.trim()} onClick={() => setConfirmRestore(true)}>Validate and restore</Button></Group>
+    </Stack></Disclosure>
+    <ConfirmDialog opened={confirmRestore} title="Restore this server backup?" confirmLabel="Validate and restore" onCancel={() => setConfirmRestore(false)}
+      onConfirm={() => { setConfirmRestore(false); void run(async () => (await api.restore(restorePath.trim())).note); }}>
+      {CONSEQUENCE}
+    </ConfirmDialog>
     <ActionNotice message={note} severity={severity} revision={revision} title="Configuration and backups" />
   </Stack>;
 }

@@ -1,7 +1,6 @@
 # ADR-0001 — Single pnpm workspace monorepo
 
-Status: Accepted · 2026-08-22 · Phase 0
-Locked decision from the Tantalar implementation graph.
+Status: Accepted · 2026-08-22
 
 ## Context
 
@@ -13,4 +12,4 @@ One pnpm workspace; packages: apps/server, apps/web, packages/contracts, package
 
 ## Consequences
 
-Builders implement against this contract without inventing alternatives. Changing this decision requires a superseding ADR.
+Changing this decision requires a superseding ADR.
