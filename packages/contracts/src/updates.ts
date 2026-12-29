@@ -28,10 +28,31 @@ export interface AvailableUpdate {
   readonly dockerManaged?: boolean;
 }
 
+export const UPDATE_STAGES = ["verifying", "downloading", "backing_up", "installing", "restarting"] as const;
+export type UpdateStage = (typeof UPDATE_STAGES)[number];
+
 export type UpdateProgress =
-  | { readonly state: "downloading"; readonly version: string; readonly percent: number }
-  /** The download is checked. The server stops in a moment, and the new version starts. */
-  | { readonly state: "installing"; readonly version: string };
+  | {
+      readonly state: "downloading";
+      readonly version: string;
+      readonly percent: number;
+      readonly stage?: UpdateStage;
+      readonly startedAt?: string;
+      readonly detail?: string;
+      /** Recent sanitized timestamped log lines for the live update console. */
+      readonly log?: readonly string[];
+    }
+  | {
+      /** The download is checked, or a host service runs the update steps. */
+      readonly state: "installing";
+      readonly version: string;
+      readonly stage?: UpdateStage;
+      readonly percent?: number;
+      readonly startedAt?: string;
+      readonly detail?: string;
+      /** Recent sanitized timestamped log lines for the live update console. */
+      readonly log?: readonly string[];
+    };
 
 /** How the last "Update now" ended. It stays until the next one starts. */
 export interface UpdateResult {
@@ -40,6 +61,8 @@ export interface UpdateResult {
   /** Why the update did not install. The old version still runs. */
   readonly error: string | null;
   readonly at: string;
+  /** Recent sanitized log lines captured during the last update attempt. */
+  readonly log?: readonly string[];
 }
 
 export interface UpdateStatus {

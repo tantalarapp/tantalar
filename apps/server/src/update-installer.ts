@@ -17,8 +17,8 @@ import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, ren
 import { access, readdir, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { InstallKind, UpdateProgress, UpdateResult } from "@tantalar/contracts";
-import { INSTALL_KINDS } from "@tantalar/contracts";
+import type { InstallKind, UpdateProgress, UpdateResult, UpdateStage } from "@tantalar/contracts";
+import { INSTALL_KINDS, UPDATE_STAGES } from "@tantalar/contracts";
 import { compareVersions, downloadReleaseFile, isVersion, requireFreeSpace, UNPACKED, UpdateError, type Release } from "./update-feed.js";
 import { TANTALAR_RELEASE } from "./version.js";
 
@@ -68,7 +68,37 @@ function readJson<T>(path: string): T | null {
 
 /** `seen` is the time of the Linux status file from before this update. */
 interface Started { readonly from: string; readonly to: string; readonly at: string; readonly seen: number }
-type Step = { readonly state: "downloading"; readonly percent: number } | { readonly state: "installing" };
+type Step =
+  | { readonly state: "downloading"; readonly percent: number; readonly stage?: UpdateStage; readonly detail?: string; readonly log?: readonly string[] }
+  | { readonly state: "installing"; readonly stage?: UpdateStage; readonly percent?: number; readonly detail?: string; readonly log?: readonly string[] };
+
+const MAX_LOG_LINES = 40;
+const MAX_LOG_LINE_LENGTH = 160;
+const ANSI_PATTERN = /\u001b\[[0-9;]*[A-Za-z]/g;
+const CONTROL_PATTERN = /[\u0000-\u001f\u007f]/g;
+
+const parseStage = (value: unknown): UpdateStage | undefined =>
+  typeof value === "string" && (UPDATE_STAGES as readonly string[]).includes(value) ? value as UpdateStage : undefined;
+const parsePercent = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : undefined;
+const parseDetail = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const text = value.replace(ANSI_PATTERN, "").replace(CONTROL_PATTERN, " ").trim().slice(0, 120);
+  return text || undefined;
+};
+const parseIso = (value: unknown): string | undefined =>
+  typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : undefined;
+const parseLog = (value: unknown): readonly string[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const lines: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const clean = item.replace(ANSI_PATTERN, "").replace(CONTROL_PATTERN, " ").trim().slice(0, MAX_LOG_LINE_LENGTH);
+    if (clean) lines.push(clean);
+  }
+  return lines.length > 0 ? lines.slice(-MAX_LOG_LINES) : undefined;
+};
+const timestampedLine = (message: string): string => `[${new Date().toISOString().slice(11, 19)}] ${message}`;
 
 abstract class Installer implements UpdateInstaller {
   protected readonly folder: string;
@@ -83,7 +113,10 @@ abstract class Installer implements UpdateInstaller {
     this.#version = options.version ?? TANTALAR_RELEASE.version;
     // A damaged file must not stop the server.
     const result = readJson<UpdateResult>(join(this.folder, "result.json"));
-    this.#result = isVersion(result?.version) ? result : null;
+    const resultLog = parseLog(result?.log);
+    this.#result = isVersion(result?.version)
+      ? { version: result!.version, installed: Boolean(result!.installed), error: result!.error ?? null, at: String(result!.at ?? ""), ...(resultLog ? { log: resultLog } : {}) }
+      : null;
     const started = readJson<Started>(join(this.folder, "started.json"));
     this.started = isVersion(started?.to) ? started : null;
     // The version that runs now decides how the update ended.
@@ -126,7 +159,9 @@ abstract class Installer implements UpdateInstaller {
 
   progress(): UpdateProgress | null {
     const step = this.started && this.step();
-    return this.started && step ? { ...step, version: this.started.to } : null;
+    if (!this.started || !step) return null;
+    const startedAt = parseIso(this.started.at);
+    return { ...step, version: this.started.to, ...(startedAt ? { startedAt } : {}) };
   }
 
   lastResult(): UpdateResult | null {
@@ -142,8 +177,15 @@ abstract class Installer implements UpdateInstaller {
   protected abstract step(): Step | null;
 
   /** `error` is null when the new version is installed. */
-  protected finish(error: string | null): null {
-    this.#result = { version: error === null ? this.#version : this.started!.to, installed: error === null, error, at: new Date().toISOString() };
+  protected finish(error: string | null, log?: readonly string[]): null {
+    const cleanLog = parseLog(log);
+    this.#result = {
+      version: error === null ? this.#version : this.started!.to,
+      installed: error === null,
+      error,
+      at: new Date().toISOString(),
+      ...(cleanLog ? { log: cleanLog } : {}),
+    };
     this.started = null;
     try { this.#save("result.json", this.#result); } catch { /* A full disk must not stop the server. */ }
     this.#clean();
@@ -169,6 +211,8 @@ abstract class Installer implements UpdateInstaller {
 
 class AppInstaller extends Installer {
   #step: Step = { state: "installing" };
+  #log: string[] = [];
+  #lastLoggedQuarter = -1;
   readonly #app: string;
 
   constructor(options: InstallerOptions, env: NodeJS.ProcessEnv, private readonly kind: "mac" | "windows") {
@@ -196,12 +240,30 @@ class AppInstaller extends Installer {
   }
 
   protected begin(release: Release, name: string): void {
-    this.#step = { state: "downloading", percent: 0 };
-    downloadReleaseFile(release, name, join(this.folder, name), (percent) => { this.#step = { state: "downloading", percent }; }, this.env).then(() => {
-      this.#step = { state: "installing" };
+    this.#log = [timestampedLine(`Starting update to ${release.version}`), timestampedLine(`Downloading ${name}`)];
+    this.#lastLoggedQuarter = 0;
+    this.#step = { state: "downloading", stage: "downloading", percent: 0, log: [...this.#log] };
+    downloadReleaseFile(release, name, join(this.folder, name), (percent) => {
+      const quarter = Math.floor(percent / 25);
+      if (quarter > this.#lastLoggedQuarter && quarter < 4) {
+        this.#lastLoggedQuarter = quarter;
+        this.#appendLog(`Downloaded ${percent}%`);
+      }
+      this.#step = { state: "downloading", stage: "downloading", percent, log: [...this.#log] };
+    }, this.env).then(() => {
+      this.#appendLog("Download verified (100%)");
+      this.#appendLog("Handing off to desktop app to back up database and restart");
+      this.#step = { state: "installing", stage: "installing", log: [...this.#log] };
       // The app knows the place of the file. It never gets a path from here.
       process.stdout.write('@tantalar {"status":"update"}\n');
-    }).catch((error: Error) => this.finish(error.message));
+    }).catch((error: Error) => {
+      this.#appendLog(`Update failed: ${error.message}`);
+      this.finish(error.message, this.#log);
+    });
+  }
+
+  #appendLog(message: string): void {
+    this.#log = [...this.#log, timestampedLine(message)].slice(-MAX_LOG_LINES);
   }
 
   protected step(): Step | null {
@@ -237,16 +299,28 @@ class LinuxInstaller extends Installer {
 
   protected step(): Step | null {
     const { at, seen } = this.started!;
-    const read = () => (this.statusTime() === seen ? null : readJson<{ state?: string; percent?: number; error?: string; pid?: number }>(this.#status!));
+    const read = () => (this.statusTime() === seen ? null : readJson<{ state?: string; stage?: unknown; percent?: unknown; detail?: unknown; log?: unknown; error?: string; pid?: number }>(this.#status!));
     let status = read();
-    if (!status) return Date.now() - Date.parse(at) > 30_000 ? this.finish("The update service did not answer. Run the install command again to update.") : { state: "downloading", percent: 0 };
+    if (!status) return Date.now() - Date.parse(at) > 30_000 ? this.finish("The update service did not answer. Run the install command again to update.") : { state: "downloading", stage: "verifying", percent: 0 };
     // The helper always writes a reason before it ends, unless something stopped it.
     if (status.state !== "failed" && !isRunning(Number(status.pid))) {
       status = read();
       if (status?.state !== "failed") return this.finish(UNFINISHED);
     }
-    if (status.state === "failed") return this.finish(String(status.error ?? UNFINISHED));
-    return status.state === "installing" ? { state: "installing" } : { state: "downloading", percent: Number(status.percent) || 0 };
+    if (status.state === "failed") return this.finish(String(status.error ?? UNFINISHED), parseLog(status.log));
+    const stage = parseStage(status.stage);
+    const detail = parseDetail(status.detail);
+    const log = parseLog(status.log);
+    if (status.state === "installing") {
+      return { state: "installing", stage: stage ?? "installing", ...(detail ? { detail } : {}), ...(log ? { log } : {}) };
+    }
+    return {
+      state: "downloading",
+      stage: stage ?? "downloading",
+      percent: parsePercent(status.percent) ?? 0,
+      ...(detail ? { detail } : {}),
+      ...(log ? { log } : {}),
+    };
   }
 }
 
@@ -263,10 +337,11 @@ class DockerInstaller implements UpdateInstaller {
 
   #status() {
     const path = join(this.folder, "status.json");
-    const status = readJson<{ state: string; version: string; at: string }>(path);
+    const status = readJson<{ state: string; version: string; at: string; stage?: unknown; percent?: unknown; detail?: unknown; startedAt?: unknown; log?: unknown }>(path);
     if (!status || !Number.isFinite(Date.parse(status.at))) return null;
     const age = Date.now() - (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0);
-    return age < (status.state === "installing" ? 30 * 60_000 : 30_000) ? status : null;
+    const active = status.state === "installing" || status.state === "downloading";
+    return age < (active ? 30 * 60_000 : 30_000) ? status : null;
   }
 
   async blocked(release?: Release) {
@@ -294,12 +369,43 @@ class DockerInstaller implements UpdateInstaller {
 
   progress(): UpdateProgress | null {
     const status = this.#status();
-    if (status?.state === "installing" && isVersion(status.version)) {
+    if ((status?.state === "downloading" || status?.state === "installing") && isVersion(status.version)) {
       this.#pending = null;
-      return { state: "installing", version: status.version };
+      const stage = parseStage(status.stage);
+      const percent = parsePercent(status.percent);
+      const detail = parseDetail(status.detail);
+      const startedAt = parseIso(status.startedAt);
+      const log = parseLog(status.log);
+      if (status.state === "downloading" || stage === "downloading") {
+        return {
+          state: "downloading",
+          version: status.version,
+          percent: percent ?? 0,
+          stage: "downloading",
+          ...(startedAt ? { startedAt } : {}),
+          ...(detail ? { detail } : {}),
+          ...(log ? { log } : {}),
+        };
+      }
+      return {
+        state: "installing",
+        version: status.version,
+        ...(stage ? { stage } : {}),
+        ...(percent !== undefined ? { percent } : {}),
+        ...(startedAt ? { startedAt } : {}),
+        ...(detail ? { detail } : {}),
+        ...(log ? { log } : {}),
+      };
     }
     if (this.#pending && Date.now() - this.#pending.at < 10_000 && !(status?.version === this.#pending.version && Date.parse(status.at) >= this.#pending.at)) {
-      return { state: "installing", version: this.#pending.version };
+      return {
+        state: "installing",
+        stage: "verifying",
+        version: this.#pending.version,
+        startedAt: new Date(this.#pending.at).toISOString(),
+        detail: "Starting update service",
+        log: [timestampedLine(`Requested update to ${this.#pending.version}`)],
+      };
     }
     this.#pending = null;
     return null;
@@ -309,6 +415,13 @@ class DockerInstaller implements UpdateInstaller {
     const status = this.#status();
     if (!status || !isVersion(status.version) || this.progress()) return null;
     const installed = status.state === "installed";
-    return { version: status.version, installed, at: status.at, error: installed ? null : "The Docker update failed. Check the update service log." };
+    const log = parseLog(status.log);
+    return {
+      version: status.version,
+      installed,
+      at: status.at,
+      error: installed ? null : "The Docker update failed. Check the update service log.",
+      ...(log ? { log } : {}),
+    };
   }
 }

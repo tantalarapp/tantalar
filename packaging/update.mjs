@@ -33,9 +33,15 @@ if (Math.abs(Date.now() - asked) > 300_000) {
 }
 const versionOf = (folder) => JSON.parse(readFileSync(join(folder, "package.json"), "utf8")).version;
 
+const logLines = [];
+function log(line) {
+  logLines.push(`[${new Date().toISOString().slice(11, 19)}] ${line}`);
+  if (logLines.length > 40) logLines.shift();
+}
+
 function status(value) {
   const target = join(runtime, "status.json");
-  writeFileSync(`${target}.new`, JSON.stringify({ ...value, pid: process.pid }), { mode: 0o644 });
+  writeFileSync(`${target}.new`, JSON.stringify({ ...value, ...(logLines.length ? { log: logLines } : {}), pid: process.pid }), { mode: 0o644 });
   renameSync(`${target}.new`, target);
 }
 
@@ -43,18 +49,30 @@ function status(value) {
 // fixed: a new update also removes what a stopped one left.
 const work = join(dirname(app), ".tantalar-update");
 try {
-  status({ state: "downloading", percent: 0 });
+  log("Verifying signed release");
+  status({ state: "downloading", stage: "verifying", percent: 0, detail: "Verifying signed release" });
   const release = await fetchRelease();
   const installed = versionOf(app);
   if (compareVersions(release.version, installed) <= 0) throw new UpdateError(`Tantalar ${installed} is the newest version.`);
   const name = `tantalar-linux-${process.arch}.tar.gz`;
+  log(`Downloading ${name} for ${release.version}`);
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { mode: 0o700 });
   if (release.files[name]) await requireFreeSpace(work, release.files[name].size * (1 + UNPACKED));
   const archive = join(work, name);
-  await downloadReleaseFile(release, name, archive, (percent) => status({ state: "downloading", percent }));
+  let lastQuarter = 0;
+  await downloadReleaseFile(release, name, archive, (percent) => {
+    const quarter = Math.floor(percent / 25);
+    if (quarter > lastQuarter && quarter < 4) {
+      lastQuarter = quarter;
+      log(`Downloaded ${percent}%`);
+    }
+    status({ state: "downloading", stage: "downloading", percent });
+  });
 
-  status({ state: "installing" });
+  log("Download verified (100%)");
+  log("Unpacking release, backing up database and installing");
+  status({ state: "installing", stage: "installing", detail: "Backing up database and installing" });
   console.log(`Updating Tantalar ${installed} to ${release.version}`);
   mkdirSync(join(work, "app"));
   await promisify(execFile)("tar", ["-xzof", archive, "-C", join(work, "app")]).catch((error) => {
@@ -63,11 +81,13 @@ try {
   rmSync(archive);
   if (versionOf(join(work, "app")) !== release.version) throw new UpdateError("The download has another version than the release says. Nothing was changed.");
   await install();
+  log(`Tantalar ${release.version} is installed`);
   console.log(`Tantalar ${release.version} is installed`);
 } catch (error) {
   console.error(error);
   const message = error instanceof UpdateError ? error.message
     : error?.code === "ENOSPC" ? "The disk is full. Nothing was changed." : `The update stopped: ${String(error?.message ?? error).split("\n")[0]}`;
+  log(`Update failed: ${message}`);
   status({ state: "failed", error: message });
   process.exitCode = 1;
 } finally {

@@ -416,7 +416,7 @@ export function createMcpHttpHandler(deps: {
         return;
       }
       if (spec.mutates && !mutationsEnabled) {
-        // Mutation gate (ADR-0018 §5): off by default, opt-in + scoped.
+        // Mutation gate: off by default, opt-in + scoped.
         await started(authz.identity, toolName, "mutation-disabled", toolArgs);
         respond({
           jsonrpc: "2.0",

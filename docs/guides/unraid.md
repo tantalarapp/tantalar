@@ -244,7 +244,7 @@ The entrypoint does not change the ownership of `/data`. If an earlier install l
 
 ## Usenet repair and extraction tools
 
-The image does not include PAR2 or 7-Zip ([ADR-0016](../adrs/0016-no-gpl-in-core-artifacts.md)). The first start downloads the official Linux builds, checks their pinned SHA-256 values and keeps them in the `tools` folder next to the database. Later starts use them again.
+The image does not include PAR2 or 7-Zip. The first start downloads the official Linux builds, checks their pinned SHA-256 values and keeps them in the `tools` folder next to the database. Later starts use them again.
 
 | Result | Startup |
 |---|---|

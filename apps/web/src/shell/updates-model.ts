@@ -1,19 +1,333 @@
-import { useQuery } from "@tanstack/react-query";
-import type { InstallKind, UpdateStatus } from "@tantalar/contracts";
+import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { InstallKind, UpdateProgress, UpdateStage, UpdateStatus } from "@tantalar/contracts";
 import { api } from "../api";
+import { show } from "../notifications";
 
 export const UPDATES_HREF = "#/admin/system/updates";
 export const UPDATES_KEY = ["system-updates"];
 
-/** One cached status for the header, the Overview and the page. The server checks one time a day. */
+const POLL_MS = 2_000;
+const LATE_MS = 5 * 60_000;
+const COMPLETED_STORAGE_KEY = "tantalar:update-completed";
+
+/** Tracks how many UpdatesPage instances currently own active update polling. */
+let primaryWatchers = 0;
+
+/** One cached status for the header, the Overview, Activity and the page. The server checks one time a day. */
 export function useUpdates(enabled = true) {
   return useQuery({
     queryKey: UPDATES_KEY,
     queryFn: ({ signal }) => api.updates({ signal }),
     enabled,
+    retry: false,
     staleTime: 10 * 60_000,
     refetchInterval: 60 * 60_000,
   });
+}
+
+export interface CompletedUpdateNotice {
+  readonly from: string;
+  readonly version: string;
+  readonly label: string;
+  readonly finishedAt: string;
+}
+
+export function saveCompletedUpdate(notice: CompletedUpdateNotice): void {
+  try {
+    window.sessionStorage.setItem(COMPLETED_STORAGE_KEY, JSON.stringify(notice));
+  } catch {
+    // Private browsing or sandboxed storage may reject writes.
+  }
+}
+
+export function consumeCompletedUpdate(): CompletedUpdateNotice | null {
+  try {
+    const raw = window.sessionStorage.getItem(COMPLETED_STORAGE_KEY);
+    if (!raw) return null;
+    window.sessionStorage.removeItem(COMPLETED_STORAGE_KEY);
+    const parsed = JSON.parse(raw) as Partial<CompletedUpdateNotice>;
+    if (typeof parsed.version === "string" && typeof parsed.label === "string" && typeof parsed.from === "string" && typeof parsed.finishedAt === "string") {
+      return parsed as CompletedUpdateNotice;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const clampPercent = (value: number | undefined): number =>
+  typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : 0;
+
+export function effectiveUpdateStage(progress: UpdateProgress): UpdateStage {
+  if (progress.stage) return progress.stage;
+  return progress.state === "downloading" ? "downloading" : "installing";
+}
+
+export interface UpdateStepView {
+  readonly id: "verifying" | "downloading" | "installing" | "restarting";
+  readonly label: string;
+  readonly status: "done" | "active" | "pending";
+  readonly detail?: string;
+}
+
+export interface UpdateProgressSummary {
+  readonly stage: UpdateStage;
+  readonly stageLabel: string;
+  /** Overall monotonic percentage (0-100) for the progress bar, or null when a legacy host script reports no stage. */
+  readonly overallPercent: number | null;
+  readonly stepNumber: number | null;
+  readonly totalSteps: 4;
+  readonly detail: string | null;
+  readonly steps: readonly UpdateStepView[];
+  readonly reconnecting: boolean;
+}
+
+/**
+ * Translate raw installer progress into a monotonic 4-step view and overall
+ * percentage. Download progress maps smoothly across 10%..80% so the bar never
+ * moves backwards across stage transitions. A legacy Docker host script that
+ * omits `stage` stays honest and indeterminate instead of showing a fixed percent.
+ */
+export function summarizeUpdateProgress(progress: UpdateProgress, install: InstallKind): UpdateProgressSummary {
+  const docker = install === "docker";
+  if (docker && progress.state === "installing" && !progress.stage) {
+    return {
+      stage: "installing",
+      stageLabel: "Updating Tantalar",
+      overallPercent: null,
+      stepNumber: null,
+      totalSteps: 4,
+      detail: progress.detail ?? "Checking download and backing up database",
+      steps: [],
+      reconnecting: false,
+    };
+  }
+  const stage = effectiveUpdateStage(progress);
+  const downloadLabel = docker ? "Download update image" : "Download update";
+  const stageLabel: Record<UpdateStage, string> = {
+    verifying: "Verifying release",
+    downloading: docker ? "Downloading image" : "Downloading update",
+    backing_up: "Backing up database",
+    installing: "Installing update",
+    restarting: "Restarting Tantalar",
+  };
+
+  let overallPercent: number;
+  let activeStepIndex: number;
+  if (stage === "verifying") {
+    overallPercent = progress.percent !== undefined ? Math.max(5, Math.min(10, clampPercent(progress.percent))) : 5;
+    activeStepIndex = 0;
+  } else if (stage === "downloading") {
+    const raw = progress.state === "downloading" ? clampPercent(progress.percent) : clampPercent(progress.percent);
+    overallPercent = 10 + Math.round(raw * 0.7);
+    activeStepIndex = 1;
+  } else if (stage === "backing_up") {
+    overallPercent = 84;
+    activeStepIndex = 2;
+  } else if (stage === "installing") {
+    overallPercent = 88;
+    activeStepIndex = 2;
+  } else {
+    overallPercent = 94;
+    activeStepIndex = 3;
+  }
+
+  const detail = progress.detail ?? (
+    stage === "downloading" && progress.state === "downloading" ? `${clampPercent(progress.percent)}% downloaded`
+      : stage === "restarting" ? "Waiting for Tantalar to come back online"
+        : null
+  );
+
+  const definitions: ReadonlyArray<{ id: UpdateStepView["id"]; label: string }> = [
+    { id: "verifying", label: "Verify signed release" },
+    { id: "downloading", label: downloadLabel },
+    { id: "installing", label: "Back up database and install" },
+    { id: "restarting", label: "Restart and reconnect" },
+  ];
+
+  const steps: UpdateStepView[] = definitions.map((step, index) => ({
+    ...step,
+    status: index < activeStepIndex ? "done" : index === activeStepIndex ? "active" : "pending",
+    ...(index === activeStepIndex && detail ? { detail } : {}),
+  }));
+
+  return {
+    stage,
+    stageLabel: stageLabel[stage],
+    overallPercent,
+    stepNumber: activeStepIndex + 1,
+    totalSteps: 4,
+    detail,
+    steps,
+    reconnecting: stage === "restarting",
+  };
+}
+
+export function updateTargetLabel(status: UpdateStatus, progress: UpdateProgress): string {
+  return status.available?.version === progress.version ? status.available.label : progress.version;
+}
+
+/** Tabular mm:ss elapsed clock for the live update view. */
+export function formatUpdateElapsed(startedAt: string | undefined, now = Date.now()): string | null {
+  if (!startedAt) return null;
+  const started = Date.parse(startedAt);
+  if (!Number.isFinite(started)) return null;
+  const totalSeconds = Math.max(0, Math.floor((now - started) / 1_000));
+  const hours = Math.floor(totalSeconds / 3_600);
+  const minutes = Math.floor((totalSeconds % 3_600) / 60);
+  const seconds = String(totalSeconds % 60).padStart(2, "0");
+  return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}` : `${minutes}:${seconds}`;
+}
+
+export function installMethodLabel(install: InstallKind, dockerManaged?: boolean): string {
+  switch (install) {
+    case "docker": return dockerManaged ? "Docker (host service)" : "Docker";
+    case "mac": return "macOS app";
+    case "windows": return "Windows app";
+    case "linux": return "Linux service";
+    case "source": return "Source build";
+  }
+}
+
+/**
+ * Follow a running update. The server stops in the middle of it, so a failed
+ * request is normal. A new version number means that the update is complete.
+ * `primary` is true on UpdatesPage (which owns polling and reloads on finish);
+ * ActivityIndicator passes `primary: false` so background updates stay live
+ * after navigating away without duplicate polling.
+ */
+export function useUpdateWatch(
+  status: UpdateStatus | undefined,
+  options: { readonly onUpdated?: () => void; readonly primary?: boolean } = {},
+): { readonly late: boolean; readonly reconnecting: boolean } {
+  const { onUpdated, primary = true } = options;
+  const client = useQueryClient();
+  const [late, setLate] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const updated = useRef(onUpdated);
+  updated.current = onUpdated;
+  const targetLabelRef = useRef<string | null>(null);
+  if (status?.progress) {
+    targetLabelRef.current = updateTargetLabel(status, status.progress);
+  }
+
+  useEffect(() => {
+    if (!primary) return;
+    primaryWatchers += 1;
+    return () => { primaryWatchers = Math.max(0, primaryWatchers - 1); };
+  }, [primary]);
+
+  const running = Boolean(status?.progress);
+  const from = status?.current.version;
+  const install = status?.install;
+
+  useEffect(() => {
+    if (!running || !from) {
+      setLate(false);
+      setReconnecting(false);
+      return;
+    }
+    let stopped = false;
+    let waitingSince: number | null = null;
+    let timer = 0;
+
+    const tick = async () => {
+      if (stopped) return;
+      // When UpdatesPage is mounted, it owns polling; ActivityIndicator skips ticks.
+      if (!primary && primaryWatchers > 0) {
+        timer = window.setTimeout(() => void tick(), POLL_MS);
+        return;
+      }
+      const answer = await api.version().then((value) => value, () => null);
+      if (stopped) return;
+      if (answer?.version && answer.version !== from) {
+        const label = answer.label ?? targetLabelRef.current ?? answer.version;
+        if (primary) {
+          saveCompletedUpdate({ from, version: answer.version, label, finishedAt: new Date().toISOString() });
+          updated.current?.();
+        } else {
+          // Clear cached progress at once so Activity resumes polling even if the next status read fails.
+          client.setQueryData<UpdateStatus>(UPDATES_KEY, (last) => last ? {
+            ...last,
+            current: { ...last.current, version: answer.version, label },
+            available: null,
+            progress: null,
+          } : last);
+          show({
+            key: `system-update-done:${answer.version}`,
+            severity: "success",
+            title: `Updated to ${label}`,
+            message: "Tantalar restarted on the new version. Reload to use the updated interface.",
+            route: { name: "admin", area: "system", child: "updates" },
+            actionLabel: "Open Updates",
+          });
+          void client.invalidateQueries({ queryKey: ["jobs", "activity"] });
+          void client.invalidateQueries({ queryKey: ["admin", "queue", "activity"] });
+          void client.invalidateQueries({ queryKey: ["admin", "catalog", "rematch"] });
+          const refreshed = await api.updates().catch(() => null);
+          if (!stopped && refreshed) client.setQueryData(UPDATES_KEY, refreshed);
+        }
+        return;
+      }
+
+      const next = answer?.version ? await api.updates().catch(() => null) : null;
+      if (stopped) return;
+
+      if (next) {
+        setReconnecting(false);
+        client.setQueryData(UPDATES_KEY, next);
+        if (!next.progress && next.lastResult && !next.lastResult.installed) {
+          show({
+            key: `system-update-failed:${next.lastResult.at}`,
+            severity: "error",
+            title: `${targetLabelRef.current ?? next.lastResult.version} did not install`,
+            message: next.lastResult.error ?? "Open Updates for details.",
+            route: { name: "admin", area: "system", child: "updates" },
+            actionLabel: "Open Updates",
+          });
+          return;
+        }
+      } else if (!answer?.version) {
+        setReconnecting(true);
+        // The server often stops before this page hears that the download is complete.
+        client.setQueryData<UpdateStatus>(UPDATES_KEY, (last) => {
+          if (!last?.progress) return last;
+          const existingLog = last.progress.log ?? [];
+          const reconnectNote = "Server stopped for restart; waiting to reconnect...";
+          const hasReconnectNote = existingLog.some((line) => line.includes(reconnectNote));
+          const stamp = new Date().toISOString().slice(11, 19);
+          const log = hasReconnectNote ? existingLog : [...existingLog, `[${stamp}] ${reconnectNote}`].slice(-40);
+          return {
+            ...last,
+            progress: {
+              state: "installing",
+              stage: "restarting",
+              version: last.progress.version,
+              ...(last.progress.startedAt ? { startedAt: last.progress.startedAt } : {}),
+              detail: "Waiting for Tantalar to come back online",
+              log,
+            },
+          };
+        });
+      }
+
+      if (next?.progress?.state === "downloading") waitingSince = null;
+      else waitingSince ??= Date.now();
+      setLate(waitingSince !== null && Date.now() - waitingSince >= (install === "docker" ? 4 * LATE_MS : LATE_MS));
+      timer = window.setTimeout(() => void tick(), POLL_MS);
+    };
+
+    timer = window.setTimeout(() => void tick(), POLL_MS);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      setLate(false);
+      setReconnecting(false);
+    };
+  }, [running, from, client, install, primary]);
+
+  return { late, reconnecting };
 }
 
 /**

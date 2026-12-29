@@ -114,6 +114,7 @@ export function navActivityCounts(activity: NavActivity | undefined, area: Contr
   }
   if (area === "acquisition" && (child === undefined || child === "downloads")) return activity.downloads;
   if (area === "jobs" && child === undefined) return activity.jobs;
+  if (area === "system" && (child === undefined || child === "updates")) return activity.updates ?? IDLE;
   return IDLE;
 }
 
@@ -458,11 +459,11 @@ function System({
 /** Settings forms read best in a narrower centred column; lists and grids use the wide one. */
 function pageWidth(area: ControlArea, child: ControlChild | undefined): "compact" | "narrow" | "wide" {
   if (area === "integrations") return "narrow";
-  if (area === "media" && child === "metadata" || area === "system" && child === "updates") return "compact";
+  if (area === "media" && child === "metadata") return "compact";
   // Indexers, Usenet, Torrents, VPN and Downloads share one tab row, so they share the wide column and
   // the title and tabs stay in place between them. The setup tabs cap their own forms at the narrow width.
   if (area === "acquisition" && (child === "quality" || child === "versions")) return "narrow";
-  if (area === "system" && (child === "backups" || child === "jellyfin" || child === "emby")) return "narrow";
+  if (area === "system" && (child === "backups" || child === "jellyfin" || child === "emby" || child === "updates")) return "narrow";
   return "wide";
 }
 

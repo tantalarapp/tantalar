@@ -1,6 +1,6 @@
 # Tantalar — Technical Architecture
 
-Companion docs: [ADRs](adrs/) · [MCP server](mcp-server.md) · [Deployment](deploy.md)
+Companion docs: [MCP server](mcp-server.md) · [Deployment](deploy.md)
 
 ## 1. Overview
 
@@ -52,7 +52,7 @@ One server process owns all state. Plugin and ffmpeg workers are children; their
 - **Scheduler**: cron-like dispatch. Core declares the jobs; a plugin cannot declare one yet. The scheduler persists job state and claims each run in the database, so a job does not run twice at the same time.
 - **Auth**: Argon2id password hashes, opaque server-side session tokens in HttpOnly SameSite=Lax cookies (without the `Secure` attribute), CSRF double-submit token for cookie-authenticated mutations, hashed scoped API keys (`tantalar_…`, stored as SHA-256) for machine access.
 - Streaming: direct play streams the file bytes (HTTP range requests) with no ffmpeg involvement. Transcode sessions spawn one bounded ffmpeg HLS worker each; sessions are negotiated, capped (count, CPU threads, disk), and reaped on idle/exit.
-- **MCP server** (`plugins/mcp-server`, `dev.tantalar.plugin.mcp`): out-of-process plugin exposing Tantalar to external AI clients over MCP. Public-contract access only; scoped API keys via the contract's auth-introspection capability; reads on / mutations off by default; immutable audit event per call. Full contract: [docs/mcp-server.md](mcp-server.md), decision: [ADR-0018](adrs/0018-mcp-server-plugin.md).
+- **MCP server** (`plugins/mcp-server`, `dev.tantalar.plugin.mcp`): out-of-process plugin exposing Tantalar to external AI clients over MCP. Public-contract access only; scoped API keys via the contract's auth-introspection capability; reads on / mutations off by default; immutable audit event per call. Full contract: [docs/mcp-server.md](mcp-server.md).
 
 ## 5. Trust boundaries
 
@@ -60,7 +60,7 @@ One server process owns all state. Plugin and ffmpeg workers are children; their
 2. Server ↔ plugins: JSON lines over the standard input and output of the plugin process. A plugin can call only the capabilities that it declared. That is not a sandbox: a plugin is a Node.js process with the same access to the files, the database and the network as the server. Install only plugins that you trust ([Plugin packages](plugin-packages.md)).
 3. Serving plugin ↔ ffmpeg workers: argv only; workers have no capability access.
 4. Server ↔ internet (indexers, metadata providers, trackers): outbound via the VPN module when a download-client binding says so; metadata/indexer traffic is direct by default.
-5. External AI clients ↔ MCP server (`dev.tantalar.plugin.mcp`): scoped API keys over MCP Streamable HTTP on loopback by default; non-loopback binds require explicit configuration plus TLS at a trusted reverse proxy. The MCP server is an untrusted out-of-process plugin: it reaches Tantalar only through the public contract and its declared capabilities ([ADR-0018](adrs/0018-mcp-server-plugin.md), [MCP contract](mcp-server.md)).
+5. External AI clients ↔ MCP server (`dev.tantalar.plugin.mcp`): scoped API keys over MCP Streamable HTTP on loopback by default; non-loopback binds require explicit configuration plus TLS at a trusted reverse proxy. The MCP server is an untrusted out-of-process plugin: it reaches Tantalar only through the public contract and its declared capabilities ([MCP contract](mcp-server.md)).
 
 ## 6. Plugin lifecycle
 
@@ -124,7 +124,7 @@ Layered YAML: defaults (in `packages/config`) → a configuration imported in **
 
 ## 13. Deployment
 
-- Single Docker image (Node LTS base, ffmpeg included). Volume for SQLite/config by default; `TANTALAR_DB_DIALECT=postgres` with `TANTALAR_SECRET_DATABASE_POSTGRES_URL` switches to Postgres. Each release also has packages without Docker for macOS, Windows and Linux ([ADR-0019](adrs/0019-packages-without-docker.md)). A run from source is documented but secondary.
+- Single Docker image (Node LTS base, ffmpeg included). Volume for SQLite/config by default; `TANTALAR_DB_DIALECT=postgres` with `TANTALAR_SECRET_DATABASE_POSTGRES_URL` switches to Postgres. Each release also has packages without Docker for macOS, Windows and Linux. A run from source is documented but secondary.
 - Process supervision inside the container is the kernel itself; the container runs one server process (workers are children). Restart policy belongs to the orchestrator.
 - Public releases are published only after maintainer approval (see [release.md](release.md)).
 

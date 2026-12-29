@@ -50,7 +50,7 @@ describe("the version", () => {
     mock.updates.mockResolvedValue(status({ current: { ...version(1307), channel: "alpha" }, available: available(version(1309)) }));
     mount();
     await heading("Tantalar 0.1.0 alpha.20261225.1309 is available");
-    screen.getByText("0.1.0 alpha.20261225.1307");
+    expect(screen.getAllByText("0.1.0 alpha.20261225.1307").length).toBeGreaterThan(0);
     expect(screen.queryByText(/0\.1\.0-alpha/)).toBeNull();
   });
 
@@ -96,11 +96,34 @@ describe("the version", () => {
     expect(screen.queryByRole("switch")).toBeNull();
   });
 
-  it("says why the last update did not install", async () => {
-    mock.updates.mockResolvedValue(status({ available: available(), lastResult: { version: "0.0.2", installed: false, error: "The disk is full.", at: "2026-12-25T10:00:00Z" } }));
+  it("says why the last update did not install and reveals saved log lines", async () => {
+    mock.updates.mockResolvedValue(status({
+      available: available(),
+      lastResult: {
+        version: "0.0.2",
+        installed: false,
+        error: "The disk is full.",
+        at: "2026-12-25T10:00:00Z",
+        log: ["[10:00:00] Starting update to 0.0.2", "[10:00:02] Update failed: The disk is full."],
+      },
+    }));
     mount();
-    await screen.findByText("0.0.2 Alpha did not install");
+    expect((await screen.findAllByText("0.0.2 Alpha did not install")).length).toBeGreaterThan(0);
     screen.getByText("The disk is full. The installed version still runs.");
+    fireEvent.click(screen.getByRole("button", { name: "Show update log" }));
+    screen.getByText("Starting update to 0.0.2");
+  });
+
+  it("shows a completion banner after a reload from a finished update", async () => {
+    window.sessionStorage.setItem("tantalar:update-completed", JSON.stringify({
+      from: "0.0.1", version: "0.0.2", label: "0.0.2 Alpha", finishedAt: "2026-12-25T10:02:00Z",
+    }));
+    mock.updates.mockResolvedValue(status({ current: { version: "0.0.2", label: "0.0.2 Alpha", channel: "alpha" } }));
+    mount();
+    const banner = await screen.findByTestId("update-completed-banner");
+    expect(banner.textContent).toContain("Updated to 0.0.2 Alpha");
+    fireEvent.click(within(banner).getByRole("button", { name: "Dismiss update confirmation" }));
+    expect(screen.queryByTestId("update-completed-banner")).toBeNull();
   });
 });
 
@@ -109,7 +132,12 @@ describe("the notes", () => {
     mock.updates.mockResolvedValue(status({ available: available() }));
     mount();
     await heading("What changes");
-    expect(screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent)).toEqual(["Tantalar 0.0.2 Alpha is available", "Install 0.0.2 Alpha", "What changes", "Check for updates every day"]);
+    expect(screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent)).toEqual([
+      "Tantalar 0.0.2 Alpha is available",
+      "What changes",
+      "This installation",
+      "Check for updates every day",
+    ]);
     expect(screen.getByRole("link", { name: "example.test/flows" }).getAttribute("href")).toBe("https://example.test/flows");
     screen.getByText(/Build your own automations\./);
   });
@@ -143,7 +171,7 @@ describe("the installation", () => {
 
   it("asks first, and names what a restart interrupts", async () => {
     mock.updates.mockResolvedValue(status({ available: available(), active: { streams: 2, downloads: 1 } }));
-    mock.installUpdate.mockResolvedValue(status({ available: available(), progress: { state: "downloading", version: "0.0.2", percent: 42 } }));
+    mock.installUpdate.mockResolvedValue(status({ available: available(), progress: { state: "downloading", stage: "downloading", version: "0.0.2", percent: 42 } }));
     mount();
     fireEvent.click(await screen.findByRole("button", { name: "Update now" }));
     const dialog = await screen.findByRole("dialog", { name: "Update to 0.0.2 Alpha?" });
@@ -152,8 +180,8 @@ describe("the installation", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Update now" }));
     await heading("Updating to 0.0.2 Alpha");
     expect(mock.installUpdate).toHaveBeenCalledWith("0.0.2");
-    screen.getByText("42%");
-    expect(screen.queryByRole("heading", { name: "What changes" })).toBeNull();
+    screen.getByText("39%");
+    screen.getByRole("heading", { name: "Included in this update" });
   });
 
   it("keeps the reason of a refused update in the dialog", async () => {
@@ -175,7 +203,7 @@ describe("the installation", () => {
   ] as const)("shows the reason and the commands for %s", async (install, commands) => {
     mock.updates.mockResolvedValue(status({ install, available: available({ installBlocked: "Not here." }) }));
     mount();
-    const panel = (await heading("Install 0.0.2 Alpha")).closest("section")!;
+    const panel = (await heading("Tantalar 0.0.2 Alpha is available")).closest("section")!;
     within(panel).getByText("Not here.");
     expect([...panel.querySelectorAll("code")].map((node) => node.textContent)).toEqual(commands);
     expect(within(panel).queryByRole("button", { name: "Update now" })).toBeNull();
@@ -198,13 +226,56 @@ describe("while an update runs", () => {
     mock.version.mockRejectedValue(new Error("offline"));
     mount();
     await pass(10_000);
-    screen.getByText("Installing");
+    screen.getByText("Restarting Tantalar");
+    screen.getByText("94%");
     expect(updated).not.toHaveBeenCalled();
     mock.version.mockResolvedValue({ version: "0.0.2" } as Awaited<ReturnType<typeof api.version>>);
     await pass(2_100);
     expect(updated).toHaveBeenCalledTimes(1);
     await pass(10_000);
     expect(updated).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Docker layer progress, stages, and live console output with hide toggle", async () => {
+    mock.updates.mockResolvedValue(status({
+      install: "docker",
+      available: available(),
+      progress: {
+        state: "downloading",
+        stage: "downloading",
+        version: "0.0.2",
+        percent: 50,
+        detail: "4 of 8 layers",
+        startedAt: "2026-12-25T10:00:00Z",
+        log: ["[10:00:01] Verifying signed release", "[10:00:04] a1b2c3d4: Pull complete"],
+      },
+    }));
+    mount();
+    await heading("Updating to 0.0.2 Alpha");
+    screen.getByText("Downloading image");
+    screen.getByText("45%");
+    expect(screen.getAllByText("4 of 8 layers").length).toBeGreaterThan(0);
+    screen.getByText("Step 2 of 4");
+    const consoleBox = screen.getByTestId("update-console");
+    expect(consoleBox.textContent).toContain("Verifying signed release");
+    expect(consoleBox.textContent).toContain("a1b2c3d4: Pull complete");
+    fireEvent.click(within(consoleBox).getByRole("button", { name: "Hide" }));
+    expect(screen.queryByRole("log", { name: "Live update output" })).toBeNull();
+    fireEvent.click(within(consoleBox).getByRole("button", { name: "Show" }));
+    screen.getByRole("log", { name: "Live update output" });
+  });
+
+  it("stays indeterminate for a legacy Docker host script without stage metadata", async () => {
+    mock.updates.mockResolvedValue(status({
+      install: "docker",
+      available: available(),
+      progress: { state: "installing", version: "0.0.2" },
+    }));
+    mount();
+    await heading("Updating to 0.0.2 Alpha");
+    screen.getByText("Updating Tantalar");
+    expect(screen.queryByText("88%")).toBeNull();
+    expect(screen.queryByText(/Step \d+ of 4/)).toBeNull();
   });
 
   it("says what to do after five minutes, and keeps trying", async () => {
@@ -222,17 +293,25 @@ describe("while an update runs", () => {
     expect(updated).toHaveBeenCalledTimes(1);
   });
 
-  it("says that Tantalar installs the version when the server stops before the next answer", async () => {
+  it("transitions to restarting when the server stops before the next answer and appends reconnect log once", async () => {
     vi.useFakeTimers();
-    mock.updates.mockResolvedValue(status({ available: available(), progress: { state: "downloading", version: "0.0.2", percent: 96 } }));
+    mock.updates.mockResolvedValue(status({
+      available: available(),
+      progress: { state: "downloading", version: "0.0.2", percent: 96, log: ["[10:00:00] Downloading update"] },
+    }));
     mock.version.mockResolvedValue({ version: "0.0.1" } as Awaited<ReturnType<typeof api.version>>);
     mount();
     await pass(2_100);
-    screen.getByText("96%");
+    screen.getByText("77%");
     mock.version.mockRejectedValue(new Error("offline"));
     await pass(2_100);
-    screen.getByText("Installing");
-    expect(screen.queryByText("96%")).toBeNull();
+    screen.getByText("Restarting Tantalar");
+    screen.getByText("94%");
+    expect(screen.queryByText("77%")).toBeNull();
+    await pass(4_200);
+    const consoleText = screen.getByTestId("update-console").textContent ?? "";
+    expect(consoleText).toContain("Downloading update");
+    expect(consoleText.match(/Server stopped for restart; waiting to reconnect\.\.\./g)).toHaveLength(1);
   });
 
   it("does not count a slow download as a missing answer", async () => {
@@ -253,7 +332,7 @@ describe("while an update runs", () => {
     await pass(100);
     mock.updates.mockResolvedValue(status({ available: available(), lastResult: { version: "0.0.2", installed: false, error: "It did not start.", at: "2026-12-25T10:00:00Z" } }));
     await pass(2_100);
-    screen.getByText("0.0.2 Alpha did not install");
+    expect(screen.getAllByText("0.0.2 Alpha did not install").length).toBeGreaterThan(0);
     expect(updated).not.toHaveBeenCalled();
   });
 });

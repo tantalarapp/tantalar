@@ -1,7 +1,6 @@
 # Tantalar MCP Server — Contract
 
 Status: Design · 2026-08-22
-Decision record: [ADR-0018](adrs/0018-mcp-server-plugin.md).
 
 This document is the contract for Tantalar's dedicated MCP (Model Context Protocol) server.
 

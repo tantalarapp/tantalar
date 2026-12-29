@@ -109,7 +109,7 @@
 .tantalar-activity__item[data-action] { grid-template-columns: minmax(0, 1fr) auto; }
 .tantalar-activity__item > .tantalar-activity__bar,
 .tantalar-activity__item > .tantalar-activity__error { grid-column: 1 / -1; margin-left: calc(var(--activity-unit) * 2); margin-right: calc(var(--activity-unit) * 2); }
-.tantalar-activity__item > .tantalar-activity__bar { margin-top: 0; margin-bottom: calc(var(--activity-unit) * 2); }
+.tantalar-activity__item > .tantalar-activity__bar { margin-top: var(--activity-unit); margin-bottom: calc(var(--activity-unit) * 2); }
 .tantalar-activity__item > .tantalar-activity__bar { background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 12%, transparent); }
 .tantalar-activity__error { margin: 0 0 calc(var(--activity-unit) * 2); color: var(--tantalar-color-danger, #ff6f6a); font-size: 0.75rem; line-height: 1.4; overflow-wrap: anywhere; }
 .tantalar-activity__cancel {

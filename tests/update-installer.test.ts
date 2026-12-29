@@ -113,7 +113,7 @@ describe("Mac and Windows", () => {
     // The app gets no path and no name from the server.
     expect(output).toEqual(['@tantalar {"status":"update"}\n']);
     expect(readFileSync(join(updates, name))).toEqual(bytes);
-    expect(installer.progress()).toEqual({ state: "installing", version: "1.1.0" });
+    expect(installer.progress()).toMatchObject({ state: "installing", stage: "installing", version: "1.1.0", startedAt: expect.any(String) });
     expect(installer.lastResult()).toBeNull();
 
     // The new version starts, and its first start deletes the download.
@@ -193,11 +193,11 @@ describe("Linux", () => {
     await installer.start(release);
     expect(Date.now() - Date.parse(readFileSync(join(updates, "request"), "utf8"))).toBeLessThan(5_000);
     expect(readdirSync(updates).sort()).toEqual(["request", "started.json"]);
-    expect(installer.progress()).toEqual({ state: "downloading", version: "1.1.0", percent: 0 });
-    report({ state: "downloading", percent: 40 });
-    expect(installer.progress()).toEqual({ state: "downloading", version: "1.1.0", percent: 40 });
-    report({ state: "installing" });
-    expect(installer.progress()).toEqual({ state: "installing", version: "1.1.0" });
+    expect(installer.progress()).toMatchObject({ state: "downloading", stage: "verifying", version: "1.1.0", percent: 0, startedAt: expect.any(String) });
+    report({ state: "downloading", stage: "downloading", percent: 40 });
+    expect(installer.progress()).toMatchObject({ state: "downloading", stage: "downloading", version: "1.1.0", percent: 40, startedAt: expect.any(String) });
+    report({ state: "installing", stage: "installing", detail: "Backing up database and installing" });
+    expect(installer.progress()).toMatchObject({ state: "installing", stage: "installing", detail: "Backing up database and installing", version: "1.1.0", startedAt: expect.any(String) });
     const next = create("linux", "1.1.0");
     expect(next.progress()).toBeNull();
     expect(next.lastResult()).toMatchObject({ version: "1.1.0", installed: true });
@@ -230,7 +230,8 @@ describe("Docker host updates", () => {
   it.runIf(process.platform === "linux")("requires a live Docker service and a signed image", async () => {
     const installer = createUpdateInstaller({ sqlitePath: "/sqlite/tantalar.db", env: { TANTALAR_INSTALL: "docker", TANTALAR_DOCKER_UPDATE: base } })!;
     expect(await installer.blocked()).toContain("offline");
-    const report = (state: string) => writeFileSync(status, JSON.stringify({ state, version: release.version, at: new Date().toISOString() }));
+    const report = (state: string, extra: Record<string, unknown> = {}) =>
+      writeFileSync(status, JSON.stringify({ state, version: release.version, at: new Date().toISOString(), ...extra }));
     report("idle");
     await expect(installer.start(release)).rejects.toThrow("signed Docker image");
     const signed = { ...release, imageDigest: "sha256:" + "a".repeat(64) };
@@ -244,14 +245,100 @@ describe("Docker host updates", () => {
       const buffer = Buffer.alloc(100);
       expect(buffer.toString("utf8", 0, readSync(reader, buffer))).toBe("1.1.0\n");
     } finally { closeSync(reader); }
+    expect(installer.progress()).toMatchObject({ state: "installing", stage: "verifying", version: "1.1.0" });
+    const startedAt = new Date().toISOString();
+    report("installing", {
+      stage: "downloading",
+      percent: 60,
+      detail: "3 of 5 layers",
+      startedAt,
+      log: ["\u001b[32m[12:00:01] Pulling image\u001b[0m", "[12:00:02] a1b2c3: Pull complete"],
+    });
+    expect(installer.progress()).toEqual({
+      state: "downloading",
+      stage: "downloading",
+      version: "1.1.0",
+      percent: 60,
+      detail: "3 of 5 layers",
+      startedAt,
+      log: ["[12:00:01] Pulling image", "[12:00:02] a1b2c3: Pull complete"],
+    });
+    report("installing", { stage: "backing_up", percent: 80, detail: "Stopping Tantalar and backing up database", startedAt });
+    expect(installer.progress()).toMatchObject({
+      state: "installing",
+      stage: "backing_up",
+      version: "1.1.0",
+      percent: 80,
+      detail: "Stopping Tantalar and backing up database",
+      startedAt,
+    });
     report("installing");
     expect(installer.progress()?.version).toBe("1.1.0");
     await expect(installer.start(signed)).rejects.toThrow("already runs");
-    report("failed");
-    expect(installer.lastResult()?.installed).toBe(false);
+    report("failed", { log: ["[12:00:05] Update failed; check host service log"] });
+    expect(installer.lastResult()).toMatchObject({
+      installed: false,
+      log: ["[12:00:05] Update failed; check host service log"],
+    });
     report("installed");
     expect(installer.lastResult()?.installed).toBe(true);
     utimesSync(status, 1, 1);
     expect(await installer.blocked()).toContain("offline");
+  });
+
+  it.runIf(process.platform === "linux")("keeps state installing and monotonic percentages during docker/update.sh pull_image", () => {
+    const bin = join(base, "docker-bin");
+    const stateDir = join(base, "state");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(bin, "docker"), `#!/usr/bin/env bash
+cat <<'OUT'
+a1b2c3d4e5f6: Already exists
+b2c3d4e5f6a1: Already exists
+/secret/host/path: do not leak this line
+c3d4e5f6a1b2: Pulling fs layer
+d4e5f6a1b2c3: Pulling fs layer
+c3d4e5f6a1b2: Verifying Checksum
+c3d4e5f6a1b2: Download complete
+c3d4e5f6a1b2: Extracting
+c3d4e5f6a1b2: Pull complete
+d4e5f6a1b2c3: Download complete
+d4e5f6a1b2c3: Pull complete
+Digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+OUT
+`, { mode: 0o755 });
+
+    const script = `
+set -euo pipefail
+PATH="${bin}:$PATH"
+state="${stateDir}"
+version="1.1.0"
+log="${base}/statuses.jsonl"
+eval "$(sed -n '/^log_line()/,/^}/p; /^status()/,/^}/p; /^pull_image()/,/^}/p' docker/update.sh)"
+orig_status=$(declare -f status)
+eval "\${orig_status/status ()/real_status ()}"
+status() { real_status "$@"; cat "$state/status.json" >> "$log"; }
+: > "$state/log.txt"
+pull_image "ghcr.io/tantalarapp/tantalar@sha256:aaaa" "2027-01-02T03:04:05.000Z" >/dev/null
+`;
+    execFileSync("bash", ["-c", script]);
+    const entries = readFileSync(join(base, "statuses.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { state: string; stage: string; percent: number; detail: string; log?: string[] });
+    expect(entries.length).toBeGreaterThan(3);
+    for (const entry of entries) {
+      expect(entry.state).toBe("installing");
+      expect(entry.stage).toBe("downloading");
+    }
+    for (let i = 1; i < entries.length; i++) {
+      expect(entries[i]!.percent).toBeGreaterThanOrEqual(entries[i - 1]!.percent);
+    }
+    const finalEntry = entries.at(-1)!;
+    expect(finalEntry).toMatchObject({ state: "installing", stage: "downloading", percent: 100, detail: "4 of 4 layers" });
+    expect(finalEntry.log?.length).toBeGreaterThan(4);
+    expect(finalEntry.log?.some((line) => line.includes("c3d4e5f6a1b2: Pull complete"))).toBe(true);
+    expect(finalEntry.log?.some((line) => line.includes("/secret/host/path"))).toBe(false);
+
+    // A failing docker pull must stop pull_image with a non-zero exit under pipefail.
+    writeFileSync(join(bin, "docker"), "#!/usr/bin/env bash\necho 'pull failed' >&2\nexit 1\n", { mode: 0o755 });
+    expect(() => execFileSync("bash", ["-c", script], { stdio: "pipe" })).toThrow();
   });
 });

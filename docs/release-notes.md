@@ -5,6 +5,14 @@ Control → System → Updates shows these notes to people who have an older ver
 - One section for each version, newest first. `pnpm version:set` gives the section "Unreleased" its version.
 - One list in each section: "Changes". At most 6 points, only what a person notices. Each point is one short line of plain text and starts with its topic and a colon.
 
+## 0.1.0-alpha.20261229.1385 · 0.1.0 alpha.20261229.1385
+
+### Changes
+
+- Updates: live four-step progress, percentage bar, Docker image layer counts and an output console while an update runs.
+- Activity: running updates appear in the header Activity panel and sidebar navigation, with completion and failure notices.
+- Updates page: clearer two-column layout with version status, install action and release notes together.
+
 ## 0.1.0-alpha.20261226.1378 · 0.1.0 alpha.20261226.1378
 
 ### Changes

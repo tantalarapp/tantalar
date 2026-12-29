@@ -96,7 +96,6 @@ Your plugins use the same contract and SDK as the built-in ones. [Your first plu
 | [Your first plugin](./docs/guides/first-plugin.md) | Write, test and package a small plugin |
 | [Plugin packages](./docs/plugin-packages.md) | The `.tpk` format, its checks and its trust tiers |
 | [Architecture](./docs/architecture.md) | Components, trust boundaries and failure modes |
-| [Decision records](./docs/adrs/) | The design decisions behind the contract |
 | [Release](./docs/release.md) | Versions, tags and images |
 
 ## Development

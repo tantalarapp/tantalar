@@ -20,6 +20,17 @@ import { CollectionUserContext } from "../admin/DenseGrid";
 import { useNoticeFeed, type FeedEntry, type NoticeFeed } from "../notifications";
 import { useRematchStage, useCatalogRematch } from "./catalog-rematch";
 import { matchingHref } from "./control-routes";
+import {
+  UPDATES_HREF,
+  UPDATES_KEY,
+  effectiveUpdateStage,
+  formatUpdateElapsed,
+  summarizeUpdateProgress,
+  updateTargetLabel,
+  useUpdates,
+  useUpdateWatch,
+} from "./updates-model";
+import type { UpdateStatus } from "@tantalar/contracts";
 import "./activity-indicator.css";
 
 /** Housekeeping that runs every few seconds or hours. Downloads have their own section. */
@@ -264,6 +275,35 @@ function AutomaticMatchRow({ status, updatedAt, failed, links, onOpen }: {
   </ul>;
 }
 
+function SystemUpdateRow({ status, links, onOpen }: { status: UpdateStatus; links: boolean; onOpen: () => void }) {
+  const progress = status.progress;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!progress) return;
+    const timer = window.setInterval(() => tick((value) => value + 1), 1_000);
+    return () => window.clearInterval(timer);
+  }, [progress]);
+  if (!progress) return null;
+  const label = updateTargetLabel(status, progress);
+  const summary = summarizeUpdateProgress(progress, status.install);
+  const elapsed = formatUpdateElapsed(progress.startedAt, Date.now());
+  const parts = [
+    summary.overallPercent !== null ? `${summary.stageLabel} · ${summary.overallPercent}%` : summary.stageLabel,
+    summary.detail && (summary.overallPercent === null || !summary.detail.includes(`${summary.overallPercent}%`)) ? summary.detail : null,
+    elapsed,
+  ].filter(Boolean);
+  return <ul className="tantalar-activity__list" aria-label="System update">
+    <ActivityRow
+      onOpen={onOpen}
+      href={links ? UPDATES_HREF : undefined}
+      title={`Updating to ${label}`}
+      detail={parts.join(" · ")}
+      percent={summary.overallPercent}
+      barLabel={`Updating to ${label}: ${summary.stageLabel}`}
+    />
+  </ul>;
+}
+
 /** Series matches that run in this browser. The server reports no progress, so the row shows the elapsed time only. */
 function useRunningSeriesMatches(): readonly SeriesMatchState[] {
   return useSeriesMatches().filter(state => state.status === "pending" && state.variables);
@@ -432,7 +472,7 @@ function ActivityPopover({ count, links, notificationsHref, running, error, empt
 /** Open work for one Control destination: running now, failed and still unresolved, and warnings. */
 export interface NavCounts { readonly running: number; readonly failed: number; readonly warnings: number; /** The issue that the badge opens: the most urgent one that is not acknowledged. */ readonly issue?: string }
 /** Open work for each Control destination. Absent or all 0 means idle. */
-export interface NavActivity { readonly downloads: NavCounts; readonly scans: NavCounts; readonly matching?: number; readonly jobs: NavCounts }
+export interface NavActivity { readonly downloads: NavCounts; readonly scans: NavCounts; readonly matching?: number; readonly jobs: NavCounts; readonly updates?: NavCounts }
 
 const NAV_JOBS_POLL_MS = 30_000;
 const NO_ATTENTION = { failed: 0, warnings: 0 };
@@ -448,6 +488,7 @@ export function useNavActivity(): NavActivity {
   const matches = useRunningSeriesMatches();
   const runs = useQuery({ queryKey: ["jobs", "activity"], queryFn: () => api.jobRuns(RUNNING_JOBS_QUERY), enabled: false });
   const queue = useQuery({ queryKey: ["admin", "queue", "activity"], queryFn: () => api.activeDownloads(), enabled: false });
+  const updates = useQuery({ queryKey: UPDATES_KEY, queryFn: () => api.updates(), enabled: false });
   // Jobs pages invalidate ["jobs"], so a retry or a run there refreshes these counts too.
   const attention = useQuery({ queryKey: ["jobs", "attention"], queryFn: () => api.jobAttention(), refetchInterval: NAV_JOBS_POLL_MS, retry: false });
   const summary = summarizeActivity(runs.data?.runs ?? [], queue.data?.jobs ?? [], queue.data?.total);
@@ -466,6 +507,7 @@ export function useNavActivity(): NavActivity {
     matching: matches.length + Number(rematch.data?.state === "running"),
     scans: { ...first(attention.data?.issues?.filter(item => item.libraryId)), running: summary.jobs.filter(job => job.libraryId).length, ...(attention.data?.scans ?? NO_ATTENTION) },
     jobs: { ...first(attention.data?.issues), running: summary.jobs.length, ...(attention.data?.jobs ?? NO_ATTENTION) },
+    updates: { running: Number(Boolean(updates.data?.progress)), failed: 0, warnings: 0 },
   };
 }
 
@@ -475,31 +517,44 @@ export function ActivityIndicator({ links = true }: { links?: boolean }) {
   const reduceMotion = useReducedMotion();
   const userId = useContext(CollectionUserContext);
   const quick = useQuickCancel(userId);
+  const updates = useUpdates(true);
+  useUpdateWatch(updates.data, { primary: false });
+  const updateProgress = updates.data?.progress ?? null;
+  const updateRestarting = Boolean(updateProgress && effectiveUpdateStage(updateProgress) === "restarting");
+  const queryClient = useQueryClient();
+  const wasRestarting = useRef(false);
+  useEffect(() => {
+    if (wasRestarting.current && !updateRestarting) {
+      void queryClient.invalidateQueries({ queryKey: ["jobs", "activity"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin", "queue", "activity"] });
+    }
+    wasRestarting.current = updateRestarting;
+  }, [updateRestarting, queryClient]);
   const fast = busy || opened;
   const runs = useQuery({
     queryKey: ["jobs", "activity"],
     queryFn: () => api.jobRuns(RUNNING_JOBS_QUERY),
-    refetchInterval: fast ? ACTIVE_POLL_MS : IDLE_JOBS_POLL_MS,
+    refetchInterval: updateRestarting ? false : (fast ? ACTIVE_POLL_MS : IDLE_JOBS_POLL_MS),
     retry: false,
   });
   const queue = useQuery({
     queryKey: ["admin", "queue", "activity"],
     queryFn: () => api.activeDownloads(),
-    refetchInterval: fast ? ACTIVE_POLL_MS : IDLE_DOWNLOADS_POLL_MS,
+    refetchInterval: updateRestarting ? false : (fast ? ACTIVE_POLL_MS : IDLE_DOWNLOADS_POLL_MS),
     retry: false,
   });
   const now = Date.now();
   const summary = summarizeActivity(runs.data?.runs ?? [], queue.data?.jobs ?? [], queue.data?.total, now);
   const imports = queue.data?.imports;
   const matches = useRunningSeriesMatches();
-  const rematch = useCatalogRematch();
-  const count = summary.count + (imports?.total ?? 0) + matches.length + Number(rematch.data?.state === "running");
+  const rematch = useCatalogRematch(!updateRestarting);
+  const count = summary.count + (imports?.total ?? 0) + matches.length + Number(rematch.data?.state === "running") + Number(Boolean(updateProgress));
   const activeJob = summary.jobs.some(job => job.libraryId);
-  const scans = useLibraryScans({ enabled: activeJob, activeJob });
+  const scans = useLibraryScans({ enabled: activeJob && !updateRestarting, activeJob });
   const hiddenJobs = summary.jobs.length - SHOWN_ROWS;
   const hiddenDownloads = summary.downloadTotal - summary.downloads.length;
   const confirming = quick.confirming !== null;
-  const error = runs.isError || queue.isError
+  const error = !updateProgress && (runs.isError || queue.isError)
     ? `${runs.isError && queue.isError ? "Jobs and downloads" : runs.isError ? "Jobs" : "Downloads"} did not load. Tantalar tries again in a few seconds.`
     : null;
 
@@ -513,6 +568,7 @@ export function ActivityIndicator({ links = true }: { links?: boolean }) {
       onBusyChange={setBusy}
       onOpenChange={setOpened}
       running={(close) => <>
+        {updates.data?.progress ? <SystemUpdateRow status={updates.data} links={links} onOpen={close} /> : null}
         {rematch.data?.state === "running" ? <AutomaticMatchRow status={rematch.data} updatedAt={rematch.dataUpdatedAt}
           failed={rematch.isError} links={links} onOpen={close} /> : null}
         <SeriesMatchRows matches={matches} links={links} onOpen={close} now={now} />

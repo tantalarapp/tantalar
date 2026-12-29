@@ -1,6 +1,6 @@
 # Deploying Tantalar
 
-Current release: **0.1.0 Alpha** (`0.1.0-alpha.20261226.1378`).
+Current release: **0.1.0 Alpha** (`0.1.0-alpha.20261229.1385`).
 
 There are four ways to install. All of them run the same server and keep their data between updates.
 
@@ -146,7 +146,7 @@ This file mounts only `/data`. Add a media folder and a `/config` volume to the 
 
 ## FFmpeg, repair and archive extraction
 
-Tantalar uses FFmpeg for video, PAR2 to repair downloads and 7-Zip to extract archives. They are short-lived local processes. Under [ADR-0016](adrs/0016-no-gpl-in-core-artifacts.md) the packages do not contain them. The first start downloads the official builds and checks their pinned SHA-256 values ([`packaging/tools.mjs`](../packaging/tools.mjs)).
+Tantalar uses FFmpeg for video, PAR2 to repair downloads and 7-Zip to extract archives. They are short-lived local processes. The packages do not contain them. The first start downloads the official builds and checks their pinned SHA-256 values ([`packaging/tools.mjs`](../packaging/tools.mjs)).
 
 | | Without Docker | Docker |
 |---|---|---|

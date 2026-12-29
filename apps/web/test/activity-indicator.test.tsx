@@ -23,9 +23,18 @@ const download = (over: Partial<DownloadJob>) => ({
 
 beforeEach(() => {
   vi.spyOn(api, "catalogRematch").mockResolvedValue({ state: "idle", total: 0, checked: 0, matched: 0, errors: 0 });
+  vi.spyOn(api, "updates").mockResolvedValue({
+    current: { version: "0.1.0", label: "0.1.0", channel: "alpha" },
+    install: "docker",
+    check: { enabled: true, lastCheckedAt: null, error: null },
+    available: null,
+    active: { streams: 0, downloads: 0 },
+    progress: null,
+    lastResult: null,
+  });
   Object.defineProperty(window, "matchMedia", { writable: true, value: vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) });
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 it("counts each running job once and leaves out housekeeping and very new scheduled runs", () => {
   const summary = summarizeActivity([
@@ -367,4 +376,64 @@ it("reports automatic matching in Media for administrators and announces complet
   await act(() => client.invalidateQueries({ queryKey: ["admin", "catalog", "rematch"] }));
   await waitFor(() => expect(panel.textContent).toContain("Automatic matching finished"));
   expect(panel.textContent).toContain("3 of 20 files matched");
+});
+
+it("shows a running system update as active work in Control Activity with percentage and link", async () => {
+  idle();
+  preferences();
+  vi.mocked(api.updates).mockResolvedValue({
+    current: { version: "0.1.0", label: "0.1.0 Alpha", channel: "alpha" },
+    install: "docker",
+    check: { enabled: true, lastCheckedAt: "2026-12-29T13:00:00Z", error: null },
+    available: {
+      version: "0.1.1",
+      label: "0.1.1 Alpha",
+      publishedAt: "2026-12-29T12:00:00Z",
+      notes: [],
+      notesUrl: "https://example.test/v0.1.1",
+      installBlocked: null,
+      dockerManaged: true,
+    },
+    active: { streams: 0, downloads: 0 },
+    progress: { state: "downloading", stage: "downloading", version: "0.1.1", percent: 50, detail: "4 of 8 layers" },
+    lastResult: null,
+  });
+  const user = userEvent.setup();
+  mount();
+  const trigger = await screen.findByRole("button", { name: "Activity: 1 running. Show details" });
+  expect(trigger.hasAttribute("data-idle")).toBe(false);
+  await user.click(trigger);
+  const panel = await findPanel();
+  expect(panel.textContent).toContain("Updating to 0.1.1 Alpha");
+  expect(panel.textContent).toContain("Downloading image · 45%");
+  expect(panel.textContent).toContain("4 of 8 layers");
+  const link = await screen.findByRole("link", { name: /Updating to 0\.1\.1 Alpha/, hidden: true });
+  expect(link.getAttribute("href")).toBe("#/admin/system/updates");
+});
+
+it("clears background update progress and announces completion once even when updates refetch fails", async () => {
+  vi.useFakeTimers();
+  idle();
+  preferences();
+  vi.spyOn(api, "saveNotification").mockResolvedValue({ saved: true });
+  const versionSpy = vi.spyOn(api, "version").mockResolvedValue({ version: "0.1.1", label: "0.1.1 Alpha" } as Awaited<ReturnType<typeof api.version>>);
+  vi.mocked(api.updates)
+    .mockResolvedValueOnce({
+      current: { version: "0.1.0", label: "0.1.0 Alpha", channel: "alpha" },
+      install: "docker",
+      check: { enabled: true, lastCheckedAt: "2026-12-29T13:00:00Z", error: null },
+      available: null,
+      active: { streams: 0, downloads: 0 },
+      progress: { state: "installing", stage: "restarting", version: "0.1.1" },
+      lastResult: null,
+    })
+    .mockRejectedValue(new Error("temporary failure"));
+  window.sessionStorage.removeItem("tantalar:update-completed");
+  mount(true, "u1", true);
+  await act(() => vi.advanceTimersByTimeAsync(100));
+  expect(screen.getByRole("button", { name: /Activity: 1 running/ })).toBeTruthy();
+  await act(() => vi.advanceTimersByTimeAsync(2_100));
+  expect(versionSpy).toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: /Activity: nothing running, 1 new message/ })).toBeTruthy();
+  expect(window.sessionStorage.getItem("tantalar:update-completed")).toBeNull();
 });

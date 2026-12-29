@@ -22,6 +22,15 @@ const download = { jobId: "d1", title: "Arrival.2160p", progressPercent: 42, siz
 beforeEach(() => {
   Object.defineProperty(window, "matchMedia", { writable: true, value: vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) });
   vi.spyOn(api, "catalogRematch").mockResolvedValue({ state: "idle", total: 0, checked: 0, matched: 0, errors: 0 });
+  vi.spyOn(api, "updates").mockResolvedValue({
+    current: { version: "0.1.0", label: "0.1.0", channel: "alpha" },
+    install: "docker",
+    check: { enabled: true, lastCheckedAt: null, error: null },
+    available: null,
+    active: { streams: 0, downloads: 0 },
+    progress: null,
+    lastResult: null,
+  });
   vi.spyOn(api, "libraryScans").mockResolvedValue({ scans: [] });
   vi.spyOn(api, "uiPreferences").mockResolvedValue({ preferences: {} });
   vi.spyOn(api, "jobAttention").mockResolvedValue({ jobs: { failed: 0, warnings: 0 }, scans: { failed: 0, warnings: 0 } });
@@ -248,4 +257,22 @@ it("shares the automatic retry between Activity, Media and Matching without coun
   expect(link.getAttribute("href")).toBe("#/admin/media/matching");
   expect(link.textContent).toContain("15 of 800");
   expect(link.textContent).toContain("Waiting for the library");
+});
+
+it("marks System and Updates as running in navigation while an update runs", async () => {
+  vi.spyOn(api, "jobRuns").mockResolvedValue({ runs: [], total: 0 });
+  vi.spyOn(api, "activeDownloads").mockResolvedValue({ jobs: [], total: 0 });
+  vi.mocked(api.updates).mockResolvedValue({
+    current: { version: "0.1.0", label: "0.1.0", channel: "alpha" },
+    install: "docker",
+    check: { enabled: true, lastCheckedAt: null, error: null },
+    available: null,
+    active: { streams: 0, downloads: 0 },
+    progress: { state: "installing", stage: "restarting", version: "0.1.1" },
+    lastResult: null,
+  });
+  mount("system", "updates");
+  expect(await screen.findByRole("button", { name: "System, 1 running" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Updates, 1 running" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Health" }).hasAttribute("data-activity")).toBe(false);
 });

@@ -4,9 +4,9 @@
     "commit": "e14833d4d1ffdd373538f6f0f598bc61319adc72"
   },
   "review": {
-    "version": "0.1.0-alpha.20261226.1378",
+    "version": "0.1.0-alpha.20261229.1385",
     "docsCommit": "e14833d4d1ffdd373538f6f0f598bc61319adc72",
-    "appSurface": "sha256:186a412c2575ae710b926bcf902a00ec947458c8e3456f61be84441e3f17a907",
-    "reason": "The Docker Compose and Unraid guides now explain the optional Linux host service, its SQLite requirements, the Update now button and recovery. Manual updates remain available without the service."
+    "appSurface": "sha256:f42bbd14e35dd2410cb94a86f84260acfca227bf0b4022ed97fa23c4248f5feb",
+    "reason": "Guides match the redesigned Updates page, live progress console, and Docker update service; host mounts and setup are unchanged."
   }
 }
