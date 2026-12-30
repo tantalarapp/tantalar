@@ -5,6 +5,13 @@ Control → System → Updates shows these notes to people who have an older ver
 - One section for each version, newest first. `pnpm version:set` gives the section "Unreleased" its version.
 - One list in each section: "Changes". At most 6 points, only what a person notices. Each point is one short line of plain text and starts with its topic and a colon.
 
+## 0.1.0-alpha.20261230.1469 · 0.1.0 alpha.20261230.1469
+
+### Changes
+
+- Playback: FFmpeg 8.1.4 converts videos. It corrects memory faults that a damaged or unusual file could trigger.
+- Mac, Windows and Linux without Docker: the first start after the update downloads the new FFmpeg.
+
 ## 0.1.0-alpha.20261230.1465 · 0.1.0 alpha.20261230.1465
 
 ### Changes

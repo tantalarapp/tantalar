@@ -4,9 +4,9 @@
     "commit": "058274ef74e5c1c9a2887c2870ad0f59a5150892"
   },
   "review": {
-    "version": "0.1.0-alpha.20261230.1465",
+    "version": "0.1.0-alpha.20261230.1469",
     "docsCommit": "058274ef74e5c1c9a2887c2870ad0f59a5150892",
-    "appSurface": "sha256:e026d30606660ebd493122d794cdd77815f17a6d62468eff9878560de0a599f6",
-    "reason": "Compared with the changes since 1426: faster pages, playback, scans and start change no step. The guides now name Docker 23 or later, the message of an older Docker, the docker.io package of Debian 12, and NVIDIA driver 520.56."
+    "appSurface": "sha256:4158c076be733f76b37f0d84be94bc11d31f11478c3997f810b84c214c65fa9b",
+    "reason": "The guides name no FFmpeg version. The new version needs the same NVIDIA driver (520.56), and no feature changed, so the guides stay correct."
   }
 }

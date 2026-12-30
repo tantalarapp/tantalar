@@ -16,21 +16,21 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
 
-const FFMPEG = "https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v8.1.3-2/jellyfin-ffmpeg_8.1.3-2_portable_";
+const FFMPEG = "https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v8.1.4-1/jellyfin-ffmpeg_8.1.4-1_portable_";
 const SEVENZIP = "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-";
 const PAR2 = "https://github.com/animetosho/par2cmdline-turbo/releases/download/v1.5.0/par2cmdline-turbo-1.5.0-";
 
 export const TOOLS = {
   ffmpeg: {
     label: "FFmpeg",
-    version: "8.1.3-2",
+    version: "8.1.4-1",
     files: ["ffmpeg", "ffprobe"],
     downloads: {
-      "linux-x64": [`${FFMPEG}linux64-gpl.tar.xz`, "1df84d04c4322902dba81c290508cdf3d89524d210b9fe03154bea6c4e3bfbb6"],
-      "linux-arm64": [`${FFMPEG}linuxarm64-gpl.tar.xz`, "6522585818059cc886363fb1dee86ac9b8579fec3b914337fb92974ef9eb9884"],
-      "darwin-x64": [`${FFMPEG}mac64-gpl.tar.xz`, "d394180f1155f84857544a48a99869f5741ccc50c5a1f73d2797429a2b326448"],
-      "darwin-arm64": [`${FFMPEG}macarm64-gpl.tar.xz`, "d898cc819e7c4e9219d6410ddbdaada0838f14bec6ff89e283639915394cb43f"],
-      "win32-x64": [`${FFMPEG}win64-clang-gpl.zip`, "b65dd5011a80b5abec08bd559489cf188217238c8e38b5bf553504c974f5694d"],
+      "linux-x64": [`${FFMPEG}linux64-gpl.tar.xz`, "76c57d490b07fdcba9b36f1537350a7dae02fc3680a11563b113e8a3057f3d55"],
+      "linux-arm64": [`${FFMPEG}linuxarm64-gpl.tar.xz`, "78a8a7b1f7fd26fa963f90961fba5aa8d58dc944c352ede54b0629808d02dfc8"],
+      "darwin-x64": [`${FFMPEG}mac64-gpl.tar.xz`, "e91cdda8946919856b37df984298dedd7ef5ee41ab1f763236179af131e23cb5"],
+      "darwin-arm64": [`${FFMPEG}macarm64-gpl.tar.xz`, "351dd6c83ddf1645faf00e837160ee8f63f64b34722baf593aa10c84c6471d7f"],
+      "win32-x64": [`${FFMPEG}win64-clang-gpl.zip`, "df860b3624794a7b96ceed0010d5929a5a9074172a0ba1d81ba32ee172ba7439"],
     },
   },
   "7zip": {

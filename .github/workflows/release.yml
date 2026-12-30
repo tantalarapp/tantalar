@@ -304,8 +304,6 @@ jobs:
     timeout-minutes: 20
     permissions: {}
     steps:
-      - name: Install image copy tool
-        run: command -v skopeo || (sudo apt-get update && sudo apt-get install -y skopeo)
       - name: Mirror the published image and verify public access
         shell: bash
         env:
@@ -315,18 +313,18 @@ jobs:
           DIGEST: ${{ needs.publish.outputs.digest }}
           LATEST: ${{ needs.version.outputs.latest }}
         run: |
-          source_image=docker://ghcr.io/tantalarapp/tantalar
-          target="docker://docker.io/${USERNAME:?}/tantalar"
-          auth="$RUNNER_TEMP/hub-auth.json"
-          trap 'rm -f "$auth"' EXIT
-          printf '%s' "${TOKEN:?}" | skopeo login --authfile "$auth" --username "$USERNAME" --password-stdin docker.io
+          source_image=ghcr.io/tantalarapp/tantalar
+          target="docker.io/${USERNAME:?}/tantalar"
+          trap 'docker logout docker.io' EXIT
+          printf '%s' "${TOKEN:?}" | docker login --username "$USERNAME" --password-stdin docker.io
           unset TOKEN
+          # The empty configuration reads the image without an account.
           verify() {
-            skopeo inspect --retry-times 2 --raw --no-creds "$1" > "$RUNNER_TEMP/hub-manifest"
+            DOCKER_CONFIG="$(mktemp -d)" docker buildx imagetools inspect --raw "$1" > "$RUNNER_TEMP/hub-manifest"
             echo "${DIGEST#sha256:}  $RUNNER_TEMP/hub-manifest" | sha256sum -c -
           }
           mirror() {
-            skopeo copy --retry-times 2 --all --preserve-digests --dest-authfile "$auth" "$source_image@$DIGEST" "$target:$1"
+            docker buildx imagetools create --prefer-index=false --tag "$target:$1" "$source_image@$DIGEST"
             verify "$target:$1"
           }
           mirror "$VERSION"

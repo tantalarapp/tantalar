@@ -5,7 +5,7 @@
 #   docker run -p 8790:8790 -v tantalar-data:/data tantalar:<version>
 # See docs/deploy.md for PostgreSQL mode and compose examples.
 
-ARG TANTALAR_BUILD_VERSION=0.1.0-alpha.20261230.1465
+ARG TANTALAR_BUILD_VERSION=0.1.0-alpha.20261230.1469
 ARG TANTALAR_BUILD_REVISION=""
 ARG TANTALAR_BUILD_DATE=""
 
@@ -51,11 +51,11 @@ RUN node packaging/build.mjs image /out \
 # FFmpeg of the Jellyfin project, the same version as in packaging/tools.mjs. It has its own drivers for
 # Intel and AMD graphics cards, so the image needs no Mesa and no LLVM from Debian.
 FROM scratch AS ffmpeg-amd64
-ADD --checksum=sha256:75558a2282c6f6f3ce88dd10e87c4b4d3af4736a1a1c812a57c1c57f849b58f6 \
-  https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v8.1.3-2/jellyfin-ffmpeg8_8.1.3-2-bookworm_amd64.deb /ffmpeg.deb
+ADD --checksum=sha256:d26a3a733898d6b7072e6a6de692e7f30508c3420ee84b774e554fd1287bdf2e \
+  https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v8.1.4-1/jellyfin-ffmpeg8_8.1.4-1-bookworm_amd64.deb /ffmpeg.deb
 FROM scratch AS ffmpeg-arm64
-ADD --checksum=sha256:de728a7e4cb2a6458b043afbb1c6d59f2df35ab894070c010ba8d51db6349e12 \
-  https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v8.1.3-2/jellyfin-ffmpeg8_8.1.3-2-bookworm_arm64.deb /ffmpeg.deb
+ADD --checksum=sha256:2114c1375222b63d6a519b7f9183feedc5d295cfa3028ec2768c1b70888b49a5 \
+  https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v8.1.4-1/jellyfin-ffmpeg8_8.1.4-1-bookworm_arm64.deb /ffmpeg.deb
 FROM ffmpeg-$TARGETARCH AS ffmpeg-package
 
 FROM debian:bookworm-slim AS ffmpeg

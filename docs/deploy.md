@@ -1,6 +1,6 @@
 # Deploying Tantalar
 
-Current release: **0.1.0 Alpha** (`0.1.0-alpha.20261230.1465`).
+Current release: **0.1.0 Alpha** (`0.1.0-alpha.20261230.1469`).
 
 There are four ways to install. All of them run the same server and keep their data between updates.
 
@@ -153,7 +153,7 @@ Tantalar uses FFmpeg for video, PAR2 to repair downloads and 7-Zip to extract ar
 | FFmpeg | Downloaded to `tools/` | In the image |
 | 7-Zip and PAR2 | Downloaded to `tools/` | Downloaded to `/data/tools` |
 
-Both use FFmpeg 8.1 of the Jellyfin project ([source code](https://github.com/jellyfin/jellyfin-ffmpeg/tree/v8.1.3-2), GPL version 3). The image leaves out its parts for Vulkan, Blu-ray menus, audio fingerprints and FDK AAC. An NVIDIA graphics card needs driver 520.56 or newer.
+Both use FFmpeg 8.1 of the Jellyfin project ([source code](https://github.com/jellyfin/jellyfin-ffmpeg/tree/v8.1.4-1), GPL version 3). The image leaves out its parts for Vulkan, Blu-ray menus, audio fingerprints and FDK AAC. An NVIDIA graphics card needs driver 520.56 or newer.
 
 A download with a wrong checksum stops the start. A network failure only logs a warning, and the next start tries again. With `TANTALAR_INSTALL_USENET_TOOLS=0` the container downloads nothing: put `par2` and `7zz` or `7z` on the container's `PATH` yourself. A tool that is already on `PATH` in the container is used first. To download from your own mirror, set `TANTALAR_TOOLS_MIRROR` to its address; the pinned values still decide.
 
