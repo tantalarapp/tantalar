@@ -86,6 +86,8 @@ beforeAll(async () => {
     database: { dialect: "sqlite", sqlite: { path: join(dir, "jf.db") } },
   } };
   kernel = await boot(options);
+  vi.spyOn(kernel.container.resolve("dev.tantalar.capability.metadata-provider"), "invoke").mockImplementation(async (operation) =>
+    operation === "search" ? { candidates: [] } : operation === "revision" ? { revision: "fixture" } : { found: false });
   control = await kernel.listen("127.0.0.1", 0);
   jf = kernel.jellyfinAddress!;
   expect(jf).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -532,6 +534,47 @@ describe("item tree", () => {
       await rename("Last");
       expect(await names()).toContain("Last");
     } finally { await rename("Private"); }
+  });
+});
+
+describe("files of a viewer", () => {
+  it("are read again only after a change, and each change shows at once", async () => {
+    const provider = kernel.container.resolve(SERVING), invoke = vi.spyOn(provider, "invoke");
+    const browses = () => invoke.mock.calls.filter(([operation]) => operation === "browse").length;
+    const names = async (token = viewerToken, query = "") => items((await get(`/Items?Recursive=true&IncludeItemTypes=Movie${query}`, token)).json).map((item) => item.Name);
+    const grant = (libraryIds: string[]) => kernel.db.updateTable("ui_preferences").set({ preferences: JSON.stringify({ libraryIds }) }).where("userId", "=", `libaccess:${viewerId}`).execute();
+    const file = await kernel.db.selectFrom("media_catalog").selectAll().where("path", "like", "%Probe Movie%").executeTakeFirstOrThrow();
+    try {
+      const before = await names();
+      expect(before).toEqual(["Probe Movie", "Second Feature"]);
+      const count = browses();
+      expect(await names()).toEqual(before);
+      expect(await names(strangerToken)).toEqual([]);
+      expect(await names(viewerToken, "&IsPlayed=true")).not.toContain("Probe Movie");
+      expect(browses()).toBeLessThanOrEqual(count + 1); // The other viewer has a list too.
+
+      await provider.invoke("set-watched", { userId: viewerId, fileId: file.fileId, watched: true });
+      expect(await names(viewerToken, "&IsPlayed=true")).toContain("Probe Movie");
+      await provider.invoke("set-watched", { userId: viewerId, fileId: file.fileId, watched: false });
+      expect(await names(viewerToken, "&IsPlayed=true")).not.toContain("Probe Movie");
+
+      await grant([libraryIds.Shows!]);
+      expect(await names()).toEqual([]);
+      await grant([libraryIds.Films!, libraryIds.Shows!, libraryIds.Private!]);
+      expect(await names()).toEqual(["Probe Movie", "Second Feature", "Secret Film"]);
+      await grant([libraryIds.Films!, libraryIds.Shows!]);
+      expect(await names()).toEqual(before);
+
+      const { movies } = await kernel.container.resolve(MOVIES).invoke("list-movies", {}) as { movies: Json[] };
+      const { movieId } = movies.find((movie) => movie.title === "Second Feature")!;
+      await kernel.container.resolve(MOVIES).invoke("update-movie", { movieId, title: "Third Feature" });
+      expect(await names()).toEqual(["Probe Movie", "Third Feature"]);
+      await kernel.container.resolve(MOVIES).invoke("update-movie", { movieId, title: "Second Feature" });
+      expect(await names()).toEqual(before);
+    } finally {
+      invoke.mockRestore();
+      await grant([libraryIds.Films!, libraryIds.Shows!]);
+    }
   });
 });
 

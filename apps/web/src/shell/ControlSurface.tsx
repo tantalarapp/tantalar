@@ -17,7 +17,6 @@ import {
   Switch,
   Stack,
   Tabs,
-  Text,
   Title,
   VisuallyHidden,
 } from "@mantine/core";

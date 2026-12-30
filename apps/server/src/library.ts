@@ -30,6 +30,7 @@ import {
   type PluginDocumentStore,
 } from "@tantalar/db";
 import type { EventBus } from "./events.js";
+import { createLimit } from "./gate.js";
 
 export class LibraryError extends Error {
   readonly statusCode: number;
@@ -156,11 +157,14 @@ export interface LibraryScanResult {
   readonly missing?: { readonly titles: readonly MediaCatalogRecord[]; readonly list: string };
 }
 
+const isVideoName = (name: string) => VIDEO_EXTENSIONS.has(extname(name).toLowerCase());
+
 /** macOS writes resource forks as "._name" files, or in ".AppleDouble" folders. Each starts with this magic number. */
 const APPLE_DOUBLE_MAGIC = Buffer.from([0x00, 0x05, 0x16, 0x07]);
 
-async function appleDouble(path: string, name: string, directory: string): Promise<boolean> {
-  if (!name.startsWith("._") && basename(directory) !== ".AppleDouble") return false;
+const appleDoubleName = (name: string, directory: string) => name.startsWith("._") || basename(directory) === ".AppleDouble";
+
+async function appleDouble(path: string): Promise<boolean> {
   let handle;
   try {
     handle = await open(path, "r");
@@ -176,6 +180,7 @@ async function appleDouble(path: string, name: string, directory: string): Promi
 
 /** "Show - S05E07-sample.mkv", "sample-movie.mkv" or a file in a "Sample" folder. A title word alone is not proof. */
 const SAMPLE_NAME = /(?:^|[\s._-])sample(?:$|[\s._-])/i;
+const sampleName = (name: string, directory: string) => SAMPLE_NAME.test(basename(name, extname(name))) || /^samples?$/i.test(basename(directory));
 /** Release samples are clips of about one minute. Episodes and films are longer. */
 export const SAMPLE_MAX_MS = 5 * 60_000;
 
@@ -185,8 +190,8 @@ export const SAMPLE_MAX_MS = 5 * 60_000;
  */
 export function catalogArtefact(path: string, durationMs?: number): boolean {
   const name = basename(path), directory = dirname(path);
-  if (name.startsWith("._") || basename(directory) === ".AppleDouble") return true;
-  if (!SAMPLE_NAME.test(basename(name, extname(name))) && !/^samples?$/i.test(basename(directory))) return false;
+  if (appleDoubleName(name, directory)) return true;
+  if (!sampleName(name, directory)) return false;
   return !(typeof durationMs === "number" && durationMs >= SAMPLE_MAX_MS);
 }
 
@@ -395,7 +400,7 @@ async function videosBelow(folder: string): Promise<string[]> {
   for (const entry of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
     const path = join(folder, entry.name);
     if (entry.isDirectory() && entry.name !== ".tantalar-recycle") found.push(...await videosBelow(path));
-    else if (entry.isFile() && VIDEO_EXTENSIONS.has(extname(entry.name).toLowerCase())) found.push(path);
+    else if (entry.isFile() && isVideoName(entry.name)) found.push(path);
   }
   return found;
 }
@@ -455,8 +460,8 @@ export class LibraryService {
 
   /** Confirmed AppleDouble files and samples are not media. Without proof, a file stays. */
   async #notMedia(path: string, name: string, directory: string): Promise<boolean> {
-    if (await appleDouble(path, name, directory)) return true;
-    if (!this.#mediaDurationMs || !(SAMPLE_NAME.test(basename(name, extname(name))) || /^samples?$/i.test(basename(directory)))) return false;
+    if (appleDoubleName(name, directory) && await appleDouble(path)) return true;
+    if (!this.#mediaDurationMs || !sampleName(name, directory)) return false;
     const duration = await this.#mediaDurationMs(path).catch(() => undefined);
     return typeof duration === "number" && duration > 0 && duration < SAMPLE_MAX_MS;
   }
@@ -834,140 +839,86 @@ export class LibraryService {
     const byPath = new Map(rows.map((row) => [pathResolve(row.path), row]));
     // The folder of the library can have changed since these rows were written.
     const planned = folderMoves(rows, earlierRoots(rows, root), root);
-    const files: string[] = [];
     const notMedia = new Set<string>();
     const errors: string[] = [];
     let skipped = 0;
 
-    // Global scan-wide concurrency limiters so nested directories never multiply in-flight IO or probes.
-    const createGate = (limit: number) => {
-      let active = 0;
-      const queue: Array<() => void> = [];
-      return async <T>(fn: () => Promise<T>): Promise<T> => {
-        if (active >= limit) await new Promise<void>((r) => queue.push(r));
-        active++;
-        try {
-          return await fn();
-        } finally {
-          active--;
-          queue.shift()?.();
-        }
-      };
-    };
-    const fsGate = createGate(8);
-    const probeGate = createGate(1);
+    // Scan-wide limits, so nested directories never multiply in-flight IO or probes.
+    const io = createLimit(8);
+    const oneProbe = createLimit(1);
+    const isLink = async (path: string) => await io(() => realpath(path)) !== path;
 
-    type WalkResult = { files: string[]; errors: string[] };
-    const walk = async (directory: string): Promise<WalkResult> => {
+    /** Reads a file only when its name says that it can be a sample or a resource fork. Null for a file that is a link now. */
+    const readsAsMedia = async (path: string, name: string, directory: string): Promise<boolean | null> => {
+      // A matched row stays in the scan: its match was a choice.
+      if (!(appleDoubleName(name, directory) || sampleName(name, directory))
+        || (byPath.get(path) ?? planned.get(path)?.row)?.itemKey.startsWith("existing:") === false) return true;
+      return oneProbe(async () => !(await lstat(path)).isFile() || await isLink(path) ? null : !await this.#notMedia(path, name, directory));
+    };
+
+    /** The videos below a real directory, by name. */
+    const walk = async (directory: string): Promise<{ files: string[]; errors: string[] }> => {
+      const failed = (path: string, err: unknown) => ({ files: [], errors: [`${relative(root, path) || "."}: ${(err as Error).message}`] });
       let entries;
       try {
-        entries = await fsGate(() => readdir(directory, { withFileTypes: true }));
+        entries = await io(() => readdir(directory, { withFileTypes: true }));
       } catch (err) {
-        return { files: [], errors: [`${relative(root, directory) || "."}: ${(err as Error).message}`] };
+        return failed(directory, err);
       }
-      entries.sort((a, b) => a.name.localeCompare(b.name));
-      type Slot =
-        | { kind: "file"; path: string }
-        | { kind: "error"; message: string }
-        | { kind: "sub"; promise: Promise<WalkResult> };
-      const slots: Slot[] = [];
-      for (const entry of entries) {
-        if (entry.name === ".tantalar-recycle") { skipped++; continue; }
-        const candidate = join(directory, entry.name);
-        if (entry.isSymbolicLink()) {
-          skipped += 1;
-          continue;
-        }
-        if (entry.isFile() && !VIDEO_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
-          skipped += 1;
-          continue;
-        }
-        // Always verify via lstat + realpath under the global fsGate so a file swapped to
-        // a symlink after readdir is still rejected while keeping sibling IO parallel.
-        const promise = (async (): Promise<WalkResult> => {
-          try {
-            const info = await fsGate(() => lstat(candidate));
-            if (info.isSymbolicLink()) {
-              skipped += 1;
-              return { files: [], errors: [] };
-            }
-            if (info.isDirectory()) {
-              const realDirectory = await fsGate(() => realpath(candidate));
-              if (isInside(root, realDirectory)) return await walk(realDirectory);
-              skipped += 1;
-              return { files: [], errors: [] };
-            }
-            if (info.isFile() && VIDEO_EXTENSIONS.has(extname(entry.name).toLowerCase())) {
-              const realFile = await fsGate(() => realpath(candidate));
-              if (!isInside(root, realFile)) {
-                skipped += 1;
-                return { files: [], errors: [] };
-              }
-              // A matched row stays in the scan: its match was a choice.
-              if ((byPath.get(realFile) ?? planned.get(realFile)?.row)?.itemKey.startsWith("existing:") !== false) {
-                const probeOutcome = await probeGate(async () => {
-                  const freshInfo = await lstat(candidate);
-                  if (freshInfo.isSymbolicLink() || !freshInfo.isFile()) return { kind: "skip" as const };
-                  const freshReal = await realpath(candidate);
-                  if (!isInside(root, freshReal)) return { kind: "skip" as const };
-                  if (await this.#notMedia(freshReal, entry.name, directory)) {
-                    return { kind: "notMedia" as const, path: freshReal };
-                  }
-                  return { kind: "ok" as const, path: freshReal };
-                });
-                if (probeOutcome.kind === "skip") {
-                  skipped += 1;
-                  return { files: [], errors: [] };
-                }
-                if (probeOutcome.kind === "notMedia") {
-                  notMedia.add(probeOutcome.path);
-                  skipped += 1;
-                  return { files: [], errors: [] };
-                }
-                progress.found += 1;
-                return { files: [probeOutcome.path], errors: [] };
-              }
-              progress.found += 1;
-              return { files: [realFile], errors: [] };
-            }
-            skipped += 1;
-            return { files: [], errors: [] };
-          } catch (err) {
-            return { files: [], errors: [`${relative(root, candidate)}: ${(err as Error).message}`] };
+      const candidates = entries.filter((entry) => entry.name !== ".tantalar-recycle" && !entry.isSymbolicLink() && (!entry.isFile() || isVideoName(entry.name)))
+        .map((entry) => entry.name).sort((a, b) => a.localeCompare(b));
+      skipped += entries.length - candidates.length;
+      const found = await Promise.all(candidates.map(async (name): Promise<{ files: string[]; errors: string[] }> => {
+        let path = join(directory, name);
+        try {
+          // Look again, so that a file that became a link after the directory was read is still rejected.
+          const info = await io(() => lstat(path));
+          // A disk can list a name with accents in another form than the catalog has.
+          if (info.isDirectory() || !/^[ -~]+$/.test(name)) path = await io(() => realpath(path));
+          const inside = isInside(root, path);
+          if (inside && info.isDirectory()) return await walk(path);
+          const media = inside && info.isFile() && isVideoName(name) ? await readsAsMedia(path, name, directory) : null;
+          if (media) {
+            progress.found += 1;
+            return { files: [path], errors: [] };
           }
-        })();
-        slots.push({ kind: "sub", promise });
-      }
-      const localFiles: string[] = [];
-      const localErrors: string[] = [];
-      for (const slot of slots) {
-        if (slot.kind === "file") localFiles.push(slot.path);
-        else if (slot.kind === "error") localErrors.push(slot.message);
-        else {
-          const sub = await slot.promise;
-          for (let i = 0; i < sub.files.length; i++) localFiles.push(sub.files[i]!);
-          for (let i = 0; i < sub.errors.length; i++) localErrors.push(sub.errors[i]!);
+          skipped += 1;
+          if (media === false) notMedia.add(path);
+          return { files: [], errors: [] };
+        } catch (err) {
+          return failed(path, err);
         }
-      }
-      return { files: localFiles, errors: localErrors };
+      }));
+      return { files: found.flatMap((part) => part.files), errors: found.flatMap((part) => part.errors) };
     };
 
     const walked = await walk(root);
-    for (let i = 0; i < walked.files.length; i++) files.push(walked.files[i]!);
-    for (let i = 0; i < walked.errors.length; i++) errors.push(walked.errors[i]!);
+    errors.push(...walked.errors);
+    // The probes can take minutes. A file without a row gets none when it is a link after them, or when a folder above it is.
+    const files = (await Promise.all(walked.files.map(async (path) => {
+      try {
+        if (byPath.has(path) || !await isLink(path)) return [path];
+        skipped += 1;
+      } catch (err) {
+        errors.push(`${relative(root, path)}: ${(err as Error).message}`);
+      }
+      return [];
+    }))).flat();
+    const seen = new Set(files);
     progress.phase = "cataloguing";
     progress.total = files.length;
     let missingRemoved = 0;
-    // Check file existence across existing rows with bounded parallel lstat, then apply
+    // Check the other rows with bounded parallel lstat, then apply
     // removals and errors sequentially in deterministic row order.
     const statChecks = await Promise.all(rows.map(async (row) => {
       const resolved = pathResolve(row.path);
+      if (seen.has(resolved)) return { kind: "ok" as const };
       if (notMedia.has(resolved)) return { kind: "notMedia" as const };
       // After a change of the library folder, a file outside it cannot play. Its row leaves the catalog, unless
       // it moves to the new folder below. The file stays on disk.
       const outside = !isInside(root, resolved);
       try {
-        await fsGate(() => lstat(resolved));
+        await io(() => lstat(resolved));
         return { kind: outside ? "outside" as const : "ok" as const };
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === "ENOENT") return { kind: "enoent" as const };

@@ -2,7 +2,6 @@
  * Append-only event log + typed event bus (ADR-0007).
  * Append precedes fan-out. No update/delete path exists.
  */
-import { randomUUID } from "node:crypto";
 import { validateEnvelope, uuidv7, type EventEnvelope } from "@tantalar/contracts";
 import { Kysely, sql } from "kysely";
 import { getSqliteDatabase, jsonText, type Db, type EventsTable } from "@tantalar/db";
@@ -176,25 +175,17 @@ export class EventBus {
 
 /** Stored events with the JSON text that rowToEnvelope reads. */
 export function selectEvents(db: Kysely<Db>) {
-  return db.selectFrom("events").selectAll().select([jsonText("payload"), jsonText("metadata")]);
+  return db.selectFrom("events").select(["eventId", "schemaVersion", "type", "occurredAt", "producer", "subject", "correlationId", "causationId",
+    jsonText("payload"), jsonText("metadata")]);
 }
 
 export function rowToEnvelope(row: EventsTable): EventEnvelope {
-  const env: EventEnvelope = {
-    schemaVersion: row.schemaVersion as 1,
-    eventId: row.eventId,
-    type: row.type,
-    occurredAt: row.occurredAt,
-    producer: row.producer,
-    ...(row.subject !== null ? { subject: row.subject } : {}),
-    ...(row.correlationId !== null ? { correlationId: row.correlationId } : {}),
-    ...(row.causationId !== null ? { causationId: row.causationId } : {}),
-    payload: JSON.parse(row.payload) as Record<string, unknown>,
-    ...(row.metadata ? { metadata: JSON.parse(row.metadata) as Record<string, unknown> } : {}),
-  };
-  return validateEnvelope(env);
-}
-
-export function newCorrelationId(): string {
-  return randomUUID();
+  const { schemaVersion, eventId, type, occurredAt, producer, subject, correlationId, causationId, payload, metadata } = row;
+  const envelope: Partial<Record<keyof EventEnvelope, unknown>> = { schemaVersion, eventId, type, occurredAt, producer };
+  if (subject !== null) envelope.subject = subject;
+  if (correlationId !== null) envelope.correlationId = correlationId;
+  if (causationId !== null) envelope.causationId = causationId;
+  envelope.payload = JSON.parse(payload);
+  if (metadata) envelope.metadata = JSON.parse(metadata);
+  return validateEnvelope(envelope);
 }

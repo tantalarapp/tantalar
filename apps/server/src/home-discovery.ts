@@ -11,7 +11,6 @@
  * New in your library recommends a title the viewer has finished. All input comes from
  * the viewer's authorized browse result. No request leaves the server.
  */
-import { createHash } from "node:crypto";
 import type { Kysely } from "kysely";
 import type { Db } from "@tantalar/db";
 import { groupSeries, playsFirst, showFiles, type SeriesFile } from "./series-groups.js";
@@ -76,22 +75,24 @@ function facts(row: Record<string, unknown>): Facts {
 
 /** Distinct titles: movies by item, shows by `groupSeries`. */
 export async function libraryTitles(rows: readonly Row[], seriesFiles?: DiscoveryDeps["seriesFiles"]): Promise<Title[]> {
-  const order = new Map(rows.map((row, index) => [row.fileId, index]));
-  const newestOf = (members: readonly Row[]) => Math.max(...members.map(row => order.get(row.fileId)!));
-  const titles: Title[] = [];
-  const movies = new Map<string, Row[]>();
-  for (const row of rows) {
-    if (row.kind !== "movie") continue;
-    const files = movies.get(row.itemKey);
-    if (files) files.push(row);
-    else movies.set(row.itemKey, [row]);
-  }
-  for (const [itemKey, members] of movies) titles.push({ key: `movie:${itemKey}`, kind: "movie", members, order: newestOf(members) });
-  const series = rows.filter(row => row.kind === "series");
+  const movies = new Map<string, { key: string; kind: "movie"; members: Row[]; order: number }>();
+  const order = new Map<string, number>();
+  const series: Row[] = [];
+  rows.forEach((row, index) => {
+    if (row.kind === "series") {
+      order.set(row.fileId, index);
+      series.push(row);
+    } else if (row.kind === "movie") {
+      const title = movies.get(row.itemKey);
+      if (title) { title.members.push(row); title.order = index; }
+      else movies.set(row.itemKey, { key: `movie:${row.itemKey}`, kind: "movie", members: [row], order: index });
+    }
+  });
+  const titles: Title[] = [...movies.values()];
   const files = seriesFiles && series.length ? await seriesFiles(series.map(row => row.fileId)) : new Map<string, SeriesFile>();
   for (const group of groupSeries(series, files)) {
     const members = group.members.map(member => member.item);
-    titles.push({ key: `series:${group.key}`, kind: "series", members, order: newestOf(members) });
+    titles.push({ key: `series:${group.key}`, kind: "series", members, order: Math.max(...members.map(row => order.get(row.fileId)!)) });
   }
   return titles;
 }
@@ -117,28 +118,51 @@ export function titleCard(title: Title, row: Record<string, unknown>): Record<st
   };
 }
 
+/** The first `count` items in the order of `compare`, without a sort of the complete list. */
+function firstOf<T>(items: readonly T[], count: number, compare: (a: T, b: T) => number): T[] {
+  const first: T[] = [];
+  for (const item of items) {
+    if (first.length === count) {
+      if (compare(item, first[count - 1]!) >= 0) continue;
+      first.pop();
+    }
+    let from = 0, to = first.length;
+    while (from < to) {
+      const middle = (from + to) >> 1;
+      if (compare(item, first[middle]!) < 0) to = middle;
+      else from = middle + 1;
+    }
+    first.splice(from, 0, item);
+  }
+  return first;
+}
+
+/** A number for a text that looks random and is always the same (FNV-1a, then the last step of MurmurHash3). It protects nothing. */
+function scattered(text: string, hash = 0x811c9dc5): number {
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
+  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
+  return (hash ^ (hash >>> 16)) >>> 0;
+}
+
 export async function homeDiscovery(rows: readonly Row[], continueWatching: ReadonlyArray<{ fileId: string }>, deps: DiscoveryDeps) {
   const titles = await libraryTitles(rows, deps.seriesFiles);
   // Distinct titles as the Movies and Series pages count them: shows grouped, not files.
   const totals = { movie: titles.filter(title => title.kind === "movie").length, series: titles.filter(title => title.kind === "series").length };
   if (titles.length === 0) return { shelves: [] as DiscoveryShelf[], items: [] as Array<Record<string, unknown>>, totals };
 
-  const imported = deps.importedAt ? await deps.importedAt(rows.map(row => row.fileId)) : new Map<string, string>();
-  const added = new Map<string, string>();
-  for (const title of titles) {
-    let newestAt = "";
-    for (const row of title.members) {
-      const at = imported.get(row.fileId) ?? "";
-      if (at > newestAt) newestAt = at;
-    }
-    added.set(title.key, newestAt);
-  }
   const compareDescIso = (a: string, b: string) => a > b ? -1 : a < b ? 1 : 0;
-  const compareAscHex = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-  const newest = [...titles].sort((a, b) => compareDescIso(added.get(a.key)!, added.get(b.key)!) || b.order - a.order).slice(0, NEWEST);
+  const imported = await deps.importedAt?.(rows.map(row => row.fileId));
+  const importedAt = (title: Title) => !imported ? "" : title.members.reduce((latest, row) => {
+    const at = imported.get(row.fileId) ?? "";
+    return at > latest ? at : latest;
+  }, "");
+  const newest = firstOf(titles.map(title => ({ title, at: importedAt(title) })), NEWEST,
+    (a, b) => compareDescIso(a.at, b.at) || b.title.order - a.title.order).map(entry => entry.title);
 
+  const inProgress = new Set(continueWatching.map(entry => entry.fileId));
   const titleOf = new Map<string, Title>();
-  for (const title of titles) for (const row of title.members) titleOf.set(row.fileId, title);
+  if (inProgress.size) for (const title of titles) for (const row of title.members) if (inProgress.has(row.fileId)) titleOf.set(row.fileId, title);
   // A film is watched when any of its files is. A show is watched when every visible file is.
   const watched = (title: Title) => title.kind === "movie"
     ? title.members.some(row => row.watched === true)
@@ -151,21 +175,11 @@ export async function homeDiscovery(rows: readonly Row[], continueWatching: Read
   const seeds = [...new Set([...continueWatching.flatMap(entry => titleOf.get(entry.fileId) ?? []), ...finished])].slice(0, SEEDS);
 
   const day = deps.day ?? new Date().toISOString().slice(0, 10);
-  const rankCache = new Map<string, string>();
-  const rank = (key: string) => {
-    let cached = rankCache.get(key);
-    if (cached === undefined) {
-      cached = createHash("sha256").update(`${deps.userId}\0${day}\0${key}`).digest("hex");
-      rankCache.set(key, cached);
-    }
-    return cached;
-  };
-  const taken = new Set([...newest, ...seeds].map(title => title.key));
-  const sample = titles.filter(title => !taken.has(title.key))
-    .map(title => ({ title, rank: rank(title.key) }))
-    .sort((a, b) => compareAscHex(a.rank, b.rank))
-    .slice(0, SAMPLE).map(entry => entry.title);
-  const pool = [...new Map([...seeds, ...newest, ...sample].map(title => [title.key, title])).values()];
+  const today = scattered(`${deps.userId}\0${day}`);
+  const rank = (title: Title) => scattered(title.key, today);
+  const picked = new Set([...seeds, ...newest]);
+  const sample = firstOf(titles.filter(title => !picked.has(title)).map(title => ({ title, rank: rank(title) })), SAMPLE, (a, b) => a.rank - b.rank);
+  const pool = [...picked, ...sample.map(entry => entry.title)];
 
   const versioned = new Set(rows.filter(row => (row.versionId ?? "default") !== "default").map(row => row.itemKey));
   const lookups = pool.map(representative);
@@ -188,7 +202,7 @@ export async function homeDiscovery(rows: readonly Row[], continueWatching: Read
   /** Titles to recommend: none that the viewer has finished or is watching now. */
   const seedSet = new Set(seeds);
   const unseen = pool.filter(title => !watched(title) && !seedSet.has(title));
-  const rated = (a: Title, b: Title) => (info.get(b.key)!.rating ?? 0) - (info.get(a.key)!.rating ?? 0) || compareAscHex(rank(a.key), rank(b.key));
+  const rated = (a: Title, b: Title) => (info.get(b.key)!.rating ?? 0) - (info.get(a.key)!.rating ?? 0) || rank(a) - rank(b);
 
   add("new", "New in your library", newest, 1);
 

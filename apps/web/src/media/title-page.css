@@ -192,12 +192,6 @@ a.tantalar-media-card__open { text-decoration: none; }
 
 .tantalar-title__crew { margin: 0 0 calc(var(--title-u) * 4); font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); }
 .tantalar-title__crew > span { margin-inline-end: calc(var(--title-u) * 2); color: var(--tantalar-color-text-dimmed, #9aa0b4); }
-.tantalar-title__cast {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(9rem, 45%), 1fr)); gap: calc(var(--title-u) * 2) calc(var(--title-u) * 6);
-  margin: 0; padding: 0; list-style: none; font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15);
-}
-.tantalar-title__cast li { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.tantalar-title__more.mantine-Button-root { margin-top: calc(var(--title-u) * 3); margin-inline-start: calc(var(--title-u) * -2.5); }
 .tantalar-title__note { margin: 0; color: var(--tantalar-color-text-dimmed, #9aa0b4); }
 
 .tantalar-title__episodes ol { display: flex; flex-direction: column; gap: var(--title-u); margin: 0; padding: 0; list-style: none; }

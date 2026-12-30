@@ -7,7 +7,6 @@
 import { randomUUID } from "node:crypto";
 import {
   PROTOCOL_VERSION,
-  validateManifest,
   type PluginManifest,
 } from "@tantalar/contracts";
 
@@ -80,6 +79,25 @@ export interface PluginDefinition {
 
 type CapabilityHandler = NonNullable<PluginDefinition["handlers"]>[string];
 
+let notifyRevision: () => void = () => undefined;
+let revisionKept = false;
+
+/**
+ * Answer the `revision` operation of a capability. Core keeps the answer and does
+ * not ask again before `revisionChanged`. It does not keep null, an unknown state.
+ */
+export function revisionAnswer(revision: string | null): { revision: string | null; kept: boolean } {
+  if (revision !== null) revisionKept = true;
+  return { revision, kept: revision !== null };
+}
+
+/** Call this in the same step as a change that moves a revision, before any answer or save. */
+export function revisionChanged(): void {
+  if (!revisionKept) return;
+  revisionKept = false;
+  notifyRevision();
+}
+
 /**
  * Add the `revision` operation to a handler that answers from its own memory.
  * While the revision is the same, the `reads` operations give the same answers.
@@ -92,9 +110,10 @@ export function withRevision(reads: readonly string[], handler: CapabilityHandle
   let running = 0;
   let finished = 0;
   return async (operation, payload, reportProgress) => {
-    if (operation === "revision") return { revision: running > 0 ? null : `${epoch}:${finished}` };
+    if (operation === "revision") return revisionAnswer(running > 0 ? null : `${epoch}:${finished}`);
     if (reads.includes(operation)) return handler(operation, payload, reportProgress);
     running++;
+    revisionChanged();
     try {
       return await handler(operation, payload, reportProgress);
     } finally {
@@ -131,6 +150,7 @@ export function runPlugin(plugin: PluginDefinition): void {
   const send = (msg: Record<string, unknown>): void => {
     process.stdout.write(JSON.stringify(msg) + "\n");
   };
+  notifyRevision = () => send({ op: "revision-changed" });
   const waitForResponse = (id: string, timeoutMs = 15000): Promise<unknown> =>
     new Promise((resolve, reject) => {
       const t = setTimeout(() => {

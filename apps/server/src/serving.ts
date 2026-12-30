@@ -194,13 +194,16 @@ export function isInHlsRoot(hlsRoot: string | undefined, filePath: string): bool
   }
 }
 
+/** The time between two looks for output of FFmpeg. A viewer waits for it, and one look takes some microseconds. */
+const OUTPUT_POLL_MS = 20;
+
 /** Wait for a worker output file and, for a playlist, until it names `seconds` of media or ends. At the limit an existing file is enough. */
 export async function waitForHlsFile(filePath: string, timeoutMs = 12_000, seconds = 0): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   const exists = () => existsSync(filePath) && statSync(filePath).size > 0;
   while (Date.now() < deadline) {
     if (exists() && (seconds <= 0 || playlistHolds(readFileSync(filePath, "utf8"), seconds))) return true;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await delay(OUTPUT_POLL_MS);
   }
   return exists();
 }
@@ -241,7 +244,7 @@ export async function waitForNativePlaylist(
       if ((text.match(/^#EXTINF:.*\r?\n[^#\s]/gm)?.length ?? 0) >= NATIVE_PLAYLIST_MIN_SEGMENTS) return;
       const remaining = deadline - Date.now();
       if (remaining <= 0) return;
-      await delay(Math.min(200, remaining), undefined, { signal });
+      await delay(Math.min(OUTPUT_POLL_MS, remaining), undefined, { signal });
     } catch {
       // The worker removed the playlist or the client closed the connection.
       return;
@@ -796,10 +799,17 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
         });
         return { ...page, items: await withSaved(viewer.userId, page.items) };
       }
-      const browse = () => deps.invoke("browse", { userId: viewer.userId }) as Promise<{ items: Array<{ fileId: string; itemKey: string; kind: string; libraryId?: string; versionId?: string }> }>;
+      const browse = () => deps.invoke("browse", { userId: viewer.userId }) as Promise<{ items: Array<{ fileId: string; itemKey: string; kind: string; libraryId?: string; versionId?: string }>; continueWatching?: unknown }>;
       if (request.query?.explorer !== "1") {
-        const result = await browse();
-        return deps.enrichItems ? { ...result, items: await deps.enrichItems(result.items) } : result;
+        // To read, enrich and write every title takes much longer than to send it, so the text of the titles is kept.
+        const revision = await listRevision(viewer);
+        const { titles, ...first } = await keptLists.get(viewer.userId, revision, "library", async (incomplete) => {
+          const { continueWatching, ...result } = await browse();
+          const items = deps.enrichItems ? await deps.enrichItems(result.items, undefined, { incomplete }) : result.items;
+          return { titles: JSON.stringify({ ...result, items }), continueWatching };
+        });
+        const { continueWatching } = revision === null ? first : await deps.invoke("browse", { userId: viewer.userId, view: "progress" }) as { continueWatching?: unknown };
+        return reply.type("application/json; charset=utf-8").send(`${titles.slice(0, -1)},"continueWatching":${JSON.stringify(continueWatching ?? [])}}`);
       }
       // Limit: providers enumerate authorized records; push paging into browse when the provider contract supports it.
       // The alphabet index filters every authorised title before search, filters and paging.

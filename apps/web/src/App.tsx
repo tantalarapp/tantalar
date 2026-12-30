@@ -4,7 +4,7 @@
  */
 import { clearSeriesMatches } from "./media/series-match";
 import { CollectionUserContext } from "./admin/collection-user-context";
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ActionIcon,
@@ -42,6 +42,7 @@ import {
 } from "symbols-react";
 import "./shell/navigation.css";
 import { api, type UserAvatar } from "./api";
+import type { OnboardingState } from "@tantalar/contracts";
 import { ProfilePicture } from "./components/ProfilePicture";
 import { BrandLogo, MediaBrandLogo } from "./components/BrandLogo";
 import { ActionNotice, useActionFeedback } from "./components/ActionNotice";
@@ -66,6 +67,7 @@ import {
   type MatchingTarget,
 } from "./shell/control-routes";
 import { ErrorBoundary } from "./shell/ErrorBoundary";
+import { lazyPage } from "./shell/lazy-page";
 import { ClientIncidentReporter } from "./shell/ClientIncidentReporter";
 import { ProductVersion } from "./shell/ProductVersion";
 import { ActivityIndicator, MediaActivityIndicator, useNavActivity } from "./shell/ActivityIndicator";
@@ -76,34 +78,36 @@ import { useSelectedTabInView } from "./shell/selected-tab";
 import { NotificationsPage, NotificationProvider } from "./notifications";
 import { GlassPreferenceProvider } from "./media/glass";
 import { MediaListsProvider } from "./media/MediaLists";
+import { MediaSearch } from "./media/MediaSearch";
 import { ColourModeSwitch } from "./theme/ColourModeSwitch";
 import { MediaAccessContext } from "./media/MediaCardMenu";
 import { clearTitleReturn } from "./media/title-link";
 import { markDirectPlayer, playerOrigin, trackPlayer, trackScroll } from "./player/return";
-
-const MediaActivityPage = lazy(() => import("./pages/MediaActivityPage").then((m) => ({ default: m.MediaActivityPage })));
-const ProfilePage = lazy(() => import("./pages/ProfilePage").then((m) => ({ default: m.ProfilePage })));
-const PlayerPage = lazy(() => import("./pages/PlayerPage").then((m) => ({ default: m.PlayerPage })));
-const SetupPage = lazy(() => import("./pages/SetupPage").then((m) => ({ default: m.SetupPage })));
-let controlSurfaceModule: Promise<typeof import("./shell/ControlSurface")> | null = null;
-const loadControlSurface = () => (controlSurfaceModule ??= import("./shell/ControlSurface"));
-const ControlNavigation = lazy(() => loadControlSurface().then((m) => ({ default: m.ControlNavigation })));
-const ControlPage = lazy(() => loadControlSurface().then((m) => ({ default: m.ControlPage })));
-const MediaSearch = lazy(() => import("./media/MediaSearch").then((m) => ({ default: m.MediaSearch })));
-const GlobalSearch = lazy(() => import("./shell/GlobalSearch").then((m) => ({ default: m.GlobalSearch })));
-let mediaListsModule: Promise<typeof import("./pages/MediaListsPages")> | null = null;
-const loadMediaLists = () => (mediaListsModule ??= import("./pages/MediaListsPages"));
-const FavouritesPage = lazy(() => loadMediaLists().then((m) => ({ default: m.FavouritesPage })));
-const PlaylistsPage = lazy(() => loadMediaLists().then((m) => ({ default: m.PlaylistsPage })));
-const PlaylistPage = lazy(() => loadMediaLists().then((m) => ({ default: m.PlaylistPage })));
-const MediaTitlePage = lazy(() => import("./media/MediaTitlePage").then((m) => ({ default: m.MediaTitlePage })));
-const PersonPage = lazy(() => import("./media/PersonPage").then((m) => ({ default: m.PersonPage })));
 
 const RouteFallback = (
   <Box p="xl" className="tantalar-loading" aria-busy="true">
     <Text size="sm" c="dimmed">Loading…</Text>
   </Box>
 );
+
+const MediaActivityPage = lazyPage(() => import("./pages/MediaActivityPage").then((m) => m.MediaActivityPage), RouteFallback);
+const ProfilePage = lazyPage(() => import("./pages/ProfilePage").then((m) => m.ProfilePage), RouteFallback);
+const PlayerPage = lazyPage(() => import("./pages/PlayerPage").then((m) => m.PlayerPage), RouteFallback);
+const SetupPage = lazyPage(() => import("./pages/SetupPage").then((m) => m.SetupPage), RouteFallback);
+const ControlNavigation = lazyPage(() => import("./shell/ControlSurface").then((m) => m.ControlNavigation));
+const ControlPage = lazyPage(() => import("./shell/ControlSurface").then((m) => m.ControlPage), RouteFallback);
+const GlobalSearch = lazyPage(() => import("./shell/GlobalSearch").then((m) => m.GlobalSearch));
+const FavouritesPage = lazyPage(() => import("./pages/MediaListsPages").then((m) => m.FavouritesPage), RouteFallback);
+const PlaylistsPage = lazyPage(() => import("./pages/MediaListsPages").then((m) => m.PlaylistsPage), RouteFallback);
+const PlaylistPage = lazyPage(() => import("./pages/MediaListsPages").then((m) => m.PlaylistPage), RouteFallback);
+const MediaTitlePage = lazyPage(() => import("./media/MediaTitlePage").then((m) => m.MediaTitlePage), RouteFallback);
+const PersonPage = lazyPage(() => import("./media/PersonPage").then((m) => m.PersonPage), RouteFallback);
+
+/** The pages with a file of their own. */
+const PAGE_FILES: Partial<Record<Route["name"], { preload(): void }>> = {
+  setup: SetupPage, activity: MediaActivityPage, favourites: FavouritesPage, playlists: PlaylistsPage, playlist: PlaylistPage,
+  player: PlayerPage, profile: ProfilePage, title: MediaTitlePage, person: PersonPage, admin: ControlPage,
+};
 
 export type Route =
   | { name: "setup" }
@@ -275,11 +279,7 @@ function ActiveControlNavigation(props: {
   onNavigate: (area: ControlArea, child?: ControlChild, issue?: string) => void;
 }) {
   const activity = useNavActivity();
-  return (
-    <Suspense fallback={null}>
-      <ControlNavigation {...props} activity={activity} />
-    </Suspense>
-  );
+  return <ControlNavigation {...props} activity={activity} />;
 }
 
 /** Marks the root, so portalled Media menus and dialogs can use Media styles. */
@@ -360,9 +360,18 @@ function ProductApp() {
       );
   }, []);
 
+  // A browser with a session asks for the state of the setup together with the account, and not after it.
+  const firstSetup = useRef<Promise<OnboardingState | null> | null>(null);
   useEffect(() => {
+    if (/(?:^|;\s*)tantalar_csrf=/.test(document.cookie)) firstSetup.current = api.onboarding().catch(() => null);
     refreshSession();
   }, [refreshSession]);
+
+  // Load the file of the first page while the session loads. An administrator without a requested page usually gets Control.
+  useEffect(() => {
+    const first = route?.name ?? (role === "admin" ? "admin" : undefined);
+    if (first) PAGE_FILES[first]?.preload();
+  }, [route?.name, role]);
 
   // Title return records and seeded titles belong to one account.
   const titleAccount = useRef(userId);
@@ -402,12 +411,16 @@ function ProductApp() {
   useEffect(() => {
     if (signedIn !== true || bootstrapRequired !== false) {
       setNeedsSetup(null);
+      // The first answer is old after a sign-in or a setup.
+      if (signedIn === false || bootstrapRequired) firstSetup.current = null;
       return;
     }
 
     let active = true;
-    void api
-      .onboarding()
+    const first = firstSetup.current;
+    firstSetup.current = null;
+    void Promise.resolve(first)
+      .then((state) => state ?? api.onboarding())
       .then((state) => {
         if (active) { setNeedsSetup(!state.complete); setMediaEnabled(state.mediaEnabled !== false); }
       })
@@ -505,7 +518,6 @@ function ProductApp() {
     return (
       <ThemeEngineProvider adminId={userId}>
       <NotificationProvider userId={userId} isAdmin navigate={navigate}>
-      <Suspense fallback={RouteFallback}>
       <SetupPage
         bootstrapRequired
         onAccountLoaded={setUserId}
@@ -522,7 +534,6 @@ function ProductApp() {
           refreshSession(); navigate({ name: "admin", area: "overview" });
         }}
       />
-      </Suspense>
       </NotificationProvider>
       </ThemeEngineProvider>
     );
@@ -534,13 +545,11 @@ function ProductApp() {
     return (
       <ThemeEngineProvider adminId={userId}>
       <NotificationProvider userId={userId} isAdmin navigate={navigate}>
-      <Suspense fallback={RouteFallback}>
       <SetupPage
         bootstrapRequired={false}
         onFinished={(state) => { setNeedsSetup(false); setMediaEnabled(state.mediaEnabled); navigate({ name: "admin", area: "overview" }); }}
         onExit={(state) => { setSetupDismissed(true); setNeedsSetup(false); setMediaEnabled(state.mediaEnabled); navigate({ name: "admin", area: "overview" }); }}
       />
-      </Suspense>
       </NotificationProvider>
       </ThemeEngineProvider>
     );
@@ -739,18 +748,16 @@ function ProductApp() {
               </div>
             </Group>
             {isControl ? (
-              <Suspense fallback={null}>
-                <GlobalSearch
-                  onOpenPage={navigate}
-                  onOpenTitle={(item) => navigate(item.managed
-                    ? { name: "admin", area: "media", child: "managed", release: { kind: item.managed.kind, id: item.managed.id } }
-                    : { name: "admin", area: "media", child: "matching", matching: { fileId: item.fileId } })}
-                  onOpenDiscover={(query) => navigate({ name: "admin", area: "media", child: "discover", query })}
-                />
-              </Suspense>
+              <GlobalSearch
+                onOpenPage={navigate}
+                onOpenTitle={(item) => navigate(item.managed
+                  ? { name: "admin", area: "media", child: "managed", release: { kind: item.managed.kind, id: item.managed.id } }
+                  : { name: "admin", area: "media", child: "matching", matching: { fileId: item.fileId } })}
+                onOpenDiscover={(query) => navigate({ name: "admin", area: "media", child: "discover", query })}
+              />
             ) : mediaEnabled && !immersive ? (
               // The player owns the keyboard, so the search and its shortcuts leave with the header.
-              <Suspense fallback={null}><MediaSearch /></Suspense>
+              <MediaSearch />
             ) : null}
             <Group gap="xs" wrap="nowrap">
               {isControl ? <ActivityIndicator /> : <MediaActivityIndicator isAdmin={isAdmin} />}
@@ -864,7 +871,7 @@ function ProductApp() {
               onReset={() => navigate({ name: "home" })}
             >
               <MediaAccessContext.Provider value={isAdmin}>
-                <Suspense fallback={RouteFallback}>{page}</Suspense>
+                {page}
               </MediaAccessContext.Provider>
             </ErrorBoundary>
           </Container>

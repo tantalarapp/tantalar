@@ -45,6 +45,8 @@ it("loads Home from a bounded query on a large library", async () => {
       const provider = resolve(capability);
       if (!/automation\.(movies|series)|metadata-provider/.test(capability)) return provider;
       return { ...provider, invoke: (op: string, payload: unknown) => {
+        // This asks for the state of the provider, not for a title.
+        if (op === "revision") return provider.invoke(op, {});
         const body = payload as Record<string, unknown> | undefined;
         const batchSize = op === "get-movies" && Array.isArray(body?.movieIds) ? body.movieIds.length
           : op === "get-series-batch" && Array.isArray(body?.seriesIds) ? body.seriesIds.length
@@ -84,23 +86,25 @@ it("loads Home from a bounded query on a large library", async () => {
       return { status: response.status, body: JSON.parse(text) as Record<string, any>, ms, lookups, ipcs };
     };
 
-    // Full browse stays complete for other clients.
+    const home = await measure("/api/v1/library?view=home");
+    expect(home.status).toBe(200);
+
+    // Full browse stays complete for other clients. It asks only for the titles that Home did not show.
     const full = await measure("/api/v1/library");
     expect(full.status).toBe(200);
     expect(full.body.items).toHaveLength(count);
-
-    const home = await measure("/api/v1/library?view=home");
-    expect(home.status).toBe(200);
     expect(home.body.total).toBe(count);
     expect(home.body.items.slice(0, 12).map((item: { fileId: string }) => item.fileId)).toEqual(full.body.items.slice(0, 12).map((item: { fileId: string }) => item.fileId));
     expect(home.body.continueWatching).toEqual([expect.objectContaining({ fileId: "f1990", positionMs: 60_000 })]);
     expect(home.body.items.some((item: { fileId: string }) => item.fileId === "f1990")).toBe(true);
     expect(home.body.items.find((item: { fileId: string }) => item.fileId === "f0")).toMatchObject({ qualityProfile: "1080p" });
     expect(home.body.items.length).toBeLessThanOrEqual(13);
-    expect(full.lookups).toBe(count);
+    expect(full.lookups).toBe(count - 13);
     expect(full.ipcs).toBeLessThanOrEqual(2);
     expect(home.lookups).toBe(13);
     expect(home.ipcs).toBeLessThanOrEqual(2);
+    // Nothing changed, so Home reads no title again.
+    expect((await measure("/api/v1/library?view=home")).lookups).toBe(0);
 
     // Discovery shelves load after the hero: a bounded, enriched sample of distinct titles.
     counts.clear();

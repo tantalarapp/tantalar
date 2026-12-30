@@ -17,7 +17,7 @@
  * empty paths) but do not touch the filesystem themselves.
  */
 import { sql, type Kysely, type Selectable } from "kysely";
-import { getSqliteDatabase, type Db, type LibrariesTable, type MediaCatalogTable, type PluginDocumentsTable } from "./index.js";
+import { getSqliteDatabase, type Db, type LibrariesTable, type MediaCatalogTable } from "./index.js";
 import { uuidv7, type MediaCatalogRecord } from "@tantalar/contracts";
 
 /**

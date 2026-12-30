@@ -222,7 +222,8 @@
 }
 .tantalar-global-search__status[data-status="available"]::before { display: none; }
 
-.tantalar-global-search__note {
+/* "p" makes these colours win against the colour of all text in the header. */
+p.tantalar-global-search__note {
   margin: 0;
   padding: calc(var(--search-unit) * 1) calc(var(--search-unit) * 4) calc(var(--search-unit) * 1);
   color: var(--tantalar-color-text-dimmed, #a3a8b3);
@@ -239,7 +240,7 @@
   cursor: pointer;
 }
 
-.tantalar-global-search__privacy {
+p.tantalar-global-search__privacy {
   margin: calc(var(--search-unit) * 2) 0 0;
   padding: calc(var(--search-unit) * 2) calc(var(--search-unit) * 4) 0;
   border-top: 1px solid var(--tantalar-color-border, #2d3039);
@@ -320,8 +321,8 @@
   [data-mantine-color-scheme="light"] .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand__mark { fill: #10121a; }
 }
 
-/* A setting that the header search opened. The mark leaves when the control loses focus. */
-[data-setting-found]:not(:has(:focus-visible)) {
+/* A setting that the header search opened. The mark leaves when the control loses focus. "body" makes it win against the focus ring. */
+body [data-setting-found]:not(:has(:focus-visible)) {
   outline: 2px solid var(--tantalar-color-primary, #c4f000);
   outline-offset: 4px;
   border-radius: 2px;

@@ -251,9 +251,12 @@ const plugin: PluginDefinition = definePlugin({
         case "list-movies": {
           // A scan asks for the title of one provider record. It gets only that title, not the complete list.
           const only = payload.only as { provider?: unknown; externalId?: unknown } | undefined;
+          // The upcoming releases use only monitored titles with a date from this day on.
+          const from = typeof payload.availableFrom === "string" ? payload.availableFrom : "";
           return {
             movies: [...movies.entries()]
               .filter(([, rec]) => !only || (rec.provider === only.provider && rec.externalId === only.externalId))
+              .filter(([, rec]) => !from || (rec.monitored && (rec.availableAt ?? "") >= from))
               .map(([movieId, rec]) => ({
                 movieId,
                 ...rec,

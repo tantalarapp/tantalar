@@ -177,6 +177,37 @@ describe("Media and Control shell", () => {
     expect(screen.queryByTestId("home-page")).toBeNull();
   });
 
+  describe("with the cookie of a session", () => {
+    beforeEach(() => { document.cookie = "tantalar_csrf=known"; });
+    afterEach(() => { document.cookie = "tantalar_csrf=; max-age=0"; });
+
+    it("asks for the state of the setup together with the account, one time", async () => {
+      let answer!: (value: Awaited<ReturnType<typeof api.me>>) => void;
+      vi.mocked(api.me).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      renderApp();
+      expect(api.onboarding).toHaveBeenCalledTimes(1);
+      answer({ user: { id: "admin-1", username: "admin", role: "admin" } });
+      await screen.findByTestId("control-page-overview");
+      expect(api.onboarding).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks again after the first question failed, and after a sign-in", async () => {
+      vi.mocked(api.onboarding).mockRejectedValueOnce(new Error("unauthorized"));
+      renderApp();
+      await screen.findByTestId("control-page-overview");
+      expect(api.onboarding).toHaveBeenCalledTimes(2);
+      cleanup();
+
+      vi.mocked(api.me).mockRejectedValueOnce(new Error("unauthorized"));
+      vi.mocked(api.history).mockRejectedValueOnce(new Error("unauthorized"));
+      vi.mocked(api.onboarding).mockResolvedValueOnce({ steps: {}, complete: false } as unknown as Awaited<ReturnType<typeof api.onboarding>>);
+      renderApp();
+      fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+      await screen.findByTestId("control-page-overview");
+      expect(screen.queryByTestId("setup-page")).toBeNull();
+    });
+  });
+
   it("always starts viewers in Media and hides the administrator choice", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     vi.mocked(api.me).mockResolvedValue({ user: { id: "viewer-1", username: "viewer", role: "viewer" } });

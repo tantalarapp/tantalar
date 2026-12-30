@@ -139,6 +139,8 @@ interface RunningPlugin extends PluginRuntime {
   /** Long importer calls by request id; memory only, never persisted. */
   importCalls: Map<string, ImportCall>;
   seq: number;
+  /** The `revision` answer of each capability. The plugin says when one changes. */
+  revisions: Map<string, unknown>;
   restartTimestamps: number[];
   backoffMs: number;
   restartTimer: NodeJS.Timeout | null;
@@ -253,13 +255,14 @@ export class Supervisor {
     }
   }
 
-  async mount(manifestInput: unknown, config: Record<string, unknown> = {}, manifestPath?: string): Promise<PluginRuntime> {
-    return this.#mount(manifestInput, config, manifestPath, false);
+  /** `started` runs when the process answers, before the plugin mounts. The mount waits for it. */
+  async mount(manifestInput: unknown, config: Record<string, unknown> = {}, manifestPath?: string, started?: () => Promise<void>): Promise<PluginRuntime> {
+    return this.#mount(manifestInput, config, manifestPath, false, started);
   }
 
   /** Start a replacement while the old process and capabilities remain live. */
-  async replace(manifest: PluginManifest, config: Record<string, unknown>, manifestPath: string): Promise<PluginRuntime> {
-    return this.#mount(manifest, config, manifestPath, true);
+  async replace(manifest: PluginManifest, config: Record<string, unknown>, manifestPath: string, started?: () => Promise<void>): Promise<PluginRuntime> {
+    return this.#mount(manifest, config, manifestPath, true, started);
   }
 
   manifestPath(pluginId: string): string | undefined { return this.#plugins.get(pluginId)?.manifestPath; }
@@ -286,7 +289,7 @@ export class Supervisor {
     };
   }
 
-  async #mount(manifestInput: unknown, config: Record<string, unknown>, manifestPath: string | undefined, replacing: boolean): Promise<PluginRuntime> {
+  async #mount(manifestInput: unknown, config: Record<string, unknown>, manifestPath: string | undefined, replacing: boolean, started?: () => Promise<void>): Promise<PluginRuntime> {
     const manifest = validateManifest(manifestInput);
     if (!replacing && this.#plugins.has(manifest.id)) {
       throw new Error(`plugin already mounted: ${manifest.id}`);
@@ -306,6 +309,7 @@ export class Supervisor {
       pending: new Map(),
       importCalls: new Map(),
       seq: 0,
+      revisions: new Map(),
       restartTimestamps: [],
       backoffMs: this.#opts.restartPolicy.initialBackoffMs,
       restartTimer: null,
@@ -316,7 +320,7 @@ export class Supervisor {
     if (!replacing) this.#plugins.set(manifest.id, plugin);
 
     try {
-      await this.#spawnAndStart(plugin, config);
+      await this.#spawnAndStart(plugin, config, started);
       this.#assertWanted(plugin);
       plugin.state = "healthy";
       plugin.healthy = true;
@@ -454,7 +458,7 @@ export class Supervisor {
     if (!this.#isWanted(plugin)) throw new StoppedDuringStart(`plugin ${plugin.manifest.id} was stopped during its start`);
   }
 
-  async #spawnAndStart(plugin: RunningPlugin, config: Record<string, unknown>): Promise<void> {
+  async #spawnAndStart(plugin: RunningPlugin, config: Record<string, unknown>, started?: () => Promise<void>): Promise<void> {
     const resolvedEntry = this.#opts.resolveEntry(plugin.manifest, plugin.manifestPath);
     const entry = this.#opts.prepareEntry ? await this.#opts.prepareEntry(plugin.manifest, resolvedEntry, { config, manifestPath: plugin.manifestPath }) : resolvedEntry;
     // An unmount during the preparation found no process to stop.
@@ -498,6 +502,10 @@ export class Supervisor {
         this.#acceptProgress(plugin, proc, msg.payload);
         return;
       }
+      if (msg.op === "revision-changed") {
+        plugin.revisions = new Map();
+        return;
+      }
       // Plugin-initiated messages (emit/log/invoke).
       this.#handlePluginMessage(plugin, msg as { op: string; payload?: Record<string, unknown> })
         .catch((error: unknown) => this.#logError(plugin, error, "plugin message failed"));
@@ -505,6 +513,7 @@ export class Supervisor {
 
     const ended = (code: number | null, signal: string | null) => {
       closeReader();
+      plugin.revisions = new Map();
       // Fail any in-flight request immediately so mount/restart does not
       // block on a handshake timeout for an already-dead process.
       for (const [id, resolve] of [...plugin.pending]) {
@@ -539,6 +548,12 @@ export class Supervisor {
     if (remote.id !== plugin.manifest.id) {
       throw new Error(`handshake failed: manifest id mismatch ${remote.id}`);
     }
+    if (started) {
+      await started();
+      this.#assertWanted(plugin);
+      // The process can end while the plugin waits for its turn.
+      if (plugin.proc !== proc) throw new Error(`handshake failed for ${plugin.manifest.id}: process exited`);
+    }
     const mounted = (await this.#request(plugin, "mount", {}, 10000)) as {
       ok?: boolean;
       error?: string;
@@ -563,6 +578,9 @@ export class Supervisor {
         if (plugin.state !== "healthy" && plugin.state !== "degraded") {
           throw new Error(`capability-unavailable: ${capability} (plugin ${plugin.state})`);
         }
+        // A change during the call puts another map in place, so a late answer is not kept.
+        const revisions = operation === "revision" ? plugin.revisions : undefined;
+        if (revisions?.has(capability)) return revisions.get(capability);
         // Large-file hashing and cross-device copies stay bounded by inactivity, while health pings stay responsive.
         const long = capability === IMPORTER_CAPABILITY && LONG_IMPORTER_OPERATIONS.includes(operation);
         const timeout = capability === "dev.tantalar.capability.vpn-binding" && ["configure", "protect", "disconnect", "reconnect"].includes(operation) ? 120_000
@@ -579,6 +597,7 @@ export class Supervisor {
         if (result && typeof result === "object" && "error" in result && result.error) {
           throw new Error(String(result.error));
         }
+        if (revisions && (result?.value as { kept?: unknown } | null | undefined)?.kept === true) revisions.set(capability, result.value);
         return result?.value;
       },
     };

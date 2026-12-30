@@ -1307,6 +1307,8 @@ function csrfHeader(): Record<string, string> {
 }
 
 const DEFAULT_API_TIMEOUT_MS = 15_000;
+/** Includes time to copy and check the database and transfer up to 256 MiB. */
+const CONFIGURATION_FILE_TIMEOUT_MS = 5 * 60_000;
 /** The server waits up to 20 seconds for a sleeping disk, and then up to 12 seconds for FFmpeg. */
 const PLAYBACK_START_TIMEOUT_MS = 45_000;
 /** The server permits 120 seconds for a VPN change, and its answer names the cause. */
@@ -1451,6 +1453,14 @@ export interface ScheduledJob {
   lastRunAt: string | null; nextRunAt: string | null; lockedAt: string | null; latestRun: JobRun | null;
 }
 export interface UserAccount { id: string; username: string; role: string; createdAt: string; active: boolean; avatar: UserAvatar }
+
+interface UiPreferences { preferences: Record<string, unknown>; lists?: Record<string, string> }
+
+/**
+ * Reads of the preferences that still run, by user. Some parts of a page ask at the same moment, and share one answer.
+ * A read after a save must see the save, so a save removes the read from before it, and one that started during it.
+ */
+const preferenceReads = new Map<string, Promise<UiPreferences>>();
 
 export const api = {
   filePreview: (input: FilePreviewInput) => request<FileMaintenancePreview>("/api/v1/jobs/file-preview", { method: "POST", body: JSON.stringify(input), timeoutMs: 120000 }),
@@ -1659,17 +1669,26 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ username, password, role }),
     }),
-  uiPreferences: (userId: string) =>
-    request<{ preferences: Record<string, unknown>; lists?: Record<string, string> }>(`/api/v1/users/${encodeURIComponent(userId)}/ui-preferences`),
+  uiPreferences: (userId: string) => {
+    let read = preferenceReads.get(userId);
+    if (!read) {
+      read = request<UiPreferences>(`/api/v1/users/${encodeURIComponent(userId)}/ui-preferences`)
+        .finally(() => { if (preferenceReads.get(userId) === read) preferenceReads.delete(userId); });
+      preferenceReads.set(userId, read);
+    }
+    return read;
+  },
   notificationHistory: (query: import("./admin/DenseGrid").ExplorerQuery, surface: NotificationSurface = "control") =>
     request<{ items: NotificationHistoryEntry[]; total: number }>(`/api/v1/notifications?${explorerParams(query)}&surface=${surface}`),
   saveNotification: (notice: NotificationHistoryEntry) => request<{ saved: boolean }>("/api/v1/notifications", { method: "POST", body: JSON.stringify(notice) }),
   /** `expected` has the marks (`lists`) of the lists that this page read. The server refuses the save (409) when one changed. */
-  saveUiPreferences: (userId: string, preferences: Record<string, unknown>, expected?: Record<string, string>) =>
-    request<{ saved: boolean; preferences?: Record<string, unknown> }>(`/api/v1/users/${encodeURIComponent(userId)}/ui-preferences`, {
+  saveUiPreferences: (userId: string, preferences: Record<string, unknown>, expected?: Record<string, string>) => {
+    preferenceReads.delete(userId);
+    return request<{ saved: boolean; preferences?: Record<string, unknown> }>(`/api/v1/users/${encodeURIComponent(userId)}/ui-preferences`, {
       method: "PUT",
       body: JSON.stringify({ preferences, expected }),
-    }),
+    }).finally(() => preferenceReads.delete(userId));
+  },
   themes: () =>
     request<{ themes: ReadonlyArray<{ id: string; name: string; tokens: Record<string, string> }> }>("/api/v1/themes"),
   saveTheme: (id: string | null, name: string, tokens: Record<string, string>) =>
@@ -2132,16 +2151,21 @@ export const api = {
   /** One catalog file by ID, so a file issue opens the same match pane as the file grid. Administrators only. */
   catalogItem: (fileId: string, signal?: AbortSignal) =>
     request<{ item: CatalogItem }>(`/api/v1/catalog/items/${encodeURIComponent(fileId)}`, { signal }),
-  exportConfiguration: () => request<Record<string, unknown>>("/api/v1/system/configuration"),
-  importConfiguration: (file: unknown) => request<{ note: string }>("/api/v1/system/configuration/import", { method: "POST", body: JSON.stringify(file) }),
+  exportConfiguration: () => request<Record<string, unknown>>("/api/v1/system/configuration", { timeoutMs: CONFIGURATION_FILE_TIMEOUT_MS }),
+  importConfiguration: (file: unknown) => request<{ note: string }>("/api/v1/system/configuration/import", {
+    method: "POST", body: JSON.stringify(file), timeoutMs: CONFIGURATION_FILE_TIMEOUT_MS,
+  }),
   cancelConfigurationImport: () => request<{ cancelled: boolean }>("/api/v1/system/configuration/import", { method: "DELETE" }),
   backupSettings: () => request<{ directory: string; retention: number; enabled: boolean; schedule: string; supported: boolean; pendingImport: boolean; nextRunAt: string | null; latestRun: { state: string; outcome: string | null; error: string | null } | null }>("/api/v1/system/backup/settings"),
   updateBackupSettings: (settings: { directory: string; retention: number; enabled: boolean; schedule: string }) => request<unknown>("/api/v1/system/backup/settings", { method: "PUT", body: JSON.stringify(settings) }),
-  backup: () => request<{ path: string; includes: readonly string[] }>("/api/v1/system/backup", { method: "POST", body: "{}" }),
+  backup: () => request<{ path: string; includes: readonly string[] }>("/api/v1/system/backup", {
+    method: "POST", body: "{}", timeoutMs: CONFIGURATION_FILE_TIMEOUT_MS,
+  }),
   restore: (path: string) =>
     request<{ restored: boolean; note: string }>("/api/v1/system/restore", {
       method: "POST",
       body: JSON.stringify({ path }),
+      timeoutMs: CONFIGURATION_FILE_TIMEOUT_MS,
     }),
   updates: ({ signal }: { signal?: AbortSignal } = {}) => request<UpdateStatus>("/api/v1/system/updates", { signal }),
   updateHistory: ({ signal }: { signal?: AbortSignal } = {}) => request<UpdateHistory>("/api/v1/system/updates/history", { signal }),

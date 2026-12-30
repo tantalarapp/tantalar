@@ -1,6 +1,6 @@
 # Releasing Tantalar
 
-Current release: **0.1.0 Alpha** (`0.1.0-alpha.20261230.1426`).
+Current release: **0.1.0 Alpha** (`0.1.0-alpha.20261230.1465`).
 
 Status: **pre-release**. Alpha releases can change configuration and data
 formats between versions. Back up before every upgrade (see [deploy.md](deploy.md)).
@@ -48,7 +48,7 @@ Steps 1 to 4 run at the same time. Step 5 starts when all of them passed.
 2. Checks that the [signing key](#the-release-file) and the release notes of this version are there. Without them, nothing is published.
 3. Builds the [downloads](#downloads) for macOS, Windows and Linux. It installs, updates and removes each one on its own system.
 4. Builds the Docker image for AMD64 and ARM64 and [tests it in temporary installations](../scripts/test-release-image.sh).
-5. Pushes the tested images to `ghcr.io/tantalarapp/tantalar:<version>`. The tags `<version>-amd64` and `<version>-arm64` hold the two parts of this image.
+5. Pushes the tested images to `ghcr.io/tantalarapp/tantalar:<version>`, [compressed with zstd](../scripts/push-image.sh). The tags `<version>-amd64` and `<version>-arm64` hold the two parts of this image.
 6. Confirms that the public image manifest matches the digest from the push.
 7. Publishes the tested guides and verifies the version, app commit and docs commit at `docs.tantalar.app/release.json`.
 8. Signs the release file. Updates `:latest` when this is the latest release. GitHub then publishes the release with its [notes](release-notes.md), the downloads, the release file, the SBOM and the license report.

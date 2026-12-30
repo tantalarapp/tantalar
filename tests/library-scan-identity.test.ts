@@ -9,7 +9,7 @@ import { copyFile, mkdir, readdir, realpath, rename, rm, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { boot, type Kernel } from "../apps/server/src/kernel.js";
 import { createPostgresDatabase } from "./support/postgres-database.js";
 import { cleanupTempDirectories, mkdtempSync } from "./support/temp-directory.js";
@@ -62,6 +62,8 @@ for (const dialect of ["sqlite", "postgres"] as const) {
         database = { dialect, postgres: { url: target.toString() } };
       }
       kernel = await boot({ env: {}, cliOverrides: { server: { port: 0 }, jellyfin: { enabled: false }, database } });
+      vi.spyOn(kernel.container.resolve("dev.tantalar.capability.metadata-provider"), "invoke").mockImplementation(async (operation) =>
+        operation === "search" ? { candidates: [] } : { found: false });
       address = await kernel.listen("127.0.0.1", 0);
       const session = await kernel.auth.createSession(await kernel.auth.createUser("admin", "fixture-password", "admin"));
       headers = { cookie: `tantalar_session=${session.token}; tantalar_csrf=${session.csrfToken}`, "x-csrf-token": session.csrfToken };

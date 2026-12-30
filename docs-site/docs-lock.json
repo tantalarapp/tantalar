@@ -1,12 +1,12 @@
 {
   "docs": {
     "repository": "tantalarapp/tantalar-docs",
-    "commit": "ae4c6a07af22bed52cee06adcd12e62898f1d34d"
+    "commit": "058274ef74e5c1c9a2887c2870ad0f59a5150892"
   },
   "review": {
-    "version": "0.1.0-alpha.20261230.1426",
-    "docsCommit": "ae4c6a07af22bed52cee06adcd12e62898f1d34d",
-    "appSurface": "sha256:04388c2baaec77804e7ca4a36d022665100bfae7de22fe8353bdbfad356d188b",
-    "reason": "Second try of the release: only a browser test changed since the last review. The player guide now lists Shift+P and Shift+N."
+    "version": "0.1.0-alpha.20261230.1465",
+    "docsCommit": "058274ef74e5c1c9a2887c2870ad0f59a5150892",
+    "appSurface": "sha256:e026d30606660ebd493122d794cdd77815f17a6d62468eff9878560de0a599f6",
+    "reason": "Compared with the changes since 1426: faster pages, playback, scans and start change no step. The guides now name Docker 23 or later, the message of an older Docker, the docker.io package of Debian 12, and NVIDIA driver 520.56."
   }
 }

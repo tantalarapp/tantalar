@@ -7,6 +7,37 @@ afterEach(() => {
 });
 
 describe("API stability boundaries", () => {
+  it("waits for the configuration file to finish downloading after the headers arrive", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn((_path: string, init?: RequestInit) => Promise.resolve(new Response(
+      new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason), { once: true });
+          setTimeout(() => {
+            controller.enqueue(new TextEncoder().encode('{"format":"tantalar-configuration"}'));
+            controller.close();
+          }, 60_000);
+        },
+      }),
+    ))));
+    const result = expect(api.exportConfiguration()).resolves.toMatchObject({ format: "tantalar-configuration" });
+    await Promise.all([result, vi.advanceTimersByTimeAsync(60_000)]);
+  });
+
+  it.each([
+    ["save", () => api.backup()],
+    ["import", () => api.importConfiguration({})],
+    ["restore", () => api.restore("/data/backups/sample.json")],
+  ])("waits for the server to %s a large configuration file", async (_name, act) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn((_path: string, init?: RequestInit) => new Promise((resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+      setTimeout(() => resolve(Response.json({ error: "Backup storage is full." }, { status: 507 })), 60_000);
+    })));
+    const result = expect(act()).rejects.toThrow("Backup storage is full.");
+    await Promise.all([result, vi.advanceTimersByTimeAsync(60_000)]);
+  });
+
   it("waits for a large series correction beyond the ordinary request deadline", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("fetch", vi.fn((_path: string, init?: RequestInit) => new Promise((resolve, reject) => {

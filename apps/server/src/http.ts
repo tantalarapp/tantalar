@@ -18,6 +18,7 @@ import { userAvatar } from "./user-avatar.js";
 import { AuthService, API_KEY_PREFIX } from "./auth.js";
 import { getInternalApiKey, installInternalApiKeyBridge } from "./internal-api-key.js";
 import { compressAnswers } from "./compress-answers.js";
+import { routeSchemas } from "./route-schemas.js";
 import type { EventBus } from "./events.js";
 import type { Supervisor } from "./supervisor.js";
 import type { ServiceContainer } from "./container.js";
@@ -27,12 +28,12 @@ import { catalogSeriesFiles } from "./series-groups.js";
 import { catalogImportedAt } from "./home-discovery.js";
 import { registerAdminRoutes, runStorageCheck, type AdminDeps, type StorageCheck } from "./admin.js";
 import { registerLibraryRoutes, type LibraryDeps } from "./library-routes.js";
-import { registerIndexerRoutes, type IndexerDeps } from "./indexer-routes.js";
+import { registerIndexerRoutes } from "./indexer-routes.js";
 import { getLibraryAccess, registerOpsRoutes, type OpsDeps } from "./ops-routes.js";
 import type { SystemLoadMonitor } from "./system-load.js";
-import { catalogQuality, createMovieMetadataService } from "./movie-metadata.js";
+import { createMovieMetadataService } from "./movie-metadata.js";
 import { VersionProfiles } from "./version-profiles.js";
-import { registerNamingRoutes, type NamingDeps } from "./naming-routes.js";
+import { registerNamingRoutes } from "./naming-routes.js";
 import { registerFlowRoutes } from "./flow-routes.js";
 import { FlowStore, SECURE_FLOWS_POLICY } from "./flows.js";
 import type { FlowEngine } from "./flow-engine.js";
@@ -128,7 +129,7 @@ function bearerToken(header: unknown): string | undefined {
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
-  const app: FastifyInstance = Fastify({ logger: false });
+  const app: FastifyInstance = Fastify({ logger: false, schemaController: { compilersFactory: { buildValidator: routeSchemas() } } });
   // First hook on the root instance: it runs before static files, bootstrap,
   // onboarding, authentication, every route module and WebSocket upgrades.
   deps.remote?.install(app, "control");
@@ -676,12 +677,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       versionNames: async () => deps.db
         ? Object.fromEntries((await new VersionProfiles(deps.db).list()).map(profile => [profile.id, profile.name]))
         : await servingDeps().versionNames?.() ?? {},
-      enrichItems: shared.enrichItems ?? (async (items, versionBadgeItemKeys) => {
-        const enriched = await movieMetadata.enrichItems(items, versionBadgeItemKeys);
-        const files = deps.db ? await catalogQuality(deps.db, items.map(item => item.fileId)) : [];
-        const quality = new Map(files.map(file => [file.fileId, file.quality]));
-        return enriched.map(item => ({ ...item, ...(quality.get(item.fileId) && quality.get(item.fileId) !== "unknown" ? { qualityProfile: quality.get(item.fileId) } : {}) }));
-      }),
+      enrichItems: shared.enrichItems ?? movieMetadata.enrichFiles,
       seriesFiles: shared.seriesFiles ?? (async fileIds => deps.db ? catalogSeriesFiles(deps.db, fileIds) : new Map()),
       savedFavourites: async userId => deps.db ? savedFavourites(deps.db, userId) : new Set(),
       importedAt: shared.importedAt ?? (async fileIds => deps.db ? catalogImportedAt(deps.db, fileIds) : new Map()),

@@ -27,7 +27,7 @@ import {
   type IndexerSearchResult,
 } from "@tantalar/contracts";
 import type { Db } from "@tantalar/db";
-import { MAX_SITE_FILE_LENGTH, siteValues, type SiteSummary, type SiteValues } from "dev.tantalar.plugin.indexer-torznab-newznab/site-file";
+import { MAX_SITE_FILE_LENGTH, siteValues, type SiteSummary, type SiteValues } from "dev.tantalar.plugin.indexer-torznab-newznab/site-settings";
 import { runSiteJob, type SiteRunner, type SiteSearchResult } from "dev.tantalar.plugin.indexer-torznab-newznab/site-runner";
 import { buildQueryUrl, parseCaps, parseResults, providerCategories, splitSignIn } from "dev.tantalar.plugin.indexer-torznab-newznab/wire";
 

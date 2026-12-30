@@ -20,15 +20,12 @@ allowBuilds:
   esbuild: true
   ip-set: false
   node-datachannel: false
-  protobufjs: true
   utf-8-validate: false
   utp-native: false
   workerd: false
 onlyBuiltDependencies:
   - esbuild
   - better-sqlite3
-  - protobufjs
-  - "@grpc/grpc-js"
   - argon2
 # cheerio 1.2.0 is its newest release, and its own ranges end before the corrected
 # versions of these parts.

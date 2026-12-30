@@ -36,6 +36,8 @@ export interface TranscodePlan {
   outputHeight?: number;
   /** Input read speed limit as a multiple of real time; absent reads at full speed. */
   readRate?: number;
+  /** This FFmpeg can read the first READ_BURST_SECONDS of an encode without that limit. */
+  readBurst?: boolean;
   /** Set for a copy above the limits of an encoder, and for a copied HDR film: what a restart with an encoder needs. */
   encodeLimits?: Pick<TranscodePlan, "maxHeight" | "maxBitrateKbps" | "targetBitrateKbps" | "toneMap">;
   /** Set for a copy: the encoder for a restart when the copy fails. */
@@ -45,11 +47,13 @@ export interface TranscodePlan {
 /** Sources longer than this, or of unknown length, read at READ_RATE times real time. */
 const FULL_SPEED_MAX_MS = 10 * 60 * 1000;
 /**
- * FFmpeg 5.1 has no initial read burst, so a limit of 2.5 keeps the first
- * two-second segment under one second of reading while a film cannot be read
- * and written to disk at full disk speed.
+ * A film cannot be read and written to disk at full disk speed. With a limit
+ * of 2.5, an FFmpeg without the initial read burst (5.1) needs less than one
+ * second to read the first two-second segment.
  */
 const READ_RATE = 2.5;
+/** What an encoder reads at full speed: the segments that a player asks for before it starts, and some more. */
+const READ_BURST_SECONDS = 10;
 
 /** The cache must hold this much of a stream whose oldest parts go away: the store keeps half of it behind the viewer. */
 const SLIDING_STREAM_MS = 120_000;
@@ -149,6 +153,8 @@ export interface PlanInput {
   gpuPictures?: readonly string[];
   /** This host passed the test of the tone mapping filters. */
   toneMap?: boolean;
+  /** This FFmpeg has the initial read burst. */
+  readBurst?: boolean;
   /** Title milliseconds where the stream starts. */
   startOffsetMs?: number;
   /** The viewer chose "transcode": encode the video even when a remux is possible. */
@@ -228,7 +234,10 @@ export function planTranscode(input: PlanInput): TranscodePlan {
   if (copyVideo && encoder !== SOFTWARE_H264_ENCODER) plan.fallbackEncoder = encoder;
   // A film that does not fit in the cache must not fill it between two looks of the watchdog.
   const fits = plan.maxBitrateKbps * (entry.durationMs ?? 0) / 8 <= policy.transcodeCacheMaxBytes;
-  if (!entry.durationMs || entry.durationMs > FULL_SPEED_MAX_MS || (input.slidingStream && !fits)) plan.readRate = READ_RATE;
+  if (!entry.durationMs || entry.durationMs > FULL_SPEED_MAX_MS || (input.slidingStream && !fits)) {
+    plan.readRate = READ_RATE;
+    if (input.readBurst) plan.readBurst = true;
+  }
   if (sourceHeight > 0 && entry.width && entry.width > 0) {
     const outputHeight = copyVideo ? sourceHeight : evenHeight(Math.min(maxHeight, sourceHeight));
     plan.outputHeight = outputHeight;
@@ -279,6 +288,8 @@ export function buildHlsArgs(plan: TranscodePlan): string[] {
       "-hwaccel", card.method, "-hwaccel_device", "gpu", "-hwaccel_output_format", card.method);
   } else if (plan.videoEncoder === "h264_vaapi") args.push("-vaapi_device", "/dev/dri/renderD128");
   if (plan.readRate) args.push("-readrate", String(plan.readRate));
+  // A copy gets its first segments with an input offset, which each FFmpeg has: see copyInputArgs.
+  if (encode && plan.readBurst) args.push("-readrate_initial_burst", String(READ_BURST_SECONDS));
   args.push("-i", "{{inputPath}}", "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_chapters", "-1");
   if (!encode) {
     args.push("-c:v", "copy");

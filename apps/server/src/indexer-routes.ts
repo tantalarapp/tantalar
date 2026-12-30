@@ -6,7 +6,7 @@
  */
 import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
-import { IndexerSettingsService, type IndexerSettingsError } from "./indexer-settings.js";
+import { IndexerSettingsService } from "./indexer-settings.js";
 
 export interface IndexerDeps {
   service: IndexerSettingsService;

@@ -260,6 +260,12 @@ describe("transcode plan", () => {
   it("reads short sources at full speed", () => {
     expect(planTranscode({ ...base, entry: { ...entry, durationMs: 60_000 } }).readRate).toBeUndefined();
   });
+  it("reads the start of an encode at full speed, when FFmpeg can do it", () => {
+    const text = (change: object) => buildHlsArgs(planTranscode({ ...base, ...change })).join(" ");
+    expect(text({ forceEncode: true, readBurst: true })).toContain("-readrate 2.5 -readrate_initial_burst 10 -i ");
+    for (const change of [{ forceEncode: true }, { readBurst: true }, { forceEncode: true, readBurst: true, entry: { ...entry, durationMs: 60_000 } }])
+      expect(text(change)).not.toContain("initial_burst");
+  });
 });
 
 describe("built-in pipeline with real FFmpeg", () => {

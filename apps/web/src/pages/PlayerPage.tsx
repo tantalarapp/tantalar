@@ -347,7 +347,6 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
 
   const audioTracks = negotiation?.audioTracks ?? [];
   const selectedAudio = negotiation?.selectedAudioTrack;
-  const selectedSubtitleTrack = tracks.find(track => track.trackId === selectedTrackId);
   const seekTo = useCallback((seconds: number, user = true, commit = true) => {
     const video = videoRef.current;
     const mapping = timelineRef.current;

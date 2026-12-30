@@ -9,6 +9,7 @@ export default defineConfig({
       "@tantalar/contracts": r("./packages/contracts/src/index.ts"),
       "@tantalar/config": r("./packages/config/src/index.ts"),
       "@tantalar/db": r("./packages/db/src/index.ts"),
+      "@tantalar/plugin-sdk/public-agent": r("./packages/plugin-sdk/src/public-agent.ts"),
       "@tantalar/plugin-sdk": r("./packages/plugin-sdk/src/index.ts"),
       "@tantalar/testkit": r("./packages/testkit/src/index.ts"),
     },

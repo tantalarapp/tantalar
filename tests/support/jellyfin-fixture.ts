@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { boot, type Kernel } from "../../apps/server/src/kernel.js";
 import { mkdtempSync } from "./temp-directory.js";
 
@@ -66,6 +66,8 @@ export async function startJellyfinFixture(prefix: string): Promise<JellyfinFixt
     emby: { enabled: true, port: 0, host: "127.0.0.1", serverName: "Emby Den" },
     database: { dialect: "sqlite", sqlite: { path: join(dir, "jf.db") } },
   } });
+  vi.spyOn(kernel.container.resolve("dev.tantalar.capability.metadata-provider"), "invoke").mockImplementation(async (operation) =>
+    operation === "search" ? { candidates: [] } : operation === "revision" ? { revision: "fixture" } : { found: false });
   const control = await kernel.listen("127.0.0.1", 0);
   const jf = kernel.jellyfinAddress!;
   const emby = kernel.embyAddress!;

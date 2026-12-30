@@ -164,24 +164,22 @@ export function groupSeries<T extends Item>(items: readonly T[], files: Readonly
   };
   // Imported files join a managed show only from the same folder with the same
   // file title, e.g. an episode that the show's saved metadata does not list.
-  const managedItems: Array<{ item: T; key: string }> = [];
   const imported: T[] = [];
   for (const item of items) {
     if (item.kind !== "series") continue;
     const managed = MANAGED.exec(item.itemKey);
     if (!managed) { imported.push(item); continue; }
-    const key = `managed\0${managed[1]}`;
-    add(key, { item, season: Number(managed[2]), episode: Number(managed[3]), ...(managed[4] ? { episodeEnd: Number(managed[4]) } : {}) });
-    managedItems.push({ item, key });
+    add(`managed\0${managed[1]}`, { item, season: Number(managed[2]), episode: Number(managed[3]), ...(managed[4] ? { episodeEnd: Number(managed[4]) } : {}) });
   }
   if (imported.length > 0) {
     const managedAt = new Map<string, Set<string>>();
-    for (const { item, key } of managedItems) {
-      const at = place(item)?.at;
-      if (at) {
-        let keys = managedAt.get(at);
-        if (!keys) managedAt.set(at, keys = new Set());
-        keys.add(key);
+    for (const { key, members } of groups.values()) {
+      for (const { item } of members) {
+        const at = place(item)?.at;
+        if (!at) continue;
+        const keys = managedAt.get(at);
+        if (keys) keys.add(key);
+        else managedAt.set(at, new Set([key]));
       }
     }
     for (const item of imported) {

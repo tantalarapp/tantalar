@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Kysely } from "kysely";
 import { LibraryRepository, MediaCatalogRepository, migrate, openDatabase, type Db } from "@tantalar/db";
 import { EventBus } from "../apps/server/src/events.js";
@@ -107,6 +107,41 @@ describe("library scan eligibility", () => {
     expect(result).toMatchObject({ missingRemoved: 0, skipped: 2, errors: [] });
     expect(existsSync(join(lib.root, "Season 2/._S02E01.mp4"))).toBe(true);
     expect(existsSync(join(lib.root, "Season 5/S05E07-sample.mkv"))).toBe(true);
+  });
+
+  // The scan asks for the duration of the sample after it looked at all other files. Then the file or folder at `swapped` becomes a link.
+  it.each([
+    ["a file in the folder of the sample", "Show/Show - S01E02-sample.mkv", "Show/Show - S01E01.mkv", "Show/Show - S01E01.mkv"],
+    ["a file in a folder that the scan finished", "A/A - S01E02-sample.mkv", "Z/Z - S01E01.mkv", "Z/Z - S01E01.mkv"],
+    ["a folder that the scan finished", "A - S01E02-sample.mkv", "Z/Season 1/Z - S01E01.mkv", "Z/Season 1"],
+    ["the folder above it", "A - S01E02-sample.mkv", "Z/Season 1/Z - S01E01.mkv", "Z"],
+  ])("adds nothing when %s becomes a link during the scan", async (what, sample, episode, swapped) => {
+    const lib = await library(what, { [sample]: "clip", [episode]: "video", "Films/Film (2001).mkv": "video" });
+    const outside = join(directory, `outside, ${what}`), target = join(outside, episode);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, "private");
+    const service = new LibraryService({ bus: new EventBus(db), libraries: new LibraryRepository(db), mediaCatalog: catalog,
+      mediaDurationMs: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await rename(join(lib.root, swapped), join(outside, "moved away"));
+        await symlink(join(outside, swapped), join(lib.root, swapped));
+        return 60_000;
+      } });
+    expect(await service.rescan(lib.id)).toMatchObject({ discovered: 1, skipped: 2, errors: [] });
+    expect(await lib.paths()).toEqual(["Films/Film (2001).mkv"]);
+  });
+
+  it("adds nothing for a file that goes away during the scan", async () => {
+    const lib = await library("gone", { "A - S01E02-sample.mkv": "clip", "Z/Z - S01E01.mkv": "video" });
+    const service = new LibraryService({ bus: new EventBus(db), libraries: new LibraryRepository(db), mediaCatalog: catalog,
+      mediaDurationMs: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await rm(join(lib.root, "Z/Z - S01E01.mkv"));
+        return 60_000;
+      } });
+    const result = await service.rescan(lib.id);
+    expect(result.errors).toEqual([expect.stringMatching(/^Z\/Z - S01E01\.mkv: ENOENT/)]);
+    expect(await lib.paths()).toEqual([]);
   });
 
   it("keeps a row that was matched while the scan ran", async () => {

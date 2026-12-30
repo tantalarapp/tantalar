@@ -8,7 +8,7 @@ import type { ChildProcess } from "node:child_process";
 import type { PluginContext, PluginDefinition } from "@tantalar/plugin-sdk";
 
 const state = vi.hoisted(() => ({ plugin: undefined as PluginDefinition | undefined, spawn: vi.fn() }));
-vi.mock("@tantalar/plugin-sdk", () => ({ definePlugin: (definition: PluginDefinition) => definition,
+vi.mock("@tantalar/plugin-sdk", () => ({ definePlugin: (definition: PluginDefinition) => definition, revisionChanged: () => undefined,
   runPlugin: (definition: PluginDefinition) => { state.plugin = definition; } }));
 vi.mock("node:child_process", () => ({ spawn: state.spawn }));
 

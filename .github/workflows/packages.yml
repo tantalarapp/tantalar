@@ -4,6 +4,8 @@ name: Packages
 # and removes each one on its own system. It publishes nothing.
 # It runs as a part of a release, or by hand. It does not run for each push.
 on:
+  push:
+    branches: [main]
   workflow_call:
     secrets:
       APPLE_CERTIFICATE: { required: false }
@@ -24,7 +26,44 @@ permissions:
   contents: read
 
 jobs:
+  # Warms the desktop Rust cache on main so every v* release tag can restore it.
+  # GitHub Actions does not share caches across tags, only from the default branch.
+  rust-cache:
+    if: github.repository == 'tantalarapp/tantalar' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos, windows]
+    runs-on: ${{ matrix.system == 'macos' && 'macos-15' || 'windows-2025' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Read Rust version
+        id: rustc
+        run: echo "version=$(rustc --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Cache desktop Rust build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            packaging/desktop/target
+          key: desktop-rust-${{ runner.os }}-${{ steps.rustc.outputs.version }}-${{ hashFiles('packaging/desktop/Cargo.lock', 'packaging/desktop/Cargo.toml') }}
+      - name: Compile desktop binary on cache miss
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
+          node packaging/build-desktop.mjs --compile-only
+
   build:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -141,6 +180,18 @@ jobs:
             echo "APPLE_API_KEY=$API_KEY"
             echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/notary.p8"
           } >> "$GITHUB_ENV"
+      - name: Read Rust version
+        id: rustc
+        run: echo "version=$(rustc --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Restore desktop Rust build cache from main
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            packaging/desktop/target
+          key: desktop-rust-${{ runner.os }}-${{ steps.rustc.outputs.version }}-${{ hashFiles('packaging/desktop/Cargo.lock', 'packaging/desktop/Cargo.toml') }}
       - name: Build the app
         run: |
           if [ "$RUNNER_OS" = macOS ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
@@ -157,7 +208,7 @@ jobs:
             mkdir -p "button/$one"
             cp -r "packages/$SERVER" "button/$one/"
             node packaging/test-release.mjs patch "button/$one/$SERVER" button/key $([ "$one" = old ] || echo 999.0.0)
-            node packaging/build-desktop.mjs "button/$one"
+            node packaging/build-desktop.mjs --bundle-only --uncompressed "button/$one"
             rm -r "button/$one/$SERVER"
           done
           mkdir button/wrong-key button/older

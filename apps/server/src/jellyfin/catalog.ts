@@ -12,6 +12,7 @@ import { extname } from "node:path";
 import type { LibraryRecord, MediaCatalogRecord } from "@tantalar/db";
 import { customArtworkVersion } from "../managed-artwork.js";
 import { catalogIdentity } from "../catalog-identification.js";
+import { KeptLists } from "../kept-lists.js";
 import type { MediaProbeDetail } from "../media-probe.js";
 import type { LibraryArtworkVariant, TaggedImage } from "../movie-metadata.js";
 import { jellyfinItemId, naturalKeys } from "./ids.js";
@@ -25,8 +26,10 @@ export interface JellyfinServing {
   enrichItems?(
     items: Array<{ fileId: string; itemKey: string; kind?: string; versionId?: string }>,
     versionBadgeItemKeys?: ReadonlySet<string>,
-    options?: { includeEpisodes?: boolean },
+    options?: { includeEpisodes?: boolean; incomplete?: () => void },
   ): Promise<unknown[]>;
+  /** See `createListRevision`: while it is the same, the facts of each title are the same. */
+  listRevision?(): Promise<string | null>;
   artwork?(fileId: string, variant: LibraryArtworkVariant): Promise<TaggedImage>;
   itemArtwork?(itemKey: string, variant: LibraryArtworkVariant): Promise<TaggedImage>;
 }
@@ -406,36 +409,49 @@ export type LazyEnricher = (
   options?: { includeEpisodes?: boolean },
 ) => Promise<void>;
 
+/** The files that a viewer may see. All requests share them until a grant, a file, a watched mark or a title changes. */
+interface ViewerFiles {
+  readonly items: ReadonlyMap<string, ServingBrowseItem>;
+  readonly watched: readonly ServingBrowseItem[];
+  /** Filled on demand: the visible files of a node, and the titles that were enriched with and without episode details. */
+  readonly ofNode: Map<CatalogNode, CatalogFile[]>;
+  readonly withEpisodes: Map<string, Enrichment>;
+  readonly withoutEpisodes: Map<string, Enrichment>;
+  /** Do not share this any more: a failed read left facts out. */
+  readonly incomplete: () => void;
+}
+
+const viewerFiles = (items: readonly ServingBrowseItem[], incomplete = () => {}): ViewerFiles => ({
+  items: new Map(items.map((item) => [item.fileId, item])),
+  watched: items.filter((item) => item.watched === true),
+  ofNode: new Map(), withEpisodes: new Map(), withoutEpisodes: new Map(), incomplete,
+});
+
+/** A new item tree has new nodes, so it starts without kept files. */
+const keptViewerFiles = new WeakMap<CatalogStructure, KeptLists>();
+
 /** What one authenticated viewer may see. */
 export class ViewerCatalog {
-  readonly #filesCache = new Map<CatalogNode, CatalogFile[]>();
-  readonly #enricher?: LazyEnricher;
-  readonly #browseItems?: ReadonlyMap<string, ServingBrowseItem>;
-
   constructor(
     readonly structure: CatalogStructure,
-    readonly visibleFiles: ReadonlySet<string>,
     readonly allowedLibraries: ReadonlySet<string>,
-    readonly enrichment: Map<string, Enrichment>,
-    readonly progress: ReadonlyMap<string, UserProgress>,
     readonly probe: (fileId: string) => MediaProbeDetail | undefined,
-    enricher?: LazyEnricher,
-    browseItems?: ReadonlyMap<string, ServingBrowseItem>,
-  ) {
-    this.#enricher = enricher;
-    this.#browseItems = browseItems;
-  }
+    readonly shared: ViewerFiles = viewerFiles([]),
+    readonly progress: ReadonlyMap<string, UserProgress> = new Map(),
+    readonly enrichment: Map<string, Enrichment> = new Map(),
+    readonly enricher?: LazyEnricher,
+  ) {}
 
   /** Lazily enrich only the files needed to render the given nodes. */
   async ensureEnriched(
     nodes: readonly CatalogNode[],
     options: { allFiles?: boolean; includeEpisodes?: boolean } = {},
   ): Promise<void> {
-    if (!this.#enricher || nodes.length === 0) return;
+    if (!this.enricher || nodes.length === 0) return;
     const needed = new Map<string, ServingBrowseItem>();
     const addFile = (file: CatalogFile | undefined, kind: "movie" | "series") => {
       if (!file || this.enrichment.has(file.fileId) || needed.has(file.fileId)) return;
-      const original = this.#browseItems?.get(file.fileId);
+      const original = this.shared.items.get(file.fileId);
       needed.set(file.fileId, original ?? { fileId: file.fileId, itemKey: file.itemKey, kind, versionId: file.versionId });
     };
     for (let i = 0; i < nodes.length; i++) {
@@ -452,7 +468,7 @@ export class ViewerCatalog {
       else if (node.type === "Season") addFile(this.files(node.series)[0], "series");
     }
     if (needed.size === 0) return;
-    await this.#enricher([...needed.values()], { includeEpisodes: options.includeEpisodes });
+    await this.enricher([...needed.values()], { includeEpisodes: options.includeEpisodes });
   }
 
   get views(): ViewNode[] {
@@ -461,16 +477,10 @@ export class ViewerCatalog {
 
   /** Visible files of a node, primary (lowest fileId) first. */
   files(node: CatalogNode): CatalogFile[] {
-    let cached = this.#filesCache.get(node);
-    if (!cached) {
-      cached = [];
-      for (let i = 0; i < node.files.length; i++) {
-        const file = node.files[i]!;
-        if (this.visibleFiles.has(file.fileId) && this.allowedLibraries.has(file.libraryId)) cached.push(file);
-      }
-      this.#filesCache.set(node, cached);
-    }
-    return cached;
+    const { items, ofNode } = this.shared;
+    let files = ofNode.get(node);
+    if (!files) ofNode.set(node, files = node.files.filter((file) => items.has(file.fileId) && this.allowedLibraries.has(file.libraryId)));
+    return files;
   }
 
   visible(node: CatalogNode): boolean {
@@ -561,115 +571,89 @@ export async function buildViewerCatalog(
 ): Promise<ViewerCatalog> {
   const structure = await getStructure(idKey, source);
   const serving = source.serving();
-  if (!serving) return new ViewerCatalog(structure, new Set(), new Set(), new Map(), new Map(), source.probe);
+  if (!serving) return new ViewerCatalog(structure, new Set(), source.probe);
   const libraryIds = [...await serving.resolveLibraryAccess(viewer.userId, viewer.isAdmin)];
   const allowed = new Set(libraryIds);
-  if (options.viewsOnly) {
-    return new ViewerCatalog(structure, new Set(), allowed, new Map(), new Map(), source.probe);
-  }
-  await serving.invoke("set-viewer", { userId: viewer.userId, libraries: libraryIds });
-
-  const enrichment = new Map<string, Enrichment>();
-  const lazyEnricher: LazyEnricher | undefined = serving.enrichItems
-    ? async (toEnrich, enrichOpts) => {
-        if (toEnrich.length === 0) return;
-        try {
-          const enriched = await serving.enrichItems!(toEnrich, undefined, enrichOpts);
-          for (const value of enriched) {
-            const item = value as Enrichment & { fileId?: string };
-            if (typeof item.fileId === "string") enrichment.set(item.fileId, item);
-          }
-        } catch {
-          // Metadata outages leave items browsable with catalog facts only.
-        }
-      }
-    : undefined;
+  if (options.viewsOnly) return new ViewerCatalog(structure, allowed, source.probe);
+  const granted = await serving.invoke("set-viewer", { userId: viewer.userId, libraries: libraryIds }) as { revision?: unknown } | null | undefined;
 
   // Fast targeted path when looking up a single leaf item (or any item without progress).
   const targetNode = options.targetId
     ? (structure.byId.get(options.targetId) ?? structure.byMediaSourceId.get(options.targetId)?.node)
     : undefined;
-  const canTarget = targetNode !== undefined && (
-    targetNode.type === "Movie"
-    || targetNode.type === "Episode"
-    || options.progress === false
-  );
-  if (options.targetId && !targetNode) {
-    return new ViewerCatalog(structure, new Set(), allowed, enrichment, new Map(), source.probe, lazyEnricher);
-  }
+  if (options.targetId && !targetNode) return new ViewerCatalog(structure, allowed, source.probe);
+  const authorized = (items: ServingBrowseItem[] | undefined) =>
+    (items ?? []).filter((item) => typeof item.libraryId === "string" && allowed.has(item.libraryId));
 
-  let items: ServingBrowseItem[] | null = null;
-  if (canTarget && targetNode && targetNode.type !== "CollectionFolder") {
-    const candidateFiles = new Set<string>();
-    for (const file of targetNode.files) {
-      if (allowed.has(file.libraryId)) candidateFiles.add(file.fileId);
-    }
-    if (candidateFiles.size === 0) {
-      return new ViewerCatalog(structure, new Set(), allowed, enrichment, new Map(), source.probe, lazyEnricher);
-    }
+  let files: ViewerFiles | undefined;
+  if (targetNode && targetNode.type !== "CollectionFolder"
+    && (targetNode.type === "Movie" || targetNode.type === "Episode" || options.progress === false)) {
+    const candidateFiles = new Set(targetNode.files.filter((file) => allowed.has(file.libraryId)).map((file) => file.fileId));
+    if (candidateFiles.size === 0) return new ViewerCatalog(structure, allowed, source.probe);
     // Include one sibling file of the series for unmanaged episodes in a managed series so SeriesName enriches.
-    if (targetNode.type === "Episode" && targetNode.season.series.files.length > 0) {
-      const primary = targetNode.season.series.files.find((f) => allowed.has(f.libraryId));
-      if (primary) candidateFiles.add(primary.fileId);
-    }
-    try {
-      const lookupRes = await serving.invoke("lookup", { userId: viewer.userId, fileIds: [...candidateFiles] }) as {
-        items?: ServingBrowseItem[];
-      } | null;
-      if (lookupRes && Array.isArray(lookupRes.items)) {
-        items = lookupRes.items.filter((item) => typeof item.libraryId === "string" && allowed.has(item.libraryId));
-      }
-    } catch {
-      // Custom/mock serving providers without `lookup` fall back to full `browse`.
-    }
+    const sibling = targetNode.type === "Episode" ? targetNode.season.series.files.find((file) => allowed.has(file.libraryId)) : undefined;
+    if (sibling) candidateFiles.add(sibling.fileId);
+    // Custom/mock serving providers without `lookup` fall back to full `browse`.
+    const found = await serving.invoke("lookup", { userId: viewer.userId, fileIds: [...candidateFiles] })
+      .catch(() => null) as { items?: ServingBrowseItem[] } | null;
+    if (Array.isArray(found?.items)) files = viewerFiles(authorized(found.items));
   }
-
-  if (items === null) {
-    const browse = await serving.invoke("browse", { userId: viewer.userId }) as {
-      items?: ServingBrowseItem[];
-    };
-    items = (browse.items ?? []).filter((item) => typeof item.libraryId === "string" && allowed.has(item.libraryId));
-  }
-  const visible = new Set<string>();
-  const browseItemsByFileId = new Map<string, ServingBrowseItem>();
-  for (const item of items) {
-    visible.add(item.fileId);
-    browseItemsByFileId.set(item.fileId, item);
-  }
-
-  if (options.enrich !== false && lazyEnricher && items.length > 0) {
-    await lazyEnricher(items);
-  }
-
-  const progress = new Map<string, UserProgress>();
-  if (options.progress === false) {
-    return new ViewerCatalog(structure, visible, allowed, enrichment, progress, source.probe, lazyEnricher, browseItemsByFileId);
-  }
-
-  // Always use viewer-wide history so reassigned movie files keep progress strictly on their owning title.
-  const history = await serving.invoke("history", { userId: viewer.userId }).catch(() => ({ history: [] })) as {
-    history?: Array<Partial<UserProgress> & { fileId?: string }>;
-  };
-  for (const point of history.history ?? []) {
-    if (typeof point.fileId !== "string" || !visible.has(point.fileId)) continue;
-    progress.set(point.fileId, {
-      positionMs: Number(point.positionMs) || 0,
-      durationMs: Number(point.durationMs) || 0,
-      completed: point.completed === true,
-      lastWatchedAt: typeof point.lastWatchedAt === "string" ? point.lastWatchedAt : "",
+  if (!files) {
+    let kept = keptViewerFiles.get(structure);
+    if (!kept) keptViewerFiles.set(structure, kept = new KeptLists());
+    // Read every revision before the first input. A later change then has another revision.
+    const inputs = typeof granted?.revision === "string" ? await serving.listRevision?.() : undefined;
+    files = await kept.get(viewer.userId, inputs ? `${String(granted!.revision)}|${inputs}` : null, "files", async (incomplete) => {
+      const browse = await serving.invoke("browse", { userId: viewer.userId }) as { items?: ServingBrowseItem[] };
+      return viewerFiles(authorized(browse.items), incomplete);
     });
   }
-  // Watched state from serving wins over the position, so a manual mark, a
-  // manual unwatch and a rewatch in progress all report the viewer's choice.
-  const withProgress = new Set(items.filter((item) => progress.has(item.fileId)).map((item) => item.itemKey));
-  for (const item of items) {
-    if (typeof item.watched !== "boolean") continue;
-    const point = progress.get(item.fileId);
-    if (point) point.completed = item.watched;
-    // Another version's saved position already carries the title's state.
-    else if (item.watched && !withProgress.has(item.itemKey)) {
+
+  const enrichment = new Map<string, Enrichment>();
+  const { items, watched, withEpisodes, withoutEpisodes, incomplete } = files;
+  const enricher: LazyEnricher | undefined = serving.enrichItems && (async (wanted, enrichOptions) => {
+    const known = enrichOptions?.includeEpisodes === false ? withoutEpisodes : withEpisodes;
+    const missing = wanted.filter((item) => !known.has(item.fileId));
+    try {
+      const enriched = missing.length ? await serving.enrichItems!(missing, undefined, { ...enrichOptions, incomplete }) : [];
+      for (const value of enriched as Array<Enrichment & { fileId?: string }>) {
+        if (typeof value.fileId === "string") known.set(value.fileId, value);
+      }
+    } catch {
+      // Metadata outages leave items browsable with catalog facts only.
+    }
+    for (const { fileId } of wanted) {
+      const facts = known.get(fileId);
+      if (facts) enrichment.set(fileId, facts);
+    }
+  });
+  if (options.enrich !== false && items.size > 0) await enricher?.([...items.values()]);
+
+  const progress = new Map<string, UserProgress>();
+  if (options.progress !== false) {
+    // Always use viewer-wide history so reassigned movie files keep progress strictly on their owning title.
+    const { history } = await serving.invoke("history", { userId: viewer.userId }).catch(() => ({})) as {
+      history?: Array<Partial<UserProgress> & { fileId?: string }>;
+    };
+    const withProgress = new Set<string>();
+    for (const point of history ?? []) {
+      const item = typeof point.fileId === "string" ? items.get(point.fileId) : undefined;
+      if (!item) continue;
+      withProgress.add(item.itemKey);
+      progress.set(item.fileId, {
+        positionMs: Number(point.positionMs) || 0,
+        durationMs: Number(point.durationMs) || 0,
+        // Watched state from serving wins over the position, so a manual mark, a
+        // manual unwatch and a rewatch in progress all report the viewer's choice.
+        completed: typeof item.watched === "boolean" ? item.watched : point.completed === true,
+        lastWatchedAt: typeof point.lastWatchedAt === "string" ? point.lastWatchedAt : "",
+      });
+    }
+    for (const item of watched) {
+      // Another version's saved position already carries the title's state.
+      if (withProgress.has(item.itemKey)) continue;
       progress.set(item.fileId, { positionMs: 0, durationMs: 0, completed: true, lastWatchedAt: typeof item.watchedAt === "string" ? item.watchedAt : "" });
     }
   }
-  return new ViewerCatalog(structure, visible, allowed, enrichment, progress, source.probe, lazyEnricher, browseItemsByFileId);
+  return new ViewerCatalog(structure, allowed, source.probe, files, progress, enrichment, enricher);
 }

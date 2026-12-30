@@ -33,16 +33,16 @@ import { deliverWebhook } from "dev.tantalar.plugin.webhook/delivery";
 import { createMovieMetadataService } from "./movie-metadata.js";
 import { KeptLists, MEDIA_TAGS_OWNER } from "./kept-lists.js";
 import { ArtworkUploadError, customArtworkVersion, MANAGED_ARTWORK_BASE64_LENGTH, ManagedArtworkStore, normalizeManagedArtwork, versionedArtworkUrl } from "./managed-artwork.js";
-import { readFile, stat, statfs } from "node:fs/promises";
+import { readFile, statfs } from "node:fs/promises";
 import { freemem, loadavg, totalmem } from "node:os";
 import { getVersionMetadata } from "./version.js";
 import { createGpuMonitor } from "./gpu-monitor.js";
 import { polledFfmpegProbe, probeFfmpeg } from "./ffmpeg-command.js";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { sql, type Kysely } from "kysely";
 import { DownloadJobStore, LibraryRepository, currentSpaceWait, importFailure, isReplaceable, ReleaseDecisionStore, PluginDocumentStore, humanReason, jsonText, type Db } from "@tantalar/db";
-import { API_KEY_SCOPES, type ApiKeyScope, uuidv7, EventTypes, SPACE_WAIT_WARNING_PREFIX, parseEpisodeItemKey, isDownloadClientError, validateDownloadRequest, validateDownloadStatus, type BrowserCapabilities, type MediaMetadataSnapshot, type DownloadJobRecord, type DownloadStatus, type PlaybackPolicy, type QualityProfile } from "@tantalar/contracts";
+import { API_KEY_SCOPES, type ApiKeyScope, uuidv7, EventTypes, SPACE_WAIT_WARNING_PREFIX, parseEpisodeItemKey, isDownloadClientError, validateDownloadRequest, type BrowserCapabilities, type MediaMetadataSnapshot, type DownloadJobRecord, type DownloadStatus, type PlaybackPolicy, type QualityProfile } from "@tantalar/contracts";
 import { API_KEY_PREFIX, AuthService, type Role } from "./auth.js";
 import { getInternalApiKey } from "./internal-api-key.js";
 import type { Supervisor } from "./supervisor.js";
@@ -1214,9 +1214,10 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
   const managedTitles = async (incomplete: () => void) => {
     const { movies, series } = await managedRecords();
     // One read for all titles. A call for each title took seconds with a large library.
-    const [tags, movieSnapshot, seriesSnapshot] = await Promise.all([allTags(), savedSnapshots("movie", movies, incomplete), savedSnapshots("series", series, incomplete)]);
-    const movieItems = movies.map(item => ({ item, tags: tags.get(`movie:${String(item.movieId)}`) ?? [], snapshot: movieSnapshot(item) }));
-    const seriesItems = series.map(item => ({ item, tags: tags.get(`series:${String(item.seriesId)}`) ?? [], snapshot: seriesSnapshot(item) }));
+    const records = [...movies.map(record => ({ kind: "movie" as const, record })), ...series.map(record => ({ kind: "series" as const, record }))];
+    const [tags, snapshotOf] = await Promise.all([allTags(), savedSnapshots(records, incomplete)]);
+    const movieItems = movies.map(item => ({ item, tags: tags.get(`movie:${String(item.movieId)}`) ?? [], snapshot: snapshotOf("movie", item) }));
+    const seriesItems = series.map(item => ({ item, tags: tags.get(`series:${String(item.seriesId)}`) ?? [], snapshot: snapshotOf("series", item) }));
     const localFiles = await db.selectFrom("media_catalog").select(["fileId", "itemKey", "quality", "libraryId"]).execute();
     const custom = await managedArtwork.versions();
     const fileCounts = new Map<string, number>();
@@ -3780,6 +3781,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
   app.get("/api/v1/system/diagnostics", async (request: Req, reply: any) => {
     const admin = await requireAdmin(request, reply);
     if (!admin) return;
+    const ffmpeg = polledFfmpegProbe("availability");
     const plugins = deps.supervisor.list().map((p) => ({
       id: p.manifest.id,
       version: p.manifest.version,
@@ -3911,7 +3913,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     const hostFreeMemory = freemem();
     const hostLoad = deps.systemLoad?.snapshot();
     const readiness = deps.readiness?.();
-    const ffmpegProbe = await probeFfmpeg("availability");
+    const ffmpegProbe = await ffmpeg;
     let activeStreams: number | null = null;
     let activeTranscodes: number | null = null;
     let activePlaybackReason: string | null = null;

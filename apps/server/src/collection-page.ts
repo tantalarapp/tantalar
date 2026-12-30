@@ -60,49 +60,30 @@ export function orderCollection<T>(items: readonly T[], query: Record<string, un
   const text = (value: unknown) => value == null ? "" : String(value).toLocaleLowerCase();
   const search = text(query.search).trim();
   const matches = searchMatcher(search);
-  const activeFilters: Array<readonly [(item: T) => unknown, string]> = [];
+  const activeFilters: Array<(item: T) => boolean> = [];
   for (const [id, get] of Object.entries(fields)) {
     const filter = query[`filter_${id}`];
-    if (filter) activeFilters.push([get, text(filter)]);
+    if (!filter) continue;
+    const wanted = text(filter);
+    // Many rows share few values, so each distinct one is compared one time.
+    const compared = new Map<unknown, boolean>();
+    const isWanted = (value: unknown) => {
+      let same = compared.get(value);
+      if (same === undefined) compared.set(value, same = text(value) === wanted);
+      return same;
+    };
+    activeFilters.push(item => {
+      const value = get(item);
+      return Array.isArray(value) ? value.some(isWanted) : isWanted(value);
+    });
   }
   const getters = search ? Object.entries(fields).filter(([id]) => !options.filterOnly?.includes(id)).map(([, get]) => get) : [];
-  let filtered: T[];
-  if (activeFilters.length === 0 && !search) {
-    filtered = [...items];
-  } else {
-    const keepFiltered = (matcher: ((value: unknown) => boolean) | null): T[] => {
-      const out: T[] = [];
-      outer: for (let i = 0; i < items.length; i++) {
-        const item = items[i]!;
-        for (let f = 0; f < activeFilters.length; f++) {
-          const [get, want] = activeFilters[f]!;
-          const value = get(item);
-          if (Array.isArray(value)) {
-            let matched = false;
-            for (let j = 0; j < value.length; j++) {
-              if (text(value[j]) === want) { matched = true; break; }
-            }
-            if (!matched) continue outer;
-          } else if (text(value) !== want) {
-            continue outer;
-          }
-        }
-        if (matcher) {
-          let matched = false;
-          for (let g = 0; g < getters.length; g++) {
-            if (matcher(getters[g]!(item))) { matched = true; break; }
-          }
-          if (!matched) continue outer;
-        }
-        out.push(item);
-      }
-      return out;
-    };
-    filtered = keepFiltered(search ? matches : null);
-    if (search && options.fuzzy && filtered.length === 0) {
-      const fuzzy = fuzzyMatcher(search);
-      if (fuzzy) filtered = keepFiltered(fuzzy);
-    }
+  const chosen = items.filter(item => activeFilters.every(keeps => keeps(item)));
+  const found = (matcher: (value: unknown) => boolean) => chosen.filter(item => getters.some(get => matcher(get(item))));
+  let filtered = search ? found(matches) : chosen;
+  if (search && options.fuzzy && filtered.length === 0) {
+    const fuzzy = fuzzyMatcher(search);
+    if (fuzzy) filtered = found(fuzzy);
   }
   const sortId = typeof query.sort === "string" && Object.hasOwn(fields, query.sort) ? query.sort : options.index && fields.title ? "title" : undefined;
   const sort = sortId ? fields[sortId] : undefined;
@@ -138,8 +119,10 @@ const FOLDED: Record<string, string> = { "Æ": "A", "Ð": "D", "Đ": "D", "Ł": 
 
 /** The first letter of a title as A–Z after accent folding, or "#" for any other initial. */
 export function titleInitial(title: unknown): string {
+  const text = String(title ?? "");
+  if (/^[a-z]/i.test(text)) return text.charAt(0).toUpperCase();
   // "ß" upper-cases to "SS", so take the first character again.
-  const first = String(title ?? "").trim().normalize("NFD").charAt(0).toUpperCase().charAt(0);
+  const first = text.trim().charAt(0).normalize("NFD").charAt(0).toUpperCase().charAt(0);
   const letter = FOLDED[first] ?? first;
   return letter >= "A" && letter <= "Z" ? letter : "#";
 }
@@ -162,13 +145,25 @@ export function filterByWatched<T extends Record<string, unknown>>(items: readon
   return items.filter(item => (item.watched === true) === (wanted === "watched"));
 }
 
+const ratingTexts = new Map<number, string>();
+
+/** A rating with one decimal. Titles share few ratings, and the text of a number is slow to make. */
+function ratingText(rating: number): string {
+  let known = ratingTexts.get(rating);
+  if (known === undefined) {
+    if (ratingTexts.size >= 10_000) ratingTexts.clear();
+    ratingTexts.set(rating, known = rating.toFixed(1));
+  }
+  return known;
+}
+
 export const mediaCollectionFields: Record<string, (item: Record<string, unknown>) => unknown> = {
   title: item => item.title,
   kind: item => item.kind,
   year: item => item.year,
   rating: item => {
     const snapshot = item.metadataSnapshot as Record<string, unknown> | undefined;
-    return typeof snapshot?.rating === "number" && Number(snapshot.voteCount) > 0 ? snapshot.rating.toFixed(1) : null;
+    return typeof snapshot?.rating === "number" && Number(snapshot.voteCount) > 0 ? ratingText(snapshot.rating) : null;
   },
   certification: item => (item.metadataSnapshot as Record<string, unknown> | undefined)?.certification,
   actors: item => (item.metadataSnapshot as Record<string, unknown> | undefined)?.actors,
@@ -177,27 +172,21 @@ export const mediaCollectionFields: Record<string, (item: Record<string, unknown
   qualityProfile: item => item.qualityProfile,
 };
 export function collectionFacets<T>(items: readonly T[], fields: Record<string, (item: T) => unknown>) {
-  const entries = Object.entries(fields).filter(([id]) => id !== "title");
-  const sets = entries.map(() => new Set<string>());
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i]!;
-    for (let f = 0; f < entries.length; f++) {
-      const value = entries[f]![1](item);
-      if (value === null || value === undefined || value === "") continue;
-      const set = sets[f]!;
-      if (Array.isArray(value)) {
-        for (let j = 0; j < value.length; j++) {
-          const v = value[j];
-          if (v !== null && v !== undefined && v !== "") set.add(String(v));
-        }
-      } else {
-        set.add(String(value));
-      }
-    }
-  }
   const out: Record<string, string[]> = {};
-  for (let f = 0; f < entries.length; f++) {
-    out[entries[f]![0]] = [...sets[f]!].sort(numericCollator.compare);
+  for (const [id, get] of Object.entries(fields)) {
+    if (id === "title") continue;
+    const values = new Set<unknown>();
+    let last: unknown;
+    for (const item of items) {
+      const value = get(item);
+      // The episodes of a show follow each other and share their lists.
+      if (value === last) continue;
+      last = value;
+      if (Array.isArray(value)) for (const one of value) values.add(one);
+      else values.add(value);
+    }
+    const texts = new Set([...values].filter(value => value !== null && value !== undefined && value !== "").map(String));
+    out[id] = [...texts].sort(numericCollator.compare);
   }
   return out;
 }

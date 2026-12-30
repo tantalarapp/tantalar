@@ -32,7 +32,7 @@ export async function upcomingReleases(
   const dated: Dated[] = [];
   if (!container.hasProviders(MOVIES) && !container.hasProviders(SERIES)) throw new Error("no provider of monitored titles");
   if (container.hasProviders(MOVIES)) {
-    const { movies } = await container.resolve(MOVIES).invoke("list-movies", {}) as {
+    const { movies } = await container.resolve(MOVIES).invoke("list-movies", { availableFrom: from }) as {
       movies: Array<{ movieId: string; title: string; monitored: boolean; availableAt?: string; destinationLibraryId?: string }>;
     };
     for (const movie of movies) {

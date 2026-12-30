@@ -26,6 +26,7 @@ import {
 import { lstat, mkdir, readFile, truncate } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import * as zlib from "node:zlib";
+import { decodeYencSimd } from "./yenc-simd.js";
 import { isVideoFile, type DownloadAvailability, type ExtractionFailureCode } from "@tantalar/contracts";
 
 // ---- yEnc ---------------------------------------------------------------------
@@ -35,23 +36,44 @@ const YEND_CRC_RE = /(?:^|\s)crc32=([0-9a-fA-F]{8})(?:\s|$)/;
 const YEND_PCRC_RE = /pcrc32=([0-9a-fA-F]{8})/;
 const YEND_SIZE_RE = /(?:^|\s)size=(\d+)(?:\s|$)/;
 
-/** Tight inner yEnc data decoder — kept separate so V8 TurboFan compiles it without deopt. */
-function decodeYencData(buf: Buffer, start: number, end: number, out: Buffer, outOffset: number): number {
+/** Bit 7 of a byte is set when one of the bytes in `x` is zero. The bytes above it can be wrong, so test only for zero. */
+const zeroByte = (x: number): number => (x - 0x01010101) & ~x & 0x80808080;
+
+/**
+ * Decode the data lines from `start` to `end` into `out`, and return the end offset. Four bytes at a time,
+ * until one of them is an escape or a line end. `out` has a place for each byte of `buf`.
+ * Only processors without SIMD use this.
+ */
+export function decodeYencWords(buf: Buffer, start: number, end: number, out: Buffer, outOffset: number): number {
+  const source = new DataView(buf.buffer, buf.byteOffset, buf.length);
+  const target = new DataView(out.buffer, out.byteOffset, out.length);
   let outLength = outOffset;
   let i = start;
   while (i < end) {
-    const c = buf[i++]!;
-    if (c === 61 /* '=' */) {
-      if (i >= end || buf[i] === 10 || buf[i] === 13) {
-        throw new Error("invalid truncated yEnc escape");
+    while (i <= end - 4) {
+      const x = source.getInt32(i, true);
+      if (zeroByte(x ^ 0x3d3d3d3d) | zeroByte(x ^ 0x0d0d0d0d) | zeroByte(x ^ 0x0a0a0a0a)) break;
+      // Subtract 42 from each byte. No byte borrows from the next one, because its top bit is set first and corrected after.
+      target.setInt32(outLength, ((x | 0x80808080) - 0x2a2a2a2a) ^ (~x & 0x80808080), true);
+      i += 4;
+      outLength += 4;
+    }
+    for (const next = Math.min(i + 4, end); i < next;) {
+      const c = buf[i++]!;
+      if (c === 61 /* '=' */) {
+        if (i >= end || buf[i] === 10 || buf[i] === 13) {
+          throw new Error("invalid truncated yEnc escape");
+        }
+        out[outLength++] = buf[i++]! - 106;
+      } else if (c !== 10 && c !== 13) {
+        out[outLength++] = c - 42;
       }
-      out[outLength++] = (buf[i++]! - 106) & 0xff;
-    } else if (c !== 10 && c !== 13) {
-      out[outLength++] = (c - 42) & 0xff;
     }
   }
   return outLength;
 }
+
+const decodeYencData = decodeYencSimd ?? decodeYencWords;
 
 /**
  * Decode a yEnc-encoded body (string or raw latin1 Buffer). yEnc escapes
@@ -186,6 +208,8 @@ export interface ParsedNzb {
 const XML_ENTITY_RE = /&(?:#(\d+)|#x([0-9a-fA-F]+)|quot|apos|lt|gt|amp);/g;
 const ATTR_BYTES_RE = /(?:^|\s)bytes="([^"]*)"/;
 const ATTR_NUMBER_RE = /(?:^|\s)number="([^"]*)"/;
+/** A segment as almost every NZB writes it. One search then reads all three values. */
+const USUAL_SEGMENT = /\s*<segment bytes="(\d+)" number="(\d+)">([^<&\s\0]+)<\/segment>/y;
 
 function decodeXmlText(value: string): string {
   if (!value.includes("&")) return value;
@@ -274,33 +298,44 @@ export function parseNzb(xml: string): ParsedNzb {
     let g: RegExpExecArray | null;
     while ((g = groupRe.exec(file.body)) !== null) groups.push(g[1]!.trim());
     const segments: { bytes: number; number: number; messageId: string }[] = [];
-    const seenNumbers = new Set<number>();
+    // Rising numbers cannot repeat, so the set exists only after a number that does not rise.
+    let seenNumbers: Set<number> | undefined;
     let prevNumber = -1;
-    let sorted = true;
     // A damaged segment also matches, without an id, so the search never reads its text again.
     const segRe = /<segment\b([^>]*)(?:$|>(?:([^<]+)<\/segment>)?)/g;
     let s: RegExpExecArray | null;
-    while ((s = segRe.exec(file.body)) !== null) {
-      if (!s[2]) continue;
-      const bytes = Number(xmlAttribute(s[1]!, ATTR_BYTES_RE));
-      const number = Number(xmlAttribute(s[1]!, ATTR_NUMBER_RE));
-      const messageId = decodeXmlText(s[2]).trim();
+    for (;;) {
+      USUAL_SEGMENT.lastIndex = segRe.lastIndex;
+      const usual = USUAL_SEGMENT.exec(file.body);
+      let bytes: number, number: number, messageId: string;
+      if (usual) {
+        segRe.lastIndex = USUAL_SEGMENT.lastIndex;
+        bytes = Number(usual[1]);
+        number = Number(usual[2]);
+        messageId = usual[3]!;
+      } else {
+        if ((s = segRe.exec(file.body)) === null) break;
+        if (!s[2]) continue;
+        bytes = Number(xmlAttribute(s[1]!, ATTR_BYTES_RE));
+        number = Number(xmlAttribute(s[1]!, ATTR_NUMBER_RE));
+        messageId = decodeXmlText(s[2]).trim();
+      }
       if (!Number.isSafeInteger(bytes) || bytes < 1 || !Number.isSafeInteger(number) || number < 1) {
         throw new Error(`nzb file "${subject}" contains invalid segment metadata`);
       }
       if (messageId.length === 0 || messageId.length > 998 || /[\0\r\n]/.test(messageId)) {
         throw new Error(`nzb file "${subject}" contains an invalid message id`);
       }
-      if (seenNumbers.has(number)) {
+      if (number <= prevNumber) seenNumbers ??= new Set(segments.map(segment => segment.number));
+      if (seenNumbers?.has(number)) {
         throw new Error(`nzb file "${subject}" contains duplicate segment numbers`);
       }
-      seenNumbers.add(number);
-      if (number < prevNumber) sorted = false;
+      seenNumbers?.add(number);
       prevNumber = number;
       segments.push({ bytes, number, messageId });
     }
     if (segments.length === 0) throw new Error(`nzb file "${subject}" has no segments`);
-    if (!sorted) segments.sort((a, b) => a.number - b.number);
+    if (seenNumbers) segments.sort((a, b) => a.number - b.number);
     files.push({ subject, fileName, groups, segments });
   }
   if (files.length === 0) throw new Error("nzb contains no files");

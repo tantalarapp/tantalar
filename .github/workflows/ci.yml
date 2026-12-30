@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -54,11 +54,33 @@ jobs:
         run: pnpm run typecheck
 
       - name: Test (SQLite)
-        run: pnpm exec vitest run --no-file-parallelism --shard=${{ matrix.shard }}/2
+        run: pnpm exec vitest run --no-file-parallelism --shard=${{ matrix.shard }}/4
 
-      # Only these files read the PostgreSQL address. The other files would repeat the SQLite run.
+  # Runs in parallel with the SQLite shards. Only files that read TEST_POSTGRES_URL run here.
+  server-postgres:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: External media tools for integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg xz-utils
+          node packaging/tools.mjs "$RUNNER_TEMP/tools" 7zip par2
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+
+      - name: Typecheck and build
+        run: pnpm run typecheck
+
       - name: Test (PostgreSQL)
-        if: matrix.shard == 1
         run: |
           sudo systemctl start postgresql@16-main || sudo systemctl start postgresql
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';" -c "CREATE DATABASE tantalar_ci;"
@@ -88,7 +110,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -102,7 +124,7 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
 
       - name: Playwright
-        run: TANTALAR_E2E_FFMPEG=ffmpeg pnpm exec playwright test --workers=1 --shard=${{ matrix.shard }}/2
+        run: TANTALAR_E2E_FFMPEG=ffmpeg pnpm exec playwright test --workers=1 --shard=${{ matrix.shard }}/3
 
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -134,7 +156,7 @@ jobs:
     # A release builds and tests its own images, more thoroughly.
     if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
-    needs: [server, web, browser]
+    needs: [server, server-postgres, web, browser]
     permissions:
       contents: read
     steps:

@@ -31,10 +31,6 @@ const manifest = validateManifest({
   entry: { command: "node dist/plugin.js" },
 });
 
-function loadConfig(): Record<string, unknown> {
-  return JSON.parse(process.env["TANTALAR_PLUGIN_CONFIG"] ?? "{}") as Record<string, unknown>;
-}
-
 /** Declared host patterns, e.g. ["tracker.fixture.invalid"]. Config-driven. */
 let hostPatterns: string[] = ["tracker.fixture.invalid"];
 /** Seed goal: ratio 1.0 or 60 minutes, whichever first (config-overridable). */

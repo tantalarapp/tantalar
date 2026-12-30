@@ -422,19 +422,10 @@ export function validateManifest(input: unknown): PluginManifest {
   return m as unknown as PluginManifest;
 }
 
-/** UUIDv7 generator (ADR-0008). */
+/** UUIDv7 generator (ADR-0008): the time, then the random part of a version 4 UUID. Not for a page without HTTPS, which has no `randomUUID`. */
 export function uuidv7(now: number = Date.now()): string {
-  const ts = BigInt(now);
-  const bytes = new Uint8Array(16);
-  // 48-bit big-endian unix ms
-  for (let i = 5; i >= 0; i--) {
-    bytes[i] = Number((ts >> BigInt(8 * (5 - i))) & 0xffn);
-  }
-  crypto.getRandomValues(bytes.subarray(6));
-  bytes[6] = ((bytes[6] as number) & 0x0f) | 0x70; // version 7
-  bytes[8] = ((bytes[8] as number) & 0x3f) | 0x80; // variant
-  const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  const time = now.toString(16).padStart(12, "0");
+  return `${time.slice(0, 8)}-${time.slice(8)}-7${crypto.randomUUID().slice(15)}`;
 }
 
 // ---- Download-client schemas ---------------------------------------

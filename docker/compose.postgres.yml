@@ -7,10 +7,10 @@ services:
       context: ..
       dockerfile: Dockerfile
       args:
-        TANTALAR_BUILD_VERSION: ${TANTALAR_IMAGE_TAG:-0.1.0-alpha.20261230.1426}
+        TANTALAR_BUILD_VERSION: ${TANTALAR_IMAGE_TAG:-0.1.0-alpha.20261230.1465}
         TANTALAR_BUILD_REVISION: ${TANTALAR_BUILD_REVISION:-}
         TANTALAR_BUILD_DATE: ${TANTALAR_BUILD_DATE:-}
-    image: tantalar:${TANTALAR_IMAGE_TAG:-0.1.0-alpha.20261230.1426}
+    image: tantalar:${TANTALAR_IMAGE_TAG:-0.1.0-alpha.20261230.1465}
     ports:
       - "8790:8790"
     environment:

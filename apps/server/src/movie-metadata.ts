@@ -1,20 +1,11 @@
 import { createHash } from "node:crypto";
-import { parseEpisodeItemKey, type EpisodeMetadata, type MediaCastMember, type MediaMetadataSnapshot } from "@tantalar/contracts";
+import { parseEpisodeItemKey, type EpisodeItemKey, type EpisodeMetadata, type MediaCastMember, type MediaMetadataSnapshot } from "@tantalar/contracts";
 import type { ServiceContainer } from "./container.js";
 import type { Kysely } from "kysely";
 import type { Db } from "@tantalar/db";
+import { createFileQuality, KeptAnswers, keptSetting } from "./kept-lists.js";
 import { VersionProfiles } from "./version-profiles.js";
 import { customArtworkVersion, ManagedArtworkStore, versionedArtworkUrl, type ArtworkVariant } from "./managed-artwork.js";
-
-/**
- * Catalog quality for the given files. A small page reads only its own rows;
- * a full browse keeps one table read instead of thousands of bound values.
- */
-export async function catalogQuality(db: Kysely<Db>, fileIds: readonly string[]): Promise<Array<{ fileId: string; quality: string }>> {
-  if (fileIds.length === 0) return [];
-  const query = db.selectFrom("media_catalog").select(["fileId", "quality"]);
-  return fileIds.length <= 500 ? query.where("fileId", "in", [...fileIds]).execute() : query.execute();
-}
 
 /** The images of a title. An administrator can replace the poster and the backdrop, not the logo. */
 export type LibraryArtworkVariant = ArtworkVariant | "logo";
@@ -22,15 +13,33 @@ export type LibraryArtworkVariant = ArtworkVariant | "logo";
 /** An image with its tag, or only the tag when the browser already holds that image. */
 export type TaggedImage = { body: Buffer; contentType: string; etag: string } | { body?: undefined; etag: string };
 
+/** A snapshot without its server-only fields. */
+type PublicSnapshot = Omit<MediaMetadataSnapshot, "artworkUrl" | "cast">;
+
+const objectOf = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+
 const imageTag = (value: string | Buffer) => `"${createHash("sha256").update(value).digest("hex").slice(0, 32)}"`;
 
 /** Shared provider snapshots and artwork for Control and authorized library items. */
 export function createMovieMetadataService(container: ServiceContainer, db?: Kysely<Db>) {
-  const versions = db ? new VersionProfiles(db) : null;
   const customArtwork = db ? new ManagedArtworkStore(db) : null;
+  const versionProfiles = db && keptSetting(db, () => new VersionProfiles(db).list());
+  const artworkVersions = db && keptSetting(db, () => customArtwork!.versions());
+  const fileQuality = db && createFileQuality(db);
   const metadataProvider = () => container.resolve("dev.tantalar.capability.metadata-provider");
   const artworkSources = new Map<string, string>();
+  /** The newest images, for one hour: provider images by address, custom images by title and version. */
   const artworkCache = new Map<string, { body: Buffer; contentType: string; expiresAt: number }>();
+  const keptImage = async <T extends { body: Buffer; contentType: string } | null>(key: string, read: () => Promise<T>) => {
+    const cached = artworkCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached;
+    const image = await read();
+    if (!image) return image;
+    while (artworkCache.size >= 100) artworkCache.delete(artworkCache.keys().next().value!);
+    artworkCache.set(key, { ...image, expiresAt: Date.now() + 60 * 60 * 1_000 });
+    return image;
+  };
 
   const safeArtworkSource = (value: unknown): string | null => {
     if (typeof value !== "string") return null;
@@ -50,10 +59,7 @@ export function createMovieMetadataService(container: ServiceContainer, db?: Kys
     return `/api/v1/acquisition/artwork/${key}`;
   };
 
-  const fetchArtwork = async (source: string) => {
-    const key = createHash("sha256").update(source).digest("hex");
-    const cached = artworkCache.get(key);
-    if (cached && cached.expiresAt > Date.now()) return cached;
+  const fetchArtwork = (source: string) => keptImage(source, async () => {
     const response = await fetch(source, { redirect: "error", signal: AbortSignal.timeout(5_000) });
     const contentType = response.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
     const contentLength = Number(response.headers.get("content-length") ?? 0);
@@ -62,11 +68,8 @@ export function createMovieMetadataService(container: ServiceContainer, db?: Kys
     }
     const body = Buffer.from(await response.arrayBuffer());
     if (body.byteLength > 5_000_000) throw new Error("artwork unavailable");
-    while (artworkCache.size >= 100) artworkCache.delete(artworkCache.keys().next().value!);
-    const entry = { body, contentType, expiresAt: Date.now() + 60 * 60 * 1_000 };
-    artworkCache.set(key, entry);
-    return entry;
-  };
+    return { body, contentType };
+  });
 
   /** The hosts of `safeArtworkSource` give each image its own address, so the tag needs no download. */
   const taggedArtwork = async (source: string, held?: string): Promise<TaggedImage> => {
@@ -176,7 +179,7 @@ export function createMovieMetadataService(container: ServiceContainer, db?: Kys
     };
   };
   // Headshot paths stay on the server. Browsers load headshots through the authorized proxy.
-  const publicMovieSnapshot = ({ artworkUrl: _artworkUrl, cast: _cast, ...snapshot }: MediaMetadataSnapshot) => snapshot;
+  const publicMovieSnapshot = ({ artworkUrl: _artworkUrl, cast: _cast, ...snapshot }: MediaMetadataSnapshot): PublicSnapshot => snapshot;
   /** `cacheOnly` reads only the provider cache and never sends a provider request. */
   const resolveMovieSnapshot = async (record: Record<string, unknown>, refresh = false, background = false, cacheOnly = false): Promise<MediaMetadataSnapshot | null> => {
     const externalId = snapshotText(record.externalId, 200);
@@ -202,7 +205,7 @@ export function createMovieMetadataService(container: ServiceContainer, db?: Kys
     .resolve(`dev.tantalar.capability.automation.${kind === "movie" ? "movies" : "series"}`)
     .invoke(kind === "movie" ? "get-movie" : "get-series", kind === "movie" ? { movieId: id } : { seriesId: id }) as Promise<Record<string, unknown>>;
 
-  const artworkSource = (record: Record<string, unknown>, snapshot: MediaMetadataSnapshot | null, variant: LibraryArtworkVariant) => {
+  const artworkSource = (record: Record<string, unknown>, snapshot: PublicSnapshot | null, variant: LibraryArtworkVariant) => {
     // Manual poster changes (including removal) take precedence over provider artwork.
     if (variant === "poster" && Array.isArray(record.manualFields) && record.manualFields.includes("artworkUrl")) {
       return safeArtworkSource(record.artworkUrl);
@@ -230,23 +233,15 @@ export function createMovieMetadataService(container: ServiceContainer, db?: Kys
   };
 
   /** The saved episode of a file. A file with several episodes shows all their titles and its total runtime. */
-  const episodeFor = (
-    record: Record<string, unknown>,
-    itemKey: string,
-    episodeIndex?: ReadonlyMap<string, Record<string, unknown>>,
-  ): Record<string, unknown> | undefined => {
-    const parsed = parseEpisodeItemKey(itemKey);
-    if (!parsed || (!episodeIndex && !Array.isArray(record.episodes))) return undefined;
-    const saved = parsed.episodeKeys.map(key => episodeIndex
-      ? episodeIndex.get(key)
-      : (record.episodes as Array<Record<string, unknown>>).find(episode => episode?.episodeKey === key));
-    if (saved.length === 1) return saved[0];
-    if (saved.some(episode => !episode)) return undefined;
-    const runtimes = saved.map(episode => episode!.runtimeMinutes);
+  const episodeFor = ({ episodeKey, episodeKeys }: EpisodeItemKey, saved: (key: string) => Record<string, unknown> | null | undefined): Record<string, unknown> | undefined => {
+    const episodes = episodeKeys.map(saved).filter(episode => episode !== null && episode !== undefined);
+    if (episodes.length < episodeKeys.length) return undefined;
+    if (episodes.length === 1) return episodes[0];
+    const runtimes = episodes.map(episode => episode.runtimeMinutes);
     return {
-      ...saved[0],
-      episodeKey: parsed.episodeKey,
-      title: saved.map(episode => String(episode!.title ?? episode!.episodeKey)).join(" / "),
+      ...episodes[0],
+      episodeKey,
+      title: episodes.map(episode => String(episode.title ?? episode.episodeKey)).join(" / "),
       runtimeMinutes: runtimes.every(value => typeof value === "number" && value > 0) ? (runtimes as number[]).reduce((sum, value) => sum + value, 0) : undefined,
       overview: undefined,
     };
@@ -256,120 +251,120 @@ export function createMovieMetadataService(container: ServiceContainer, db?: Kys
     return record.provider === "tmdb" && path ? `https://image.tmdb.org/t/p/w780${path}` : null;
   };
 
-  const fetchManagedBatch = async (
+  /** A saved record without its episodes, and each episode that was asked for. An episode that is not saved has the value null. */
+  interface ManagedTitle { readonly record: Record<string, unknown>; readonly episodes: Map<string, Record<string, unknown> | null> }
+  const keptTitles = {
+    movie: new KeptAnswers<ManagedTitle>(container, "dev.tantalar.capability.automation.movies"),
+    series: new KeptAnswers<ManagedTitle>(container, "dev.tantalar.capability.automation.series"),
+    // Without episode details, an episode has only its image.
+    seriesCard: new KeptAnswers<ManagedTitle>(container, "dev.tantalar.capability.automation.series"),
+  };
+
+  /** Read records from their plugin. A title that it does not know has the value null. A failed read leaves the title out. */
+  const readRecords = async (
     kind: "movie" | "series",
     ids: readonly string[],
-    episodeKeysBySeries?: Record<string, string[]>,
-    includeEpisodes = true,
-    incomplete: () => void = () => undefined,
-  ): Promise<Map<string, Record<string, unknown>>> => {
-    const out = new Map<string, Record<string, unknown>>();
-    if (ids.length === 0) return out;
+    options: { episodeKeys?: Record<string, string[]>; includeEpisodes?: boolean },
+    incomplete: () => void,
+  ): Promise<Map<string, Record<string, unknown> | null>> => {
+    const [single, batch, idField, idsField, answerField] = kind === "movie"
+      ? ["get-movie", "get-movies", "movieId", "movieIds", "movies"] as const
+      : ["get-series", "get-series-batch", "seriesId", "seriesIds", "series"] as const;
     let provider: ReturnType<ServiceContainer["resolve"]>;
     try {
       provider = container.resolve(`dev.tantalar.capability.automation.${kind === "movie" ? "movies" : "series"}`);
     } catch {
       incomplete();
-      return out;
+      return new Map();
     }
-    if (ids.length > 1) {
-      const batchOp = kind === "movie" ? "get-movies" : "get-series-batch";
-      const batchKey = kind === "movie" ? "movies" : "series";
-      try {
-        const response = await provider.invoke(
-          batchOp,
-          kind === "movie"
-            ? { movieIds: [...ids], enrichOnly: true }
-            : { seriesIds: [...ids], enrichOnly: true, includeEpisodes, ...(episodeKeysBySeries ? { episodeKeys: episodeKeysBySeries } : {}) },
-        ) as Record<string, unknown> | null;
-        const map = response && typeof response === "object" && !Array.isArray(response) ? response[batchKey] : undefined;
-        if (map && typeof map === "object" && !Array.isArray(map)) {
-          const idField = kind === "movie" ? "movieId" : "seriesId";
-          for (const [id, rec] of Object.entries(map as Record<string, unknown>)) {
-            if (!rec || typeof rec !== "object" || Array.isArray(rec)) continue;
-            const record = rec as Record<string, unknown>;
-            if (record[idField] !== undefined && record[idField] !== id) continue;
-            out.set(id, record);
-          }
-          return out;
-        }
-      } catch {
-        // Fall back to single-item lookups for custom/mock providers without batch ops.
-      }
-    }
+    // Custom and mock providers can have no batch operation. They get one call for each title.
+    const answer = ids.length > 1 ? objectOf(await provider.invoke(batch, { [idsField]: ids, enrichOnly: true, ...options }).catch(() => null)) : null;
+    const records = objectOf(answer?.[answerField]);
+    if (records) return new Map(ids.map(id => {
+      const record = objectOf(records[id]);
+      return [id, record && (record[idField] ?? id) === id ? record : null];
+    }));
+    const out = new Map<string, Record<string, unknown> | null>();
     await Promise.all(ids.map(async (id) => {
       try {
-        const rec = await provider.invoke(
-          kind === "movie" ? "get-movie" : "get-series",
-          kind === "movie" ? { movieId: id } : { seriesId: id },
-        ) as Record<string, unknown> | null;
-        if (rec && typeof rec === "object" && !Array.isArray(rec)) out.set(id, rec);
+        out.set(id, objectOf(await provider.invoke(single, { [idField]: id })));
       } catch (error) {
-        // Unknown or unavailable record stays unenriched.
-        if (!/^unknown (movie|series) /.test((error as Error).message)) incomplete();
+        if (/^unknown (movie|series) /.test((error as Error).message)) out.set(id, null);
+        else incomplete();
       }
     }));
     return out;
   };
 
-  const fetchSnapshotsBatch = async (
-    records: ReadonlyMap<string, { kind: "movie" | "series"; record: Record<string, unknown> }>,
+  /** The saved titles with the wanted episodes. Only a title or an episode that is not kept is read. */
+  const managedTitles = async (
+    kind: "movie" | "series",
+    wanted: ReadonlyMap<string, ReadonlySet<string>>,
+    includeEpisodes: boolean,
+    incomplete: () => void,
+  ): Promise<ReadonlyMap<string, ManagedTitle | null>> => {
+    if (wanted.size === 0) return new Map();
+    const kept = await keptTitles[kind === "series" && !includeEpisodes ? "seriesCard" : kind].current();
+    const missing = [...wanted].filter(([id, keys]) => {
+      const title = kept.get(id);
+      return title === undefined || (title !== null && [...keys].some(key => !title.episodes.has(key)));
+    });
+    if (missing.length === 0) return kept;
+    const options = kind === "series" ? { includeEpisodes, episodeKeys: Object.fromEntries(missing.map(([id, keys]) => [id, [...keys]])) } : {};
+    for (const [id, answer] of await readRecords(kind, missing.map(([id]) => id), options, incomplete)) {
+      if (!answer) {
+        kept.set(id, null);
+        continue;
+      }
+      const { episodes: saved, ...record } = answer;
+      const episodes = kept.get(id)?.episodes ?? new Map<string, Record<string, unknown> | null>();
+      for (const key of wanted.get(id)!) episodes.set(key, null);
+      if (Array.isArray(saved)) for (const episode of saved as Array<Record<string, unknown> | null>) {
+        if (typeof episode?.episodeKey === "string" && !episodes.get(episode.episodeKey)) episodes.set(episode.episodeKey, episode);
+      }
+      kept.set(id, { record, episodes });
+    }
+    return kept;
+  };
+
+  /** The saved snapshots without their server-only fields. */
+  const keptSnapshots = new KeptAnswers<PublicSnapshot>(container, "dev.tantalar.capability.metadata-provider");
+
+  /** The saved snapshots of many records, from one provider call. Without a snapshot, the answer for a record is null. */
+  const savedSnapshots = async (
+    records: ReadonlyArray<{ kind: "movie" | "series"; record: Record<string, unknown> }>,
     incomplete: () => void = () => undefined,
-  ): Promise<Map<string, MediaMetadataSnapshot>> => {
-    const out = new Map<string, MediaMetadataSnapshot>();
-    const requests = new Map<string, { kind: "movie" | "series"; externalId: string; provider: string; record: Record<string, unknown> }>();
-    const uniqueBatchItems = new Map<string, { kind: "movie" | "series"; externalId: string }>();
-    for (const { kind, record } of records.values()) {
+  ): Promise<(kind: "movie" | "series", record: Record<string, unknown>) => PublicSnapshot | null> => {
+    const identity = (kind: "movie" | "series", record: Record<string, unknown>) => {
       const externalId = snapshotText(record.externalId, 200);
       const provider = snapshotText(record.provider, 80);
-      if (!externalId || !provider) continue;
-      const reqKey = JSON.stringify([kind, provider, externalId]);
-      if (!requests.has(reqKey)) requests.set(reqKey, { kind, externalId, provider, record });
-      const batchKey = `${kind}:${externalId}`;
-      if (!uniqueBatchItems.has(batchKey)) uniqueBatchItems.set(batchKey, { kind, externalId });
-    }
-    if (requests.size === 0) return out;
-    let provider: ReturnType<ServiceContainer["resolve"]>;
-    try {
-      provider = metadataProvider();
-    } catch {
-      incomplete();
-      return out;
-    }
-    if (uniqueBatchItems.size > 1) {
-      try {
-        const response = await provider.invoke("details-batch", {
-          items: [...uniqueBatchItems.values()],
-          publicOnly: true,
-        }) as Record<string, unknown> | null;
-        const snapshots = response && typeof response === "object" && !Array.isArray(response) ? response.snapshots : undefined;
-        if (snapshots && typeof snapshots === "object" && !Array.isArray(snapshots)) {
-          for (const [reqKey, req] of requests) {
-            const hit = (snapshots as Record<string, unknown>)[`${req.kind}:${req.externalId}`] as { found?: boolean; metadata?: unknown } | undefined;
-            const snapshot = hit?.found ? normalizeMovieSnapshot(hit.metadata) : null;
-            if (snapshot && snapshot.kind === req.kind && snapshot.externalId === req.externalId && snapshot.provider === req.provider) {
-              out.set(reqKey, snapshot);
-            }
-          }
-          return out;
-        }
-      } catch {
-        // Fall back to single-item cacheOnly lookups for custom/mock providers.
-      }
-    }
-    await Promise.all([...requests.entries()].map(async ([reqKey, req]) => {
-      const snapshot = await resolveMovieSnapshot({ ...req.record, kind: req.kind }, false, false, true)
-        .catch(() => { incomplete(); return null; });
-      if (snapshot) out.set(reqKey, snapshot);
+      return externalId && provider ? { key: JSON.stringify([kind, provider, externalId]), kind, provider, externalId, record } : null;
+    };
+    const wanted = new Map(records.flatMap(({ kind, record }) => {
+      const title = identity(kind, record);
+      return title ? [[title.key, title] as const] : [];
     }));
-    return out;
-  };
-
-  /** The saved snapshots of many records of one kind, from one provider call. Without a snapshot, the answer for a record is null. */
-  const savedSnapshots = async (kind: "movie" | "series", records: readonly Record<string, unknown>[], incomplete?: () => void) => {
-    const snapshots = await fetchSnapshotsBatch(new Map(records.map((record, index) => [String(index), { kind, record }])), incomplete);
-    return (record: Record<string, unknown>): MediaMetadataSnapshot | null =>
-      snapshots.get(JSON.stringify([kind, snapshotText(record.provider, 80), snapshotText(record.externalId, 200)])) ?? null;
+    if (wanted.size === 0) return () => null;
+    const kept = await keptSnapshots.current();
+    const missing = [...wanted.values()].filter(({ key }) => !kept.has(key));
+    let batch: Record<string, unknown> | null = null;
+    if (missing.length > 1) {
+      const items = [...new Map(missing.map(({ kind, externalId }) => [`${kind}:${externalId}`, { kind, externalId }])).values()];
+      // Custom and mock providers can have no batch operation. They get one call for each title.
+      const answer = await Promise.resolve().then(() => metadataProvider().invoke("details-batch", { items, publicOnly: true })).catch(() => null);
+      batch = objectOf(objectOf(answer)?.snapshots);
+    }
+    await Promise.all(missing.map(async ({ key, kind, provider, externalId, record }) => {
+      try {
+        const saved = batch?.[`${kind}:${externalId}`] as { found?: boolean; metadata?: unknown } | undefined;
+        const snapshot = batch ? (saved?.found ? normalizeMovieSnapshot(saved.metadata) : null) : await resolveMovieSnapshot({ ...record, kind }, false, false, true);
+        const own = snapshot?.kind === kind && snapshot.externalId === externalId && snapshot.provider === provider;
+        kept.set(key, own ? publicMovieSnapshot(snapshot) : null);
+      } catch {
+        incomplete();
+      }
+    }));
+    return (kind, record) => kept.get(identity(kind, record)?.key ?? "") ?? null;
   };
 
   const enrichItems = async <T extends { fileId: string; itemKey: string; kind?: string; versionId?: string }>(
@@ -378,115 +373,122 @@ export function createMovieMetadataService(container: ServiceContainer, db?: Kys
     /** `incomplete` is called when a failed read left facts out of the result. */
     options?: { includeEpisodes?: boolean; incomplete?: () => void },
   ) => {
-    if (items.length === 0) return [];
     const includeEpisodes = options?.includeEpisodes !== false;
-    const movieIds = new Set<string>();
-    const seriesIds = new Set<string>();
-    const episodeKeysBySeries = new Map<string, Set<string>>();
-    for (const item of items) {
-      if (item.itemKey.startsWith("existing:")) continue;
-      if (item.itemKey.startsWith("series-")) {
-        const id = item.itemKey.split(":")[0]!;
-        seriesIds.add(id);
-        const parsed = parseEpisodeItemKey(item.itemKey);
-        if (parsed) {
-          let set = episodeKeysBySeries.get(id);
-          if (!set) episodeKeysBySeries.set(id, set = new Set());
-          for (const key of parsed.episodeKeys) set.add(key);
-        }
-      } else {
-        movieIds.add(item.itemKey);
-      }
-    }
-    if (movieIds.size === 0 && seriesIds.size === 0) return [...items];
+    const incomplete = options?.incomplete ?? (() => undefined);
+    const wanted = { movie: new Map<string, Set<string>>(), series: new Map<string, Set<string>>() };
+    const keys = items.map((item) => {
+      if (item.itemKey.startsWith("existing:")) return null;
+      const kind = item.itemKey.startsWith("series-") ? "series" as const : "movie" as const;
+      const id = kind === "series" ? item.itemKey.split(":")[0]! : item.itemKey;
+      const span = kind === "series" ? parseEpisodeItemKey(item.itemKey) : null;
+      let episodes = wanted[kind].get(id);
+      if (!episodes) wanted[kind].set(id, episodes = new Set());
+      for (const key of span?.episodeKeys ?? []) episodes.add(key);
+      return { kind, id, span };
+    });
+    if (wanted.movie.size === 0 && wanted.series.size === 0) return [...items];
 
+    const [versionRows, custom, movies, series] = await Promise.all([
+      versionProfiles?.() ?? [],
+      // One key read for all items. A failed read keeps provider artwork.
+      artworkVersions?.().catch(() => { incomplete(); return new Map<string, string>(); }) ?? new Map<string, string>(),
+      managedTitles("movie", wanted.movie, true, incomplete),
+      managedTitles("series", wanted.series, includeEpisodes, incomplete),
+    ]);
+    const known = { movie: movies, series };
+    const snapshotOf = await savedSnapshots((["movie", "series"] as const).flatMap(kind => [...wanted[kind].keys()].flatMap((id) => {
+      const title = known[kind].get(id);
+      return title ? [{ kind, record: title.record }] : [];
+    })), incomplete);
+
+    const names = new Map(versionRows.map(profile => [profile.id, profile.name]));
     // The input comes from authorized browse results. Hidden files and jobs
     // must not affect a viewer's badge, even for a managed movie.
-    const episodeKeysObj: Record<string, string[]> = {};
-    for (const [seriesId, keys] of episodeKeysBySeries) episodeKeysObj[seriesId] = [...keys];
-    const [versionRows, customMap, movieRecords, seriesRecords] = await Promise.all([
-      versions?.list() ?? Promise.resolve([]),
-      customArtwork?.versions().catch(() => { options?.incomplete?.(); return null; }) ?? Promise.resolve(null),
-      fetchManagedBatch("movie", [...movieIds], undefined, true, options?.incomplete),
-      fetchManagedBatch("series", [...seriesIds], episodeKeysObj, includeEpisodes, options?.incomplete),
-    ]);
-    const names = new Map(versionRows.map(profile => [profile.id, profile.name]));
     const multiVersionItems = versionBadgeItemKeys ?? new Set(items.filter(item => (item.versionId ?? "default") !== "default").map(item => item.itemKey));
-    const presentation = (item: T) => versions ? {
-      versionName: names.get(item.versionId ?? "default") ?? "Unavailable version",
-      showVersionBadge: multiVersionItems.has(item.itemKey),
-    } : {};
-    // One key read for all items. A failed read keeps provider artwork.
-    const custom = customMap ?? new Map<string, string>();
 
-    const allRecords = new Map<string, { kind: "movie" | "series"; record: Record<string, unknown> }>();
-    for (const [id, record] of movieRecords) allRecords.set(`movie:${id}`, { kind: "movie", record });
-    for (const [id, record] of seriesRecords) allRecords.set(`series:${id}`, { kind: "series", record });
-    const snapshots = await fetchSnapshotsBatch(allRecords, options?.incomplete);
+    /** What all files of a title share. */
+    const factsOf = (kind: "movie" | "series", id: string) => {
+      const title = known[kind].get(id);
+      if (!title) return null;
+      const { record, episodes } = title;
+      const snapshot = snapshotOf(kind, record);
+      const image = (variant: ArtworkVariant) => {
+        const version = customArtworkVersion(custom, kind, id, variant);
+        return version || artworkSource(record, snapshot, variant) ? { version } : null;
+      };
+      const name = record.title ?? record.name;
+      return {
+        record, episodes, poster: image("poster"), backdrop: image("backdrop"),
+        shown: {
+          ...(typeof name === "string" ? { title: name.slice(0, 300) } : {}),
+          ...(typeof record.year === "number" ? { year: record.year } : {}),
+          ...(typeof record.overview === "string" ? { overview: record.overview.slice(0, 5000) } : {}),
+        },
+        ...(snapshot ? { metadataSnapshot: snapshot } : {}),
+      };
+    };
+    const facts = {
+      movie: new Map([...wanted.movie.keys()].map(id => [id, factsOf("movie", id)])),
+      series: new Map([...wanted.series.keys()].map(id => [id, factsOf("series", id)])),
+    };
 
-    // Precompute public snapshots once per unique title instead of cloning per episode.
-    const publicSnapshots = new Map<string, ReturnType<typeof publicMovieSnapshot>>();
-    for (const [key, snap] of snapshots) publicSnapshots.set(key, publicMovieSnapshot(snap));
-
-    // Prebuild O(1) episode lookup maps per series record (includes still-only entries when includeEpisodes is false).
-    const seriesEpisodeIndexes = new Map<string, Map<string, Record<string, unknown>>>();
-    for (const [id, record] of seriesRecords) {
-      if (!Array.isArray(record.episodes)) continue;
-      const idx = new Map<string, Record<string, unknown>>();
-      for (const ep of record.episodes as Array<Record<string, unknown>>) {
-        if (ep && typeof ep.episodeKey === "string" && !idx.has(ep.episodeKey)) idx.set(ep.episodeKey, ep);
-      }
-      seriesEpisodeIndexes.set(id, idx);
-    }
-
-    return items.map((item) => {
-      if (item.itemKey.startsWith("existing:")) return item;
-      const kind = item.itemKey.startsWith("series-") ? "series" : "movie";
-      const id = kind === "series" ? item.itemKey.split(":")[0]! : item.itemKey;
-      const record = kind === "movie" ? movieRecords.get(id) : seriesRecords.get(id);
-      if (!record) return { ...item, ...(kind === "movie" && versions ? presentation(item) : {}) };
-      const externalId = snapshotText(record.externalId, 200);
-      const provider = snapshotText(record.provider, 80);
-      const snapKey = externalId && provider ? JSON.stringify([kind, provider, externalId]) : null;
-      const snapshot = snapKey ? (snapshots.get(snapKey) ?? null) : null;
-      const publicSnap = snapKey ? publicSnapshots.get(snapKey) : undefined;
-      const episode = kind === "series" ? episodeFor(record, item.itemKey, seriesEpisodeIndexes.get(id)) : undefined;
+    return items.map((item, index) => {
+      const key = keys[index];
+      if (!key) return item;
+      const { kind, id, span } = key;
+      const presentation = kind === "movie" && versionProfiles ? {
+        versionName: names.get(item.versionId ?? "default") ?? "Unavailable version",
+        showVersionBadge: multiVersionItems.has(item.itemKey),
+      } : null;
+      const title = facts[kind].get(id);
+      if (!title) return { ...item, ...presentation };
+      const episode = span ? episodeFor(span, episodeKey => title.episodes.get(episodeKey)) : undefined;
       const episodeDetails = includeEpisodes ? publicEpisode(episode) : null;
-      const posterVersion = customArtworkVersion(custom, kind, id, "poster");
-      const backdropVersion = customArtworkVersion(custom, kind, id, "backdrop");
-      const libraryArtwork = (variant: "poster" | "backdrop", version: string | undefined) =>
-        versionedArtworkUrl(`/api/v1/library/${encodeURIComponent(item.fileId)}/artwork/${variant}`, version);
+      const artwork = `/api/v1/library/${encodeURIComponent(item.fileId)}/artwork/`;
       return {
         ...item,
         kind,
-        ...(kind === "movie" && versions ? presentation(item) : {}),
-        ...(typeof (record.title ?? record.name) === "string" ? { title: String(record.title ?? record.name).slice(0, 300) } : {}),
-        ...(typeof record.year === "number" ? { year: record.year } : {}),
-        ...(typeof record.overview === "string" ? { overview: record.overview.slice(0, 5000) } : {}),
-        ...(posterVersion || artworkSource(record, snapshot, "poster") ? { artworkUrl: libraryArtwork("poster", posterVersion) } : {}),
-        ...(backdropVersion || artworkSource(record, snapshot, "backdrop") ? { backdropUrl: libraryArtwork("backdrop", backdropVersion) } : {}),
-        ...(publicSnap ? { metadataSnapshot: publicSnap } : {}),
+        ...presentation,
+        ...title.shown,
+        ...(title.poster ? { artworkUrl: versionedArtworkUrl(`${artwork}poster`, title.poster.version) } : {}),
+        ...(title.backdrop ? { backdropUrl: versionedArtworkUrl(`${artwork}backdrop`, title.backdrop.version) } : {}),
+        ...(title.metadataSnapshot ? { metadataSnapshot: title.metadataSnapshot } : {}),
         ...(episodeDetails ? { episode: episodeDetails } : {}),
-        ...(episodeArtwork(record, episode) ? { backdropUrl: `/api/v1/library/${encodeURIComponent(item.fileId)}/artwork/backdrop` } : {}),
+        ...(episodeArtwork(title.record, episode) ? { backdropUrl: `${artwork}backdrop` } : {}),
       };
+    });
+  };
+
+  /** `enrichItems`, and the catalog quality of each file. */
+  const enrichFiles: typeof enrichItems = async (items, versionBadgeItemKeys, options) => {
+    const [enriched, qualities] = await Promise.all([
+      enrichItems(items, versionBadgeItemKeys, options),
+      fileQuality?.(items.map(item => item.fileId)),
+    ]);
+    return enriched.map(item => {
+      const quality = qualities?.get(item.fileId);
+      return quality && quality !== "unknown" ? { ...item, qualityProfile: quality } : item;
     });
   };
 
   const itemArtwork = async (itemKey: string, variant: LibraryArtworkVariant, held?: string): Promise<TaggedImage> => {
     const kind = itemKey.startsWith("series-") ? "series" : "movie";
     const id = kind === "series" ? itemKey.split(":")[0]! : itemKey;
-    const record = await getManagedRecord(kind, id);
-    const still = variant === "backdrop" ? episodeArtwork(record, episodeFor(record, itemKey)) : null;
+    const span = variant === "backdrop" ? parseEpisodeItemKey(itemKey) : null;
+    const title = (await managedTitles(kind, new Map([[id, new Set(span?.episodeKeys)]]), true, () => undefined)).get(id);
+    if (!title) throw new Error("artwork unavailable");
+    const { record } = title;
+    const still = span ? episodeArtwork(record, episodeFor(span, key => title.episodes.get(key))) : null;
     // An episode still stays the episode image. Custom artwork replaces the title's own poster and backdrop.
-    if (!still && variant !== "logo") {
-      const custom = await customArtwork?.read(kind, id, variant);
+    if (!still && variant !== "logo" && artworkVersions) {
+      const version = customArtworkVersion(await artworkVersions(), kind, id, variant);
+      const custom = version ? await keptImage(`${kind}:${id}:${variant}:${version}`, () => customArtwork!.read(kind, id, variant)) : null;
       if (custom) {
         const etag = imageTag(custom.body);
-        return held?.includes(etag) ? { etag } : { ...custom, etag };
+        return held?.includes(etag) ? { etag } : { body: custom.body, contentType: custom.contentType, etag };
       }
     }
-    const snapshot = await savedSnapshot({ ...record, kind });
-    const source = still ?? artworkSource(record, snapshot, variant);
+    const source = still ?? artworkSource(record, (await savedSnapshots([{ kind, record }]))(kind, record), variant);
     if (!source) throw new Error("artwork unavailable");
     return taggedArtwork(source, held);
   };
@@ -520,5 +522,5 @@ export function createMovieMetadataService(container: ServiceContainer, db?: Kys
     return taggedArtwork(`https://image.tmdb.org/t/p/w185${path}`, held);
   };
 
-  return { safeArtworkSource, artworkSources, artworkPath, fetchArtwork, normalizeCandidate, publicMovieSnapshot, publicEpisode, episodeArtwork, resolveMovieSnapshot, savedSnapshot, savedSnapshots, artworkSource, enrichItems, itemArtwork, personHeadshot };
+  return { safeArtworkSource, artworkSources, artworkPath, fetchArtwork, normalizeCandidate, publicMovieSnapshot, publicEpisode, episodeArtwork, resolveMovieSnapshot, savedSnapshot, savedSnapshots, artworkSource, enrichItems, enrichFiles, itemArtwork, personHeadshot };
 }

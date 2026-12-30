@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 // Build the Tantalar app around a server package from build.mjs. Needs Rust.
 //
-//   node packaging/build-desktop.mjs [output directory]
+//   node packaging/build-desktop.mjs [--compile-only] [--bundle-only] [--uncompressed] [output directory]
+//
+//   --compile-only  Compile only the Rust binary (for warming the CI cache on main).
+//   --bundle-only   Repackage the already-compiled binary around a new server folder.
+//   --uncompressed  Skip slow installer/DMG compression for throwaway test installers.
 //
 // On macOS:   <output>/Tantalar-mac.dmg, for Apple and Intel processors
 // On Windows: <output>/Tantalar-windows.exe
@@ -12,20 +16,38 @@
 // that a browser downloaded.
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const TAURI_CLI = "@tauri-apps/cli@2.13.1";
 const here = dirname(fileURLToPath(import.meta.url));
 const desktop = join(here, "desktop");
-const output = resolve(process.argv[2] ?? join(here, "..", "artifacts", "packages"));
+const args = process.argv.slice(2);
+const compileOnly = args.includes("--compile-only");
+const bundleOnly = args.includes("--bundle-only");
+const uncompressed = args.includes("--uncompressed");
+if (compileOnly && bundleOnly) throw new Error("Cannot combine --compile-only and --bundle-only.");
+const positional = args.filter((arg) => !arg.startsWith("--"));
+const output = resolve(positional[0] ?? join(here, "..", "artifacts", "packages"));
 const mac = process.platform === "darwin";
 if (!mac && process.platform !== "win32") throw new Error("Build the app on macOS or Windows.");
 const target = mac ? "universal-apple-darwin" : "x86_64-pc-windows-msvc";
-const run = (command, args, options) => execFileSync(command, args, { stdio: "inherit", ...options });
+const run = (command, commandArgs, options) => execFileSync(command, commandArgs, { stdio: "inherit", ...options });
 
 const server = join(desktop, "server");
 rmSync(server, { recursive: true, force: true });
+if (compileOnly) {
+  // tauri-build requires the configured resource folder to exist; keep it empty so target/ stays small.
+  mkdirSync(server, { recursive: true });
+  try {
+    run("npx", ["--yes", TAURI_CLI, "build", "--ci", "--no-bundle", "--target", target, "--", "--locked"], { cwd: desktop, shell: !mac });
+  } finally {
+    rmSync(server, { recursive: true, force: true });
+  }
+  console.log(`Compiled desktop binary for ${target}`);
+  process.exit(0);
+}
 cpSync(join(output, mac ? "server-darwin-universal" : "server-win32-x64"), server, { recursive: true });
 
 writeFileSync(join(server, "APP-LICENSES.txt"), rustLicenses());
@@ -38,23 +60,46 @@ if (mac && identity) {
   run("codesign", ["--force", "--options", "runtime", "--timestamp", "--sign", identity, ...modules]);
 }
 
-run("npx", ["--yes", TAURI_CLI, "build", "--ci", "--target", target, "--", "--locked"], { cwd: desktop, shell: !mac });
-rmSync(server, { recursive: true });
+let extraConfigPath = null;
+const tauriArgs = bundleOnly
+  ? ["--yes", TAURI_CLI, "bundle", "--ci", "--no-binary-patching", "--bundles", mac ? "app" : "nsis", "--target", target]
+  : ["--yes", TAURI_CLI, "build", "--ci", "--target", target];
+if (uncompressed && !mac) {
+  extraConfigPath = join(tmpdir(), `tantalar-nsis-fast-${process.pid}.json`);
+  writeFileSync(extraConfigPath, JSON.stringify({ bundle: { windows: { nsis: { compression: "none" } } } }));
+  tauriArgs.push("--config", extraConfigPath);
+}
+if (!bundleOnly) tauriArgs.push("--", "--locked");
 const bundle = join(desktop, "target", target, "release", "bundle");
+try {
+  run("npx", tauriArgs, { cwd: desktop, shell: !mac });
+} finally {
+  rmSync(server, { recursive: true, force: true });
+  if (extraConfigPath) rmSync(extraConfigPath, { force: true });
+}
 
-if (mac) {
-  run("codesign", ["--verify", "--deep", "--strict", join(bundle, "macos", "Tantalar.app")]);
-  const disk = join(bundle, "disk");
-  rmSync(disk, { recursive: true, force: true });
-  mkdirSync(disk);
-  renameSync(join(bundle, "macos", "Tantalar.app"), join(disk, "Tantalar.app"));
-  symlinkSync("/Applications", join(disk, "Applications"));
-  // The size of the window and the places of the two icons.
-  cpSync(join(desktop, "disk.DS_Store"), join(disk, ".DS_Store"));
-  run("hdiutil", ["create", "-quiet", "-ov", "-volname", "Tantalar", "-srcfolder", disk, "-fs", "HFS+", "-format", "ULFO", join(output, "Tantalar-mac.dmg")]);
-} else {
-  const [installer] = readdirSync(join(bundle, "nsis")).filter((name) => name.endsWith("-setup.exe"));
-  cpSync(join(bundle, "nsis", installer), join(output, "Tantalar-windows.exe"));
+try {
+  if (mac) {
+    run("codesign", ["--verify", "--deep", "--strict", join(bundle, "macos", "Tantalar.app")]);
+    const disk = join(bundle, "disk");
+    rmSync(disk, { recursive: true, force: true });
+    mkdirSync(disk);
+    renameSync(join(bundle, "macos", "Tantalar.app"), join(disk, "Tantalar.app"));
+    symlinkSync("/Applications", join(disk, "Applications"));
+    // The size of the window and the places of the two icons.
+    cpSync(join(desktop, "disk.DS_Store"), join(disk, ".DS_Store"));
+    run("hdiutil", ["create", "-quiet", "-ov", "-volname", "Tantalar", "-srcfolder", disk, "-fs", "HFS+", "-format", uncompressed ? "UDRO" : "ULMO", join(output, "Tantalar-mac.dmg")]);
+  } else {
+    const [installer] = readdirSync(join(bundle, "nsis")).filter((name) => name.endsWith("-setup.exe"));
+    cpSync(join(bundle, "nsis", installer), join(output, "Tantalar-windows.exe"));
+  }
+} finally {
+  // Remove packaged outputs so a repeat --bundle-only call starts clean.
+  try {
+    rmSync(bundle, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    // Ignore transient file locks during cleanup after the installer is already copied.
+  }
 }
 console.log(`Built ${join(output, mac ? "Tantalar-mac.dmg" : "Tantalar-windows.exe")}`);
 

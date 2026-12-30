@@ -5,6 +5,17 @@ Control → System → Updates shows these notes to people who have an older ver
 - One section for each version, newest first. `pnpm version:set` gives the section "Unreleased" its version.
 - One list in each section: "Changes". At most 6 points, only what a person notices. Each point is one short line of plain text and starts with its topic and a colon.
 
+## 0.1.0-alpha.20261230.1465 · 0.1.0 alpha.20261230.1465
+
+### Changes
+
+- Speed: pages open faster, movies start sooner, and library scans, Usenet downloads and the server start take less time.
+- Docker: the download is about 100 MB, a third of its old size. It needs Docker 23 or later. The Docker package of Debian 12 is too old.
+- Graphics cards: in Docker, an NVIDIA card needs driver 520.56 or newer.
+- Downloads for Mac and Linux: smaller files.
+- Configuration backups: a large export or import gets up to 5 minutes in the browser.
+- Plugin authors: import `PublicAgent` from `@tantalar/plugin-sdk/public-agent`.
+
 ## 0.1.0-alpha.20261230.1426 · 0.1.0 alpha.20261230.1426
 
 ### Changes

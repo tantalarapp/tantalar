@@ -1,6 +1,7 @@
 /** Media search: ranking, people and the authorized route. */
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
+import { foldText, fuzzyMatch, prepareFuzzy } from "../apps/server/src/fuzzy-search.js";
 import { SEARCH_TITLES, searchLibrary } from "../apps/server/src/library-search.js";
 import { registerServingRoutes } from "../apps/server/src/serving.js";
 const Fastify = createRequire(new URL("../apps/server/package.json", import.meta.url))("fastify");
@@ -34,6 +35,38 @@ describe("library search", () => {
   it("takes the portrait from a title that has the person in its cast", () => {
     const cards = [film("Directed", { directors: ["Ada Ray"] }), film("Played", { actors: ["Ada Ray"] })];
     expect(searchLibrary(cards, "ada").people).toEqual([{ name: "Ada Ray", fileId: "f-Played", titles: 2 }]);
+  });
+
+  it("keeps the last spelling of a title that credits a person in two spellings", () => {
+    const cards = [film("One", { actors: ["Ada Ray"], directors: ["ADA RAY"] }), film("Two", { actors: ["ada ray"] })];
+    expect(searchLibrary(cards, "ada").people).toEqual([{ name: "ADA RAY", fileId: "f-One", titles: 2 }]);
+  });
+
+  it("answers the same when a person types one more letter at a time", () => {
+    const cards = [film("The Paper", { actors: ["Léa Garcia", "Tom Hanks"] }), film("Rocky 2", { directors: ["Lea Garcia"] })];
+    const typed = Array.from("lea garcai").map((_, index, all) => all.slice(0, index + 1).join(""));
+    // The first round folds the names, and the next ones use them again.
+    const answers = [0, 1].map(() => typed.map(text => searchLibrary(cards, text)));
+    expect(answers[1]).toEqual(answers[0]);
+    expect(answers[0]!.map(({ people }) => people.map(person => [person.name, person.titles]))).toEqual([
+      [["Léa Garcia", 1], ["Lea Garcia", 1]], [["Léa Garcia", 1], ["Lea Garcia", 1]], [["Léa Garcia", 1], ["Lea Garcia", 1]],
+      [["Léa Garcia", 1], ["Lea Garcia", 1]], [["Léa Garcia", 1], ["Lea Garcia", 1]], [["Léa Garcia", 1], ["Lea Garcia", 1]],
+      [["Léa Garcia", 1], ["Lea Garcia", 1]], [["Léa Garcia", 1], ["Lea Garcia", 1]], [["Léa Garcia", 1], ["Lea Garcia", 1]],
+      [["Léa Garcia", 1], ["Lea Garcia", 1]],
+    ]);
+  });
+
+  it("finds each text that is within the permitted number of typos", () => {
+    // Every letter changed, added, removed or exchanged at every place: the letters that are missing must not hide a match.
+    const words = "interstellar voyage";
+    for (let at = 0; at < words.length; at++) {
+      for (const typed of [`${words.slice(0, at)}q${words.slice(at + 1)}`, `${words.slice(0, at)}q${words.slice(at)}`, words.slice(0, at) + words.slice(at + 1),
+        `${words.slice(0, at)}${words[at + 1] ?? ""}${words[at]}${words.slice(at + 2)}`]) {
+        expect(fuzzyMatch(prepareFuzzy(typed)!, foldText(words)), typed).not.toBeNull();
+      }
+    }
+    expect(fuzzyMatch(prepareFuzzy("intqrstqllar")!, "interstellar")).toMatchObject({ distance: 2 });
+    expect(fuzzyMatch(prepareFuzzy("intqrstqzlar")!, "interstellar")).toBeNull();
   });
 
   it("puts people first only when a person is closer than each title", () => {

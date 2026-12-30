@@ -22,19 +22,3 @@
 .tantalar-movie-details dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: calc(var(--tantalar-space-unit, 4px) * 2); }
 .tantalar-movie-details dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .tantalar-movie-details dt { color: var(--tantalar-color-text-dimmed, #9aa0b4); }
-.tantalar-movie-card { height: 100%; background: var(--tantalar-color-surface, #191c27); }
-.tantalar-movie-card__open {
-  display: flex;
-  flex-direction: column;
-  gap: calc(var(--tantalar-space-unit, 4px) * 2);
-  width: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--tantalar-color-text, #eef0f6);
-  text-align: left;
-  font: inherit;
-  cursor: pointer;
-}
-.tantalar-movie-card__open:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: var(--tantalar-space-unit, 4px); }
-.tantalar-movie-card__title { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

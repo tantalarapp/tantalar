@@ -23,15 +23,6 @@
   justify-content: center;
 }
 
-.tantalar-nav-header .tantalar-nav-label {
-  min-width: 0;
-  padding: 0;
-}
-
-.tantalar-nav-header .tantalar-nav-label[data-hidden] {
-  display: none;
-}
-
 .tantalar-nav-collapse {
   flex: 0 0 auto;
   margin: 0;

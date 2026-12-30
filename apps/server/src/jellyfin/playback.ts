@@ -52,7 +52,7 @@ export function resolvePlayable(ctx: DtoContext, rawItemId: string | undefined, 
   if (node) return null;
   // Not an item: try the ID as a media source ID of a visible version.
   const hit = ctx.catalog.structure.byMediaSourceId.get(id);
-  if (hit && ctx.catalog.visibleFiles.has(hit.file.fileId) && ctx.catalog.allowedLibraries.has(hit.file.libraryId)) {
+  if (hit && ctx.catalog.shared.items.has(hit.file.fileId) && ctx.catalog.allowedLibraries.has(hit.file.libraryId)) {
     if (wanted !== null && wanted !== id) return null;
     return { node: hit.node, file: hit.file, sourceId: id };
   }

@@ -11,7 +11,8 @@ import { CONFIGURED_INDEXERS, IndexerSettingsService } from "../apps/server/src/
 import { GrabPipeline } from "../apps/server/src/acquisition/pipeline.js";
 import { releaseSourceRef, toCandidate } from "../apps/server/src/acquisition/comparer.js";
 import { runSiteJob, type SiteJob } from "../plugins/indexer-torznab-newznab/dist/site-runner.js";
-import { readSiteFile, resolveSiteDownload, searchSite, siteValues, type SiteRequest } from "../plugins/indexer-torznab-newznab/src/site-file.js";
+import { readSiteFile, resolveSiteDownload, searchSite, type SiteRequest } from "../plugins/indexer-torznab-newznab/src/site-file.js";
+import { siteValues } from "../plugins/indexer-torznab-newznab/src/site-settings.js";
 import { applyFilters, fill, parseAge, parseAnyDate, parseDate, parseSize } from "../plugins/indexer-torznab-newznab/src/site-text.js";
 import { isPublicAddress } from "../packages/plugin-sdk/src/public-address.js";
 import { fetchSitePage } from "../plugins/indexer-torznab-newznab/src/site-net.js";

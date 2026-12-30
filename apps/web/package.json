@@ -1,6 +1,6 @@
 {
   "name": "@tantalar/web",
-  "version": "0.1.0-alpha.20261230.1426",
+  "version": "0.1.0-alpha.20261230.1465",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,7 +12,6 @@
     "@mantine/core": "^8.0.0",
     "@mantine/hooks": "^8.0.0",
     "@tanstack/react-query": "^5.0.0",
-    "@tanstack/react-router": "^1.0.0",
     "hls.js": "^1.5.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",

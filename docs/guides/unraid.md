@@ -5,6 +5,7 @@ This guide runs the standard Tantalar image on Unraid with Docker Compose.
 ## Optional NVIDIA video encoding
 
 The NVIDIA Container Toolkit must provide the `nvidia` runtime on the host.
+The host needs NVIDIA driver 520.56 or newer.
 Check the runtime with `docker info --format '{{json .Runtimes}}'`.
 Add `-f docker/compose.nvidia.yml` after the other Compose files for this service.
 The overlay selects GPU 0. To select a different GPU, set `TANTALAR_NVIDIA_DEVICE` to its index or UUID.

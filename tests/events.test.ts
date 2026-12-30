@@ -50,6 +50,15 @@ describe("event bus + append-only log (ADR-0007)", () => {
     expect(await bus.count()).toBe(before + 1);
   });
 
+  it("makes IDs that hold their time and the version of the standard, and never two equal ones", () => {
+    const now = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
+    const ids = Array.from({ length: 1000 }, () => uuidv7(now));
+    const time = now.toString(16).padStart(12, "0");
+    for (const id of ids) expect(id).toMatch(new RegExp(`^${time.slice(0, 8)}-${time.slice(8)}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`));
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(uuidv7(5).startsWith("00000000-0005-7")).toBe(true);
+  });
+
   it("replay filters by type prefix, subject, correlation, and cursor", async () => {
     const bus = new EventBus(db);
     const e1 = await bus.publish({

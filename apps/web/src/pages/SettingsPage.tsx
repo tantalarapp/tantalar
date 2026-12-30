@@ -1887,10 +1887,6 @@ function SystemOpsSection({ isAdmin }: { isAdmin: boolean }) {
 
 // ---- Page shell ------------------------------------------------------------------
 
-export type SettingsTab =
-  | "general" | "libraries" | "downloads" | "indexers" | "quality" | "import"
-  | "metadata" | "playback" | "users" | "integrations" | "vpn" | "system";
-
 export function SettingsPage({ adminId, isAdmin }: { adminId: string | null; isAdmin: boolean }) {
   return (
     <Stack gap="lg" data-testid="settings-page">

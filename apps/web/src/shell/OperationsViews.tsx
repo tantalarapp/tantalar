@@ -70,11 +70,6 @@ function ErrorState({ message, retry }: { readonly message: string; readonly ret
   );
 }
 
-function formatReleaseSize(bytes: number): string {
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
-  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-}
-
 type IndexerNotice = { readonly tone: "success" | "error"; readonly message: string };
 
 interface IndexerForm {
@@ -1811,7 +1806,6 @@ function MediaManagementPanel({
   const openManagedReleases = (identity: ManagedIdentity, title: string) => {
     if (identity.id) onOpenManagedReleases?.({ kind: identity.kind, id: identity.id, title, monitored: identity.monitored ?? false });
   };
-
 
   return (
     <Stack gap="xl" className="tantalar-media-search">

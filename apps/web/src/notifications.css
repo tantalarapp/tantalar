@@ -64,10 +64,6 @@
 .tantalar-notice[data-severity="warning"] .tantalar-notice__icon { color: var(--tantalar-color-warning, #f5a524); }
 .tantalar-notice[data-severity="error"] .tantalar-notice__icon { color: var(--tantalar-color-danger, #e5484d); }
 
-.tantalar-notice__severity {
-  font-weight: 700;
-}
-
 .tantalar-notice__title {
   line-height: 1.3;
   text-wrap: balance;

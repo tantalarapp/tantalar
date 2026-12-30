@@ -9,6 +9,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { validateManifest, type PluginManifest } from "@tantalar/contracts";
 import { loadPackage, PackageError } from "@tantalar/plugin-sdk";
+import { createGate } from "./gate.js";
 import type { Supervisor } from "./supervisor.js";
 
 export interface PluginSetEntry {
@@ -30,6 +31,12 @@ export interface LifecycleOptions {
   /** Resolve manifestPath (relative to config file location or cwd). */
   basePath?: string;
 }
+
+/** More processes at the same time make each start slower on a small computer. */
+const MAX_CONCURRENT_STARTS = 8;
+
+const provides = (manifest: PluginManifest, capabilities: readonly string[]): boolean =>
+  manifest.provides.some((capability) => capabilities.includes(capability));
 
 export class PluginLifecycleManager {
   readonly #opts: LifecycleOptions;
@@ -100,118 +107,54 @@ export class PluginLifecycleManager {
       }
     }
 
-    // Config object order is not a dependency order. First topologically order
-    // providers before consumers (preserving configured order when independent),
-    // then partition into parallel waves that preserve:
-    //  1. Every pending provider of a required capability finishes in an earlier
-    //     wave before any consumer starts (fallback and ambiguity checks intact).
-    //  2. Two plugins declaring the same provided capability never race.
-    //  3. Any plugin with event subscriptions acts as a wave barrier for plugins
-    //     after it in topological order, so it never misses plugin.mounted events.
-    const remainingProviderCounts = new Map<string, number>();
-    for (const { manifest } of pending) {
-      for (const cap of manifest.provides) {
-        remainingProviderCounts.set(cap, (remainingProviderCounts.get(cap) ?? 0) + 1);
-      }
-    }
+    // Config object order is not a dependency order. Order providers before consumers, and keep the
+    // configured order of independent plugins. A cycle keeps the configured order too: the supervisor
+    // then reports the unmet requirement.
     const ordered: typeof pending = [];
-    const topoRemaining = [...pending];
-    const topoCounts = new Map(remainingProviderCounts);
-    while (topoRemaining.length > 0) {
-      const next = topoRemaining.findIndex(({ manifest }) =>
-        manifest.requires.every((capability) => (topoCounts.get(capability) ?? 0) === 0),
-      );
-      if (next < 0) {
-        ordered.push(...topoRemaining);
-        break;
-      }
-      const [entry] = topoRemaining.splice(next, 1);
-      if (!entry) break;
-      ordered.push(entry);
-      for (const cap of entry.manifest.provides) {
-        topoCounts.set(cap, (topoCounts.get(cap) ?? 1) - 1);
-      }
-    }
-
-    const orderIndex = new Map<string, number>();
-    ordered.forEach((entry, idx) => orderIndex.set(entry.id, idx));
-
-    const waves: Array<typeof pending> = [];
-    const remaining = [...ordered];
+    const remaining = [...pending];
     while (remaining.length > 0) {
-      let earliestSubscriberIdx = Number.POSITIVE_INFINITY;
-      for (const entry of remaining) {
-        if (entry.manifest.subscriptions.length > 0) {
-          earliestSubscriberIdx = Math.min(earliestSubscriberIdx, orderIndex.get(entry.id)!);
-        }
-      }
-      const wave: typeof pending = [];
-      const waveProvides = new Set<string>();
-      const nextRemaining: typeof pending = [];
-      for (const entry of remaining) {
-        const idx = orderIndex.get(entry.id)!;
-        const depsReady = entry.manifest.requires.every(
-          (capability) => (remainingProviderCounts.get(capability) ?? 0) === 0,
-        );
-        const conflict = entry.manifest.provides.some((cap) => waveProvides.has(cap));
-        const hasEarlier = idx === earliestSubscriberIdx && (
-          wave.some((w) => orderIndex.get(w.id)! < earliestSubscriberIdx) ||
-          nextRemaining.some((n) => orderIndex.get(n.id)! < earliestSubscriberIdx)
-        );
-        const blockedBySubscriber = idx > earliestSubscriberIdx || hasEarlier;
-        if (depsReady && !conflict && !blockedBySubscriber) {
-          wave.push(entry);
-          for (const cap of entry.manifest.provides) waveProvides.add(cap);
-        } else {
-          nextRemaining.push(entry);
-        }
-      }
-      // Cycles remain truthful: run remaining entries sequentially in configured
-      // order and let the supervisor report the unmet requirement instead of guessing.
-      if (wave.length === 0) {
-        for (const entry of remaining) waves.push([entry]);
-        break;
-      }
-      waves.push(wave);
-      for (const entry of wave) {
-        for (const cap of entry.manifest.provides) {
-          remainingProviderCounts.set(cap, (remainingProviderCounts.get(cap) ?? 1) - 1);
-        }
-      }
-      remaining.length = 0;
-      remaining.push(...nextRemaining);
+      const next = remaining.findIndex(({ manifest }) => !remaining.some((other) => provides(other.manifest, manifest.requires)));
+      ordered.push(...remaining.splice(Math.max(next, 0), 1));
     }
 
-    const MAX_CONCURRENT_MOUNTS = 8;
-    const mountOne = async ({ id, want, manifest }: (typeof pending)[number]): Promise<{ id: string; ok: boolean; error?: string }> => {
-      try {
-        const path = resolve(this.#opts.basePath ?? process.cwd(), want.manifestPath!);
-        const rt = this.#opts.supervisor.get(id)?.state === "healthy"
-          ? await this.#opts.supervisor.replace(manifest, want.config ?? {}, path)
-          : await this.#opts.supervisor.mount(manifest, want.config ?? {}, path);
-        // A plugin that dies during startup is handed to the crash policy and
-        // reported as not healthy; treat that as a failed apply.
-        if (rt.state !== "healthy") {
-          await this.#opts.supervisor.unmount(id).catch(() => undefined);
-          throw new PackageError(`plugin did not reach healthy state (${rt.state})`);
+    // Processes start side by side, because a start takes far longer than a mount:
+    //  1. A process starts only after each plugin that provides a required capability is mounted.
+    //  2. Two plugins with the same provided capability mount in order.
+    //  3. A plugin with event subscriptions mounts after all plugins before it, and before all plugins
+    //     after it, so it gets the plugin.mounted event of each later plugin.
+    const starts = createGate(MAX_CONCURRENT_STARTS);
+    const outcomes: Array<Promise<{ id: string; error?: string }>> = [];
+    ordered.forEach(({ id, want, manifest }, index) => {
+      const earlier = ordered.slice(0, index).map((entry, at) => ({ manifest: entry.manifest, done: outcomes[at]! }));
+      const providers = earlier.filter((other) => provides(other.manifest, manifest.requires)).map((other) => other.done);
+      const before = earlier.filter((other) => manifest.subscriptions.length > 0 || other.manifest.subscriptions.length > 0
+        || provides(other.manifest, manifest.provides)).map((other) => other.done);
+      outcomes.push((async () => {
+        await Promise.all(providers);
+        const release = await starts();
+        try {
+          const path = resolve(this.#opts.basePath ?? process.cwd(), want.manifestPath!);
+          const started = async () => { release(); await Promise.all(before); };
+          const rt = this.#opts.supervisor.get(id)?.state === "healthy"
+            ? await this.#opts.supervisor.replace(manifest, want.config ?? {}, path, started)
+            : await this.#opts.supervisor.mount(manifest, want.config ?? {}, path, started);
+          // A plugin that dies during startup is handed to the crash policy and
+          // reported as not healthy; treat that as a failed apply.
+          if (rt.state !== "healthy") {
+            await this.#opts.supervisor.unmount(id).catch(() => undefined);
+            throw new PackageError(`plugin did not reach healthy state (${rt.state})`);
+          }
+          return { id };
+        } catch (err) {
+          return { id, error: (err as Error).message };
+        } finally {
+          release();
         }
-        return { id, ok: true };
-      } catch (err) {
-        return { id, ok: false, error: (err as Error).message };
-      }
-    };
-
-    for (const wave of waves) {
-      for (let offset = 0; offset < wave.length; offset += MAX_CONCURRENT_MOUNTS) {
-        const slice = wave.slice(offset, offset + MAX_CONCURRENT_MOUNTS);
-        const outcomes = slice.length === 1
-          ? [await mountOne(slice[0]!)]
-          : await Promise.all(slice.map(mountOne));
-        for (const outcome of outcomes) {
-          if (outcome.ok) result.mounted.push(outcome.id);
-          else result.failed.push({ pluginId: outcome.id, error: outcome.error ?? "mount failed" });
-        }
-      }
+      })());
+    });
+    for (const { id, error } of await Promise.all(outcomes)) {
+      if (error === undefined) result.mounted.push(id);
+      else result.failed.push({ pluginId: id, error });
     }
     return result;
   }

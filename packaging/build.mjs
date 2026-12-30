@@ -8,13 +8,14 @@
 //   linux-x64, linux-arm64   <output>/tantalar-<target>.tar.gz, for install.sh
 //   darwin-universal         <output>/server-darwin-universal/, for the Mac app
 //   win32-x64                <output>/server-win32-x64/, for the Windows app
+//   image                    <output>/server-image/, for the Dockerfile, on the system of the image
 //
 // Any computer can build any target: the app is plain JavaScript, and the few
 // native files are official prebuilt downloads. FFmpeg, 7-Zip and PAR2 are not
 // included (ADR-0016). packaging/tools.mjs fetches them on the user's machine.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,6 +44,7 @@ const TARGETS = {
   "linux-arm64": ["linux-arm64"],
   "darwin-universal": ["darwin-arm64", "darwin-x64"],
   "win32-x64": ["win32-x64"],
+  image: [`linux-${process.arch}`],
 };
 const WORKSPACE_PACKAGES = ["config", "contracts", "db", "plugin-sdk"];
 
@@ -56,6 +58,7 @@ for (const file of ["apps/server/dist/main.js", "apps/web/dist/index.html"]) {
   if (!existsSync(join(root, file))) throw new Error(`${file} is missing. Build the app first (see the top of this file).`);
 }
 
+const linux = TARGETS[target][0].startsWith("linux-");
 const stage = join(output, `server-${target}`);
 const cache = join(output, ".cache");
 rmSync(stage, { recursive: true, force: true });
@@ -67,9 +70,12 @@ installDependencies();
 await addNode();
 await addNativeModules();
 prune(stage);
-const commit = process.env.GITHUB_SHA ?? execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
-writeFileSync(join(stage, "build.json"), JSON.stringify({ commit, date: new Date().toISOString().replace(/\.\d+Z$/, "Z") }));
-if (target.startsWith("linux-")) packLinux();
+// The build arguments of an image name its commit and date.
+if (target !== "image") {
+  const commit = process.env.GITHUB_SHA ?? execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  writeFileSync(join(stage, "build.json"), JSON.stringify({ commit, date: new Date().toISOString().replace(/\.\d+Z$/, "Z") }));
+  if (linux) packLinux();
+}
 console.log(`Built ${relative(process.cwd(), stage) || stage}`);
 
 function copyApp() {
@@ -77,6 +83,8 @@ function copyApp() {
   for (const path of ["LICENSE", "pnpm-lock.yaml", "pnpm-workspace.yaml", "packaging/launch.mjs", "packaging/tools.mjs"]) copy(path);
   // "Update now" on Linux: the installed helper starts install.sh of the new package.
   if (target.startsWith("linux-")) for (const path of ["packaging/update.mjs", "packaging/install.sh"]) copy(path);
+  // docker/entrypoint.sh starts the script. The guide tells users to read it in the container.
+  if (target === "image") for (const path of ["scripts/container-storage.mjs", "docs/deploy.md"]) copy(path);
   for (const path of ["apps/server/dist", "apps/server/package.json", "apps/web/dist"]) copy(path);
   for (const name of WORKSPACE_PACKAGES) for (const part of ["dist", "package.json"]) copy(`packages/${name}/${part}`);
   for (const name of readdirSync(join(root, "plugins"))) {
@@ -112,16 +120,27 @@ function installDependencies() {
   }
   for (const name of WORKSPACE_PACKAGES) cpSync(join(stage, "packages", name), join(modules, "@tantalar", name), { recursive: true });
   for (const name of Object.keys(JSON.parse(readFileSync(join(stage, "apps/server/package.json"), "utf8")).dependencies)) {
-    if (name.startsWith("dev.tantalar.plugin.")) cpSync(join(stage, "plugins", name.split(".").pop()), join(modules, name), { recursive: true });
+    if (!name.startsWith("dev.tantalar.plugin.")) continue;
+    const plugin = name.split(".").pop();
+    if (linux) symlinkSync(join("../plugins", plugin), join(modules, name));
+    else cpSync(join(stage, "plugins", plugin), join(modules, name), { recursive: true });
   }
   for (const path of ["packages", "pnpm-lock.yaml", "pnpm-workspace.yaml", "node_modules/.bin", "node_modules/.pnpm-workspace-state-v1.json", "node_modules/.modules.yaml", "node_modules/.pnpm"]) {
     rmSync(join(stage, path), { recursive: true, force: true });
   }
+  // The scripts in an image find the packages where a source folder has them.
+  if (target === "image") symlinkSync("node_modules/@tantalar", join(stage, "packages"));
 }
 
 async function addNode() {
   const runtime = join(stage, "runtime");
   mkdirSync(runtime);
+  if (target === "image") {
+    // The Node.js of the base image, which gets its security updates.
+    writeFileSync(join(runtime, "node"), withoutSymbols(readFileSync(process.execPath)), { mode: 0o755 });
+    cpSync(join(dirname(process.execPath), "../LICENSE"), join(runtime, "LICENSE"));
+    return;
+  }
   const slices = [];
   for (const slice of TARGETS[target]) {
     const windows = slice === "win32-x64";
@@ -152,7 +171,7 @@ async function addNode() {
     }
   }
   const node = join(runtime, target === "win32-x64" ? "node.exe" : "node");
-  writeFileSync(node, slices.length === 1 ? slices[0] : universalBinary(slices));
+  writeFileSync(node, slices.length > 1 ? universalBinary(slices) : linux ? withoutSymbols(slices[0]) : slices[0]);
   chmodSync(node, 0o755);
 }
 
@@ -174,6 +193,23 @@ async function addNativeModules() {
 function verify(bytes, expected, name) {
   const actual = createHash("sha256").update(bytes).digest("hex");
   if (actual !== expected) throw new Error(`${name} does not match its SHA-256 value (got ${actual})`);
+}
+
+/**
+ * Leave out what follows the loaded parts of a 64-bit Linux program, as `strip` does: the symbols for a
+ * debugger and the list of sections. This works on any computer, for each processor.
+ */
+function withoutSymbols(program) {
+  if (program.readUInt32BE(0) !== 0x7f454c46 || program[4] !== 2) throw new Error("not a 64-bit Linux program");
+  const HEADER = 64, ENTRY = 56; // the size of the file header, and of one entry in its list of loaded parts
+  let end = HEADER;
+  for (let at = Number(program.readBigUInt64LE(32)), left = program.readUInt16LE(56); left > 0; at += ENTRY, left--) {
+    end = Math.max(end, at + ENTRY, Number(program.readBigUInt64LE(at + 8) + program.readBigUInt64LE(at + 32)));
+  }
+  const small = Buffer.from(program.subarray(0, end));
+  small.fill(0, 40, 48); // where the sections start
+  small.fill(0, 58, HEADER); // their size, count and names
+  return small;
 }
 
 /** Join an Apple silicon and an Intel program in one Mach-O file, as `lipo -create` does. */
@@ -199,19 +235,27 @@ function universalBinary(slices) {
   return Buffer.concat(parts);
 }
 
-/** Remove files that the running app never reads. License files stay. */
+/** Remove files that the running app never reads. License files stay, and a README without one next to it. */
 function prune(directory) {
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+  const entries = readdirSync(directory, { withFileTypes: true });
+  const licensed = entries.some((entry) => /^licen[cs]e/i.test(entry.name));
+  for (const entry of entries) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) {
       const inside = relative(join(stage, "node_modules"), path).split(sep).join("/");
-      if (["better-sqlite3/deps", "better-sqlite3/src", "@types", "prebuild-install"].includes(inside)
+      if (["better-sqlite3/deps", "better-sqlite3/src", "@types", "prebuild-install", "undici-types", "node-addon-api"].includes(inside)
         // The tests of a dependency. One has a file name that Windows installer tools cannot read.
         || (/^(?:__)?tests?(?:__)?$/.test(entry.name) && existsSync(join(directory, "package.json")))
         // Native files for other systems.
-        || (directory.endsWith(`${sep}prebuilds`) && !entry.name.startsWith(`${target.split("-")[0]}-`))) rmSync(path, { recursive: true });
+        || (directory.endsWith(`${sep}prebuilds`) && !TARGETS[target].some((slice) => {
+          const [system, processor] = slice.split("-");
+          return entry.name.startsWith(`${system}-`) && entry.name.slice(system.length + 1).split("+").includes(processor);
+        }))) rmSync(path, { recursive: true });
       else prune(path);
-    } else if (/\.(?:map|d\.[cm]?ts|tsbuildinfo)$/.test(entry.name)) rmSync(path);
+    } else if (/\.(?:map|[cm]?ts|tsbuildinfo|c|cc|cpp|h|gypi?)$/.test(entry.name)
+      || (licensed ? /^(?:changelog|changes|history|readme)(?:\.(?:md|markdown|txt))?$/i : /^(?:changelog|changes|history)(?:\.(?:md|markdown|txt))?$/i).test(entry.name)
+      // The builds of WebTorrent for browsers.
+      || /^webtorrent\.(?:min|chromeapp)\.js$/.test(entry.name)) rmSync(path);
   }
 }
 

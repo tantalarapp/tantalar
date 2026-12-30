@@ -3,9 +3,6 @@
  * ADR-0009: Kysely; better-sqlite3 (WAL) + pg; per-dialect SQL pairs in one
  * numbered sequence. Migrations must pass on both engines.
  */
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   Kysely,
   PostgresDialect,
@@ -15,11 +12,12 @@ import {
   CamelCasePlugin,
   type Migration,
   type MigrationProvider,
-  type GeneratedAlways,
   type Generated,
+  type PluginTransformResultArgs,
+  type QueryResult,
+  type UnknownRow,
 } from "kysely";
 import Database from "better-sqlite3";
-import { Client } from "pg";
 
 export type Dialect = "sqlite" | "postgres";
 
@@ -1113,12 +1111,43 @@ export async function openDatabase(opts: {
     sqlite.pragma("mmap_size = 268435456");
   }
   const db = new Kysely<Db>({
-    dialect: new SqliteDialect({ database: sqlite }),
-    plugins: [new CamelCasePlugin()],
+    dialect: new SqliteDialect({ database: { prepare: keptStatements(sqlite), close: () => { sqlite.close(); } } }),
+    plugins: [new ColumnNames()],
   });
   (db as unknown as { __tantalarDialect: Dialect }).__tantalarDialect = "sqlite";
   (db as unknown as { [SQLITE_HANDLE]?: Database.Database })[SQLITE_HANDLE] = sqlite;
   return db;
+}
+
+/** The rows of one result have the same columns, so each name is converted one time and not for each row. SQLite has no nested values. */
+class ColumnNames extends CamelCasePlugin {
+  override async transformResult({ result }: PluginTransformResultArgs): Promise<QueryResult<UnknownRow>> {
+    const columns = Object.keys(result.rows[0] ?? {}).map(column => [column, this.camelCase(column)] as const);
+    if (columns.every(([column, name]) => column === name)) return result;
+    return { ...result, rows: result.rows.map(row => {
+      const named: UnknownRow = {};
+      for (const [column, name] of columns) named[name] = row[column];
+      return named;
+    }) };
+  }
+}
+
+/** Prepared statements that stay for the next query with the same text. */
+const KEPT_STATEMENTS = 200;
+
+/** To prepare a small query takes longer than to run it, and each request sends the same few queries. */
+function keptStatements(sqlite: Database.Database): (sql: string) => Database.Statement {
+  const statements = new Map<string, Database.Statement>();
+  return (sql) => {
+    let statement = statements.get(sql);
+    // A statement that still gives rows to one reader cannot serve another.
+    if (statement?.busy) return sqlite.prepare(sql);
+    statements.delete(sql);
+    statement ??= sqlite.prepare(sql);
+    if (/^(?:select|insert|update|delete|begin|commit|rollback)\b/i.test(sql)) statements.set(sql, statement);
+    if (statements.size > KEPT_STATEMENTS) statements.delete(statements.keys().next().value!);
+    return statement;
+  };
 }
 
 /** Run all pending migrations; returns applied migration names this run. */

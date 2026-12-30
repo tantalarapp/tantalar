@@ -17,7 +17,7 @@
  * authorization check against this capability's `authorize` operation.
  * All synthetic fixtures: no real copyrighted media is parsed or shipped.
  */
-import { runPlugin, definePlugin, type PluginDefinition } from "@tantalar/plugin-sdk";
+import { runPlugin, definePlugin, revisionAnswer, revisionChanged, type PluginDefinition } from "@tantalar/plugin-sdk";
 import {
   PROTOCOL_VERSION,
   validateManifest,
@@ -97,7 +97,10 @@ const MANAGED_SERIES_KEY_RE = /^series-[^:]*:S\d{1,3}E\d{1,4}(?:-E\d{1,4})?$/i;
 const revisionEpoch = uuidv7();
 let entriesRevision = 0;
 const viewerRevisions = new Map<string, number>(); // userId -> grant and watched changes
-const touchViewer = (userId: string) => viewerRevisions.set(userId, (viewerRevisions.get(userId) ?? 0) + 1);
+let changes = 0; // every change of both counters, and of anything else that `lookup`, `browse` and `history` read
+const changed = () => { changes++; revisionChanged(); };
+const touchEntries = () => { entriesRevision++; changed(); };
+const touchViewer = (userId: string) => { viewerRevisions.set(userId, (viewerRevisions.get(userId) ?? 0) + 1); changed(); };
 const browseRevision = (userId: string) => `${revisionEpoch}:${entriesRevision}:${viewerRevisions.get(userId) ?? 0}`;
 
 function addToSetMap(map: Map<string, Set<string>>, key: string, value: string): void {
@@ -136,7 +139,7 @@ function unindexEntry(entry: LibraryEntry): void {
 }
 
 function setEntry(entry: LibraryEntry): void {
-  entriesRevision++;
+  touchEntries();
   const previous = entries.get(entry.fileId);
   if (previous) {
     // Preserve Set insertion order in entriesByLibrary when libraryId did not change.
@@ -180,7 +183,7 @@ function setEntry(entry: LibraryEntry): void {
 function deleteEntry(fileId: string): boolean {
   const existing = entries.get(fileId);
   if (!existing) return false;
-  entriesRevision++;
+  touchEntries();
   unindexEntry(existing);
   entries.delete(fileId);
   entryOrder.delete(fileId);
@@ -188,7 +191,7 @@ function deleteEntry(fileId: string): boolean {
 }
 
 function rebuildEntryIndexes(): void {
-  entriesRevision++;
+  touchEntries();
   entriesByLibrary.clear();
   entriesByItemKey.clear();
   entriesByTitleKey.clear();
@@ -229,6 +232,7 @@ function setResume(key: string, point: ResumePoint): void {
   const prev = resumes.get(key);
   // Only a completed point marks a title watched. An unfinished position is not in a browse row.
   if ([prev, point].some(item => item && isComplete(item.positionMs, item.durationMs))) touchViewer(point.userId);
+  else changed();
   if (prev && prev.userId !== point.userId) {
     const prevBucket = resumesByUser.get(prev.userId);
     prevBucket?.delete(key);
@@ -245,6 +249,7 @@ function deleteResume(key: string): void {
   const prev = resumes.get(key);
   if (!prev) return;
   if (isComplete(prev.positionMs, prev.durationMs)) touchViewer(prev.userId);
+  else changed();
   resumes.delete(key);
   watchChanges.resumes.add(key);
   const bucket = resumesByUser.get(prev.userId);
@@ -603,6 +608,8 @@ interface TranscodeConfig {
   gpuPictures: string[];
   /** The host passed a test of the filters that change HDR to SDR. */
   toneMap: boolean;
+  /** This FFmpeg has the initial read burst. */
+  readBurst: boolean;
 }
 
 let config: TranscodeConfig = {
@@ -616,6 +623,7 @@ let config: TranscodeConfig = {
   hardwareEncoders: [],
   gpuPictures: [],
   toneMap: false,
+  readBurst: false,
 };
 
 /**
@@ -697,6 +705,19 @@ function assertVisible(userId: string, libraryId: string): void {
   const libs = viewers.get(userId);
   if (!libs || !(libs.has("*") || libs.has(libraryId)))
     throw new ServingError("forbidden", `viewer may not access library ${libraryId}`);
+}
+
+/** Fail-closed: a viewer without a grant sees no entry. */
+function visibility(userId: string): (entry: LibraryEntry) => boolean {
+  const libs = viewers.get(userId);
+  if (!libs) return () => false;
+  return libs.has("*") ? () => true : entry => libs.has(entry.libraryId);
+}
+
+/** The entries of an index bucket that the viewer sees, in catalog order. */
+function visibleOf(fileIds: Iterable<string> | undefined, isVisible: (entry: LibraryEntry) => boolean): LibraryEntry[] {
+  return [...fileIds ?? []].map(fileId => entries.get(fileId)!).filter(isVisible)
+    .sort((a, b) => entryOrder.get(a.fileId)! - entryOrder.get(b.fileId)!);
 }
 
 function visibleEntries(userId: string): LibraryEntry[] {
@@ -789,24 +810,17 @@ function resumeFor(userId: string, entry: LibraryEntry): ResumePoint | undefined
   return latest ? { ...latest, fileId: entry.fileId } : undefined;
 }
 
-function visibleProgress(userId: string, precomputedVisible?: readonly LibraryEntry[]): ResumePoint[] {
-  const userResumes = resumesByUser.get(userId);
-  if (!userResumes || userResumes.size === 0) return [];
-  const visible = new Map<string, LibraryEntry>();
-  const identity = (entry: LibraryEntry) => entry.kind === "movie" ? `movie:${entry.itemKey}` : `file:${entry.fileId}`;
-  const list = precomputedVisible ?? visibleEntries(userId);
-  for (let i = 0; i < list.length; i++) {
-    const entry = list[i]!;
-    visible.set(identity(entry), entry);
-  }
+/** The newest saved position of each visible title that has one. The indexes give its file, so a large library costs nothing. */
+function visibleProgress(userId: string): ResumePoint[] {
+  const isVisible = visibility(userId);
   const points = new Map<string, ResumePoint>();
-  for (const point of userResumes.values()) {
+  for (const point of resumesByUser.get(userId)?.values() ?? []) {
     const source = entries.get(point.fileId);
-    const key = point.itemKey ? `movie:${point.itemKey}` : source ? identity(source) : `file:${point.fileId}`;
-    const entry = visible.get(key);
-    if (!entry) continue;
-    const previous = points.get(key);
-    if (!previous || point.updatedAt > previous.updatedAt) points.set(key, { ...point, fileId: entry.fileId });
+    const movie = point.itemKey || (source?.kind === "movie" ? source.itemKey : undefined);
+    const entry = movie === undefined ? source : visibleOf(movieFilesByItemKey.get(movie), isVisible).at(-1);
+    if (!entry || !isVisible(entry)) continue;
+    const previous = points.get(entry.fileId);
+    if (!previous || point.updatedAt > previous.updatedAt) points.set(entry.fileId, { ...point, fileId: entry.fileId });
   }
   return [...points.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.fileId.localeCompare(b.fileId));
 }
@@ -816,8 +830,8 @@ const COMPLETE_RATIO = 0.95;
 const isComplete = (positionMs: number, durationMs: number) => durationMs > 0 && positionMs >= durationMs * COMPLETE_RATIO;
 
 /** Home can continue a show from the beginning of a new episode. Other views list actual progress only. */
-function continueWatchingFor(userId: string, visible: readonly LibraryEntry[], homeStates?: ReadonlyMap<string, WatchedState>) {
-  const points = visibleProgress(userId, visible);
+function continueWatchingFor(userId: string, homeStates?: ReadonlyMap<string, WatchedState>) {
+  const points = visibleProgress(userId);
   const rows: Array<{ fileId: string; positionMs: number; durationMs: number; updatedAt: string; nextEpisode?: string }> = points
     .filter(r => r.positionMs > 0 && r.positionMs < r.durationMs * COMPLETE_RATIO)
     .map(({ fileId, positionMs, durationMs, updatedAt }) => ({ fileId, positionMs, durationMs, updatedAt }));
@@ -831,7 +845,7 @@ function continueWatchingFor(userId: string, visible: readonly LibraryEntry[], h
       const id = watchedIdentity(source);
       if (point.dismissedAt > (resets.get(id) ?? "")) resets.set(id, point.dismissedAt);
     }
-    for (const { entry, key, at } of nextEpisodes(visible, homeStates, active, resets)) {
+    for (const { entry, key, at } of nextEpisodes(visibility(userId), homeStates, active, resets)) {
       rows.push({ fileId: entry.fileId, positionMs: 0, durationMs: entry.durationMs ?? 0, updatedAt: at, nextEpisode: key });
     }
     rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.fileId.localeCompare(b.fileId));
@@ -996,33 +1010,32 @@ function episodeOrder(entry: LibraryEntry) {
 }
 
 /** Find the last completion, then the first available unwatched episode after it, regardless of scan order. */
-function nextEpisodes(visible: readonly LibraryEntry[], states: ReadonlyMap<string, WatchedState>,
+function nextEpisodes(isVisible: (entry: LibraryEntry) => boolean, states: ReadonlyMap<string, WatchedState>,
   active: ReadonlySet<string>, resets: ReadonlyMap<string, string>) {
   type Candidate = { entry: LibraryEntry; first: number; key: string };
   const shows = new Map<string, { last: number; at: string; next?: Candidate }>();
-  for (const entry of visible) {
-    if (entry.kind !== "series") continue;
-    const state = states.get(watchedIdentity(entry));
-    if (!state?.watched) continue;
-    const id = titleKey(entry);
-    if (active.has(id)) continue;
-    const episode = episodeOrder(entry);
-    if (!episode) continue;
-    const at = state.watchedAt ?? "";
-    const previous = shows.get(id);
-    if (!previous || at > previous.at || (at === previous.at && episode.last > previous.last))
-      shows.set(id, { last: episode.last, at });
+  for (const [identity, state] of states) {
+    if (!state.watched || identity.startsWith("movie:")) continue;
+    for (const entry of visibleOf(entriesByWatchedIdentity.get(identity), isVisible)) {
+      const id = titleKey(entry);
+      if (entry.kind !== "series" || active.has(id)) continue;
+      const episode = episodeOrder(entry);
+      if (!episode) continue;
+      const at = state.watchedAt ?? "";
+      const previous = shows.get(id);
+      if (!previous || at > previous.at || (at === previous.at && episode.last > previous.last))
+        shows.set(id, { last: episode.last, at });
+    }
   }
-  if (!shows.size) return [];
-  for (const entry of visible) {
-    if (entry.kind !== "series") continue;
-    const show = shows.get(titleKey(entry));
-    if (!show || states.get(watchedIdentity(entry))?.watched) continue;
-    const episode = episodeOrder(entry);
-    if (!episode || episode.last <= show.last) continue;
-    const next = show.next;
-    if (!next || episode.first < next.first || (episode.first === next.first && entry.fileId < next.entry.fileId))
-      show.next = { entry, first: episode.first, key: episode.key };
+  for (const [id, show] of shows) {
+    for (const entry of visibleOf(entriesByTitleKey.get(id), isVisible)) {
+      if (states.get(watchedIdentity(entry))?.watched) continue;
+      const episode = episodeOrder(entry);
+      if (!episode || episode.last <= show.last) continue;
+      const next = show.next;
+      if (!next || episode.first < next.first || (episode.first === next.first && entry.fileId < next.entry.fileId))
+        show.next = { entry, first: episode.first, key: episode.key };
+    }
   }
   const result = [];
   for (const { next, at } of shows.values()) {
@@ -1035,17 +1048,41 @@ function nextEpisodes(visible: readonly LibraryEntry[], states: ReadonlyMap<stri
 }
 
 /** The file that Play on a title starts: for a matched show, the first episode that is not watched, as on the Series page. */
-function playsFirst(title: LibraryEntry, libraries: ReadonlySet<string> | undefined, states: ReadonlyMap<string, WatchedState>): LibraryEntry {
+function playsFirst(title: LibraryEntry, isVisible: (entry: LibraryEntry) => boolean, states: ReadonlyMap<string, WatchedState>): LibraryEntry {
   if (!MANAGED_SERIES_KEY_RE.test(title.itemKey)) return title;
-  // Seasons in order, then specials (season 0).
-  const order = (entry: LibraryEntry) => {
+  let first: { entry: LibraryEntry; order: number } | undefined;
+  for (const fileId of entriesByTitleKey.get(titleKey(title)) ?? []) {
+    const entry = entries.get(fileId)!;
+    if (!MANAGED_SERIES_KEY_RE.test(entry.itemKey) || !isVisible(entry)) continue;
+    // Watched episodes last. Seasons in order, then specials (season 0).
     const [, season, episode] = /:S(\d+)E(\d+)/i.exec(entry.itemKey)!;
-    return (Number(season) || 1_000) * 10_000 + Number(episode);
-  };
-  const episodes = [...entriesByTitleKey.get(titleKey(title)) ?? []].map(fileId => entries.get(fileId)!)
-    .filter(entry => MANAGED_SERIES_KEY_RE.test(entry.itemKey) && (libraries?.has("*") || libraries?.has(entry.libraryId)))
-    .sort((a, b) => order(a) - order(b) || a.fileId.localeCompare(b.fileId));
-  return episodes.find(entry => states.get(watchedIdentity(entry))?.watched !== true) ?? episodes[0] ?? title;
+    const order = (states.get(watchedIdentity(entry))?.watched ? 1e9 : 0) + (Number(season) || 1_000) * 10_000 + Number(episode);
+    if (!first || order < first.order || (order === first.order && entry.fileId.localeCompare(first.entry.fileId) < 0)) first = { entry, order };
+  }
+  return first?.entry ?? title;
+}
+
+/** The visible titles in catalog order: one file for each. Viewers with the same grants share them until an entry changes. */
+interface HomeTitles { readonly revision: number; readonly files: number; readonly all: readonly string[]; readonly movies: readonly string[]; readonly series: readonly string[]; readonly versioned: ReadonlySet<string> }
+const homeTitles = new Map<string, HomeTitles>(); // grants -> titles
+
+function homeTitlesFor(userId: string): HomeTitles {
+  const grants = [...viewers.get(userId) ?? []].sort().join("\n");
+  const known = homeTitles.get(grants);
+  if (known?.revision === entriesRevision) return known;
+  const visible = visibleEntries(userId);
+  const all = new Map<string, LibraryEntry>();
+  const versioned = new Set<string>();
+  for (const entry of visible) {
+    if ((entry.versionId ?? "default") !== "default") versioned.add(entry.itemKey);
+    const key = titleKey(entry);
+    if (!all.has(key)) all.set(key, entry);
+  }
+  const filesOf = (kind?: string) => [...all.values()].filter(entry => !kind || entry.kind === kind).map(entry => entry.fileId);
+  const titles = { revision: entriesRevision, files: visible.length, all: filesOf(), movies: filesOf("movie"), series: filesOf("series"), versioned };
+  if (homeTitles.size >= 8) homeTitles.clear();
+  homeTitles.set(grants, titles);
+  return titles;
 }
 
 /**
@@ -1055,32 +1092,17 @@ function playsFirst(title: LibraryEntry, libraries: ReadonlySet<string> | undefi
  * titles per kind. `items` holds only those files and the Continue watching files.
  */
 function homeView(userId: string, limit: number, shelfLimit = 18) {
-  const visible = visibleEntries(userId);
+  const titles = homeTitlesFor(userId);
+  const isVisible = visibility(userId);
   const states = watchedStates(userId);
-  const continueWatching = continueWatchingFor(userId, visible, states);
-  const firstOfTitle: LibraryEntry[] = [];
-  const movieTitles: LibraryEntry[] = [];
-  const seriesTitles: LibraryEntry[] = [];
-  const seen = new Set<string>();
-  const versioned = new Set<string>();
-  for (let i = 0; i < visible.length; i++) {
-    const entry = visible[i]!;
-    if ((entry.versionId ?? "default") !== "default") versioned.add(entry.itemKey);
-    const key = titleKey(entry);
-    if (!seen.has(key)) {
-      seen.add(key);
-      firstOfTitle.push(entry);
-      if (entry.kind === "movie") movieTitles.push(entry);
-      else if (entry.kind === "series") seriesTitles.push(entry);
-    }
-  }
+  const continueWatching = continueWatchingFor(userId, states);
   // With one kind only, a kind shelf repeats In your library. The web client hides it.
-  const bothKinds = movieTitles.length > 0 && seriesTitles.length > 0;
-  const plays = (title: LibraryEntry) => playsFirst(title, viewers.get(userId), states).fileId;
+  const bothKinds = titles.movies.length > 0 && titles.series.length > 0;
+  const plays = (fileId: string) => playsFirst(entries.get(fileId)!, isVisible, states).fileId;
   const shelves = {
-    library: firstOfTitle.slice(0, limit).map(plays),
-    movies: bothKinds ? movieTitles.slice(0, shelfLimit).map(e => e.fileId) : [],
-    series: bothKinds ? seriesTitles.slice(0, shelfLimit).map(plays) : [],
+    library: titles.all.slice(0, limit).map(plays),
+    movies: bothKinds ? titles.movies.slice(0, shelfLimit) : [],
+    series: bothKinds ? titles.series.slice(0, shelfLimit).map(plays) : [],
   };
   const picked = new Map<string, LibraryEntry>();
   for (const fileId of [...shelves.library, ...shelves.movies, ...shelves.series]) picked.set(fileId, entries.get(fileId)!);
@@ -1091,15 +1113,15 @@ function homeView(userId: string, limit: number, shelfLimit = 18) {
   const items = [...picked.values()].map(entry => browseItem(entry, states));
   return {
     items,
-    total: visible.length,
+    total: titles.files,
     // An empty library and a viewer without a library look the same in the counts.
     ...(viewers.get(userId)?.size ? {} : { noAccess: true }),
-    titleTotals: { movie: movieTitles.length, series: seriesTitles.length },
+    titleTotals: { movie: titles.movies.length, series: titles.series.length },
     shelves,
     collections: [],
     continueWatching,
     // Version badges depend on every visible file of an item, not only the page.
-    versionBadgeItemKeys: [...new Set(items.filter(item => versioned.has(item.itemKey)).map(item => item.itemKey))],
+    versionBadgeItemKeys: [...new Set(items.filter(item => titles.versioned.has(item.itemKey)).map(item => item.itemKey))],
   };
 }
 
@@ -1214,6 +1236,7 @@ function planFor(
     hardwareEncoders: config.hardwareEncoders,
     gpuPictures: config.gpuPictures,
     toneMap: config.toneMap,
+    readBurst: config.readBurst,
     startOffsetMs,
     forceEncode: preferences.mode === "transcode",
   });
@@ -1926,6 +1949,7 @@ const plugin: PluginDefinition = definePlugin({
             config.hardwareEncoders = (c.hardwareEncoders as unknown[]).filter((a): a is string => typeof a === "string" && isHardwareEncoder(a));
           if (Array.isArray(c.gpuPictures)) config.gpuPictures = config.hardwareEncoders.filter(encoder => (c.gpuPictures as unknown[]).includes(encoder));
           if (typeof c.toneMap === "boolean") config.toneMap = c.toneMap;
+          if (typeof c.readBurst === "boolean") config.readBurst = c.readBurst;
           return { configured: true, maxWorkers: config.maxWorkers, batchRestore: true, scanSnapshots: true };
         }
         case "playback-policy":
@@ -2002,11 +2026,10 @@ const plugin: PluginDefinition = definePlugin({
             entries = restoring;
             restoring = undefined;
             rebuildEntryIndexes();
-            let watchedChanged = false;
             const deferredRemovals = new Set<string>();
             for (const entry of entries.values()) {
               const old = previousEntries.get(entry.fileId);
-              if (old && transferWatched(old, entry, deferredRemovals)) watchedChanged = true;
+              if (old) transferWatched(old, entry, deferredRemovals);
             }
             for (const oldIdentity of deferredRemovals) {
               if (entriesByWatchedIdentity.has(oldIdentity)) continue;
@@ -2025,7 +2048,10 @@ const plugin: PluginDefinition = definePlugin({
           const next = withMediaFacts(current, facts);
           entries.set(current.fileId, next);
           // Each playback start sends the facts again. The same facts need no full document.
-          if (!isDeepStrictEqual(withMediaFacts(current, current), next)) markStateChanged();
+          if (!isDeepStrictEqual(withMediaFacts(current, current), next)) {
+            changed();
+            markStateChanged();
+          }
           return { updated: true };
         }
         case "flush-scan": {
@@ -2080,6 +2106,9 @@ const plugin: PluginDefinition = definePlugin({
         }
 
         // ---- Viewer accounts / visibility ----
+        /** While it is the same, `lookup`, `browse`, `history` and `set-viewer` with the same payload give the same answer. */
+        case "revision":
+          return revisionAnswer(`${revisionEpoch}:${changes}`);
         case "set-viewer": {
           const userId = String(payload.userId ?? "");
           if (!userId) throw new ServingError("invalid_request", "userId required");
@@ -2141,6 +2170,8 @@ const plugin: PluginDefinition = definePlugin({
         case "browse": {
           const userId = String(payload.userId ?? "");
           if (!userId) throw new ServingError("invalid_request", "userId required");
+          // Only what changes without a new revision, for a caller that kept the items.
+          if (payload.view === "progress") return { items: [], collections: [], continueWatching: continueWatchingFor(userId) };
           if (payload.view === "home") return homeView(userId, Math.min(50, Math.max(1, Number(payload.limit) || 12)));
           const seriesOf = typeof payload.seriesOf === "string" ? payload.seriesOf : undefined;
           const kindFilter = payload.kind === "movie" || payload.kind === "series" ? payload.kind : undefined;
@@ -2189,7 +2220,7 @@ const plugin: PluginDefinition = definePlugin({
             name: kind === "series" ? "Series" : "Movies",
             fileIds,
           }));
-          return { items, collections, continueWatching: continueWatchingFor(userId, visible) };
+          return { items, collections, continueWatching: continueWatchingFor(userId) };
         }
 
         case "authorize": {
@@ -2461,23 +2492,22 @@ const plugin: PluginDefinition = definePlugin({
           const userId = String(payload.userId ?? "");
           if (!userId) throw new ServingError("invalid_request", "userId required");
           const fileId = payload.fileId !== undefined ? String(payload.fileId) : null;
-          const visibleList = visibleEntries(userId);
-          const visible = new Map(visibleList.map((entry) => [entry.fileId, entry]));
-          const requested = fileId === null ? null : visible.get(fileId);
-          if (fileId !== null && !requested) return { history: [] };
+          const isVisible = visibility(userId);
+          const requested = fileId === null ? undefined : entries.get(fileId);
+          if (fileId !== null && !(requested && isVisible(requested))) return { history: [] };
           const out = (requested ? [resumeFor(userId, requested)].filter((point): point is ResumePoint => point !== undefined)
-            : visibleProgress(userId, visibleList))
+            : visibleProgress(userId))
             // A reset rewatch has no progress. Let the original completion below
             // supply its History row, including the original watched date.
             .filter(point => {
               if (point.positionMs !== 0) return true;
-              const entry = visible.get(point.fileId)!;
+              const entry = entries.get(point.fileId)!;
               if (entry.kind === "series" && !history.has(watchKey(userId, entry))) return false;
               const record = watchedByUser.get(userId)?.get(watchedIdentity(entry));
               return !(record?.watched && record.watchedAt);
             })
             .map((point) => {
-              const entry = visible.get(point.fileId)!;
+              const entry = entries.get(point.fileId)!;
               return {
                 fileId: point.fileId,
                 // The server route uses itemKey to find poster artwork, then removes it.
@@ -2493,16 +2523,14 @@ const plugin: PluginDefinition = definePlugin({
             });
           // A manual or imported completion has no resume point. Show it
           // once in History, without making up a duration or saving progress.
-          const listed = new Set(out.map(row => watchedIdentity(visible.get(row.fileId)!)));
-          for (const entry of requested ? [requested] : visible.values()) {
-            const identity = watchedIdentity(entry);
-            if (listed.has(identity)) continue;
-            const record = watchedRecords.get(`${userId}:${identity}`);
-            if (!record?.watched || !record.watchedAt) continue;
-            listed.add(identity);
+          const listed = new Set(out.map(row => watchedIdentity(entries.get(row.fileId)!)));
+          for (const { identity, watched, watchedAt } of watchedByUser.get(userId)?.values() ?? []) {
+            if (!watched || !watchedAt || listed.has(identity) || (requested && identity !== watchedIdentity(requested))) continue;
+            const entry = requested ?? visibleOf(entriesByWatchedIdentity.get(identity), isVisible)[0];
+            if (!entry) continue;
             out.push({
               fileId: entry.fileId, itemKey: entry.itemKey, title: entry.title, kind: entry.kind,
-              positionMs: 0, durationMs: 0, completed: true, lastWatchedAt: record.watchedAt, artworkUrl: null,
+              positionMs: 0, durationMs: 0, completed: true, lastWatchedAt: watchedAt, artworkUrl: null,
             });
           }
           return { history: out.sort((a, b) => b.lastWatchedAt.localeCompare(a.lastWatchedAt) || a.fileId.localeCompare(b.fileId)) };

@@ -1,11 +1,11 @@
-# Tantalar — single image: Node LTS + ffmpeg, SQLite default,
+# Tantalar — single image: Node LTS + FFmpeg, SQLite default,
 # PostgreSQL via config/secret. Build from the repo root:
 #   docker build --build-arg TANTALAR_BUILD_VERSION=<version> -t tantalar:<version> .
 # Run (SQLite):
 #   docker run -p 8790:8790 -v tantalar-data:/data tantalar:<version>
 # See docs/deploy.md for PostgreSQL mode and compose examples.
 
-ARG TANTALAR_BUILD_VERSION=0.1.0-alpha.20261230.1426
+ARG TANTALAR_BUILD_VERSION=0.1.0-alpha.20261230.1465
 ARG TANTALAR_BUILD_REVISION=""
 ARG TANTALAR_BUILD_DATE=""
 
@@ -24,42 +24,78 @@ WORKDIR /app
 COPY --from=manifests /app ./
 RUN pnpm install --frozen-lockfile
 
-# The server reads apps/web/dist, so the web packages stay out of the image.
-FROM deps AS prod-deps
-RUN find . -name node_modules -type d -prune -exec rm -rf {} + \
-  && CI=true pnpm install --prod --frozen-lockfile --offline \
-    --filter '!@tantalar/web'
-
 FROM deps AS build
 ARG TANTALAR_BUILD_VERSION
-COPY tsconfig.base.json tsconfig.json ./
+COPY tsconfig.base.json tsconfig.json LICENSE ./
 COPY apps ./apps
 COPY packages ./packages
 COPY plugins ./plugins
 COPY scripts ./scripts
-COPY packaging/tools.mjs ./packaging/
+COPY packaging/build.mjs packaging/launch.mjs packaging/tools.mjs ./packaging/
 COPY Dockerfile README.md ./
-COPY docker/compose.sqlite.yml docker/compose.postgres.yml docker/compose.vpn.yml docker/compose.unraid.yml ./docker/
+COPY docker/compose.sqlite.yml docker/compose.postgres.yml docker/compose.vpn.yml ./docker/
 COPY docs/release.md docs/deploy.md ./docs/
 RUN node scripts/version.mjs assert "$TANTALAR_BUILD_VERSION"
 RUN pnpm run build
 RUN pnpm --filter @tantalar/web run build
-RUN mkdir /out && tar -cf /tmp/out.tar --exclude=node_modules . && tar -xf /tmp/out.tar -C /out
+# The folder of the packages without Docker. Its three parts are three layers of the image: Node.js, the
+# dependencies and Tantalar. An update downloads only the parts that changed.
+RUN node packaging/build.mjs image /out \
+  && cd /out/server-image \
+  && mkdir -p /parts/node /parts/app/node_modules \
+  && mv runtime/node runtime/LICENSE /parts/node/ && rmdir runtime \
+  && mv node_modules/@tantalar node_modules/dev.tantalar.plugin.* /parts/app/node_modules/ \
+  && mv node_modules /parts/modules \
+  && mv * /parts/app/
 
-FROM node:22-bookworm-slim
+# FFmpeg of the Jellyfin project, the same version as in packaging/tools.mjs. It has its own drivers for
+# Intel and AMD graphics cards, so the image needs no Mesa and no LLVM from Debian.
+FROM scratch AS ffmpeg-amd64
+ADD --checksum=sha256:75558a2282c6f6f3ce88dd10e87c4b4d3af4736a1a1c812a57c1c57f849b58f6 \
+  https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v8.1.3-2/jellyfin-ffmpeg8_8.1.3-2-bookworm_amd64.deb /ffmpeg.deb
+FROM scratch AS ffmpeg-arm64
+ADD --checksum=sha256:de728a7e4cb2a6458b043afbb1c6d59f2df35ab894070c010ba8d51db6349e12 \
+  https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v8.1.3-2/jellyfin-ffmpeg8_8.1.3-2-bookworm_arm64.deb /ffmpeg.deb
+FROM ffmpeg-$TARGETARCH AS ffmpeg-package
+
+FROM debian:bookworm-slim AS ffmpeg
+RUN apt-get update && apt-get install -y --no-install-recommends gcc
+COPY --from=ffmpeg-package /ffmpeg.deb /tmp/
+# Leave out the parts that Tantalar cannot use:
+# - The Vulkan drivers, and the QSV library for newer Intel cards, which work through VAAPI.
+# - The libraries for Blu-ray menus, audio fingerprints and Vulkan shaders. They bring 60 MB, with ICU and FFTW.
+# - The FDK library for AAC sound. FFmpeg has its own AAC, and the license of FDK does not fit the GPL of FFmpeg.
+# FFmpeg does not start without these libraries, so one small library with the same functions takes their place.
+# Each function stops FFmpeg.
+RUN dpkg-deb -x /tmp/ffmpeg.deb / \
+  && cd /usr/lib/jellyfin-ffmpeg \
+  && rm -rf vainfo share/vulkan lib/libvulkan_* lib/libmfx-gen* lib/libchromaprint.* lib/libfftw3f.* lib/libshaderc_* lib/libfdk-aac.* \
+  && nm -D --undefined-only lib/*.so.* | grep -oE '\b((bd|chromaprint|shaderc)_|aacDecoder_|aacEnc)\w+' | sort -u \
+    | sed 's/.*/void &(void) { __builtin_trap(); }/' | gcc -shared -nostdlib -Wall -x c -o lib/libunused.so - \
+  && for name in libbluray.so.2 libchromaprint.so.1 libshaderc_shared.so.1 libfdk-aac.so.2; do ln -s libunused.so "lib/$name"; done \
+  && mkdir -p /parts/usr/lib /parts/usr/share/doc /parts/usr/local/bin \
+  && mv /usr/lib/jellyfin-ffmpeg /parts/usr/lib/ && mv /usr/share/doc/jellyfin-ffmpeg8 /parts/usr/share/doc/ \
+  && ln -s /usr/lib/jellyfin-ffmpeg/ffmpeg /usr/lib/jellyfin-ffmpeg/ffprobe /parts/usr/local/bin/
+
+FROM debian:bookworm-slim
 # Keep this before the build arguments. A new revision or date reuses the layer.
-# For security updates, build with --pull: a new base image installs these again.
-# FFmpeg only recommends the drivers for Intel and AMD graphics cards, so they are named here. The Intel driver
-# in "main" has only a limited set of encoders. The complete one is in "non-free".
-RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
-  && apt-get update \
-  && apt-get install -y --no-install-recommends ffmpeg curl xz-utils mesa-va-drivers \
-    $([ "$(dpkg --print-architecture)" != amd64 ] || echo intel-media-va-driver-non-free i965-va-driver) \
-  && rm -rf /var/lib/apt/lists/*
-RUN corepack enable
+# For security updates, build with --pull: a new base image installs these again. Node.js and FFmpeg stay the same
+# until their versions change in this repository.
+# The entrypoint needs curl and xz-utils. FFmpeg needs the libraries and the font.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends curl xz-utils \
+    fontconfig-config fonts-dejavu-core libelf1 libexpat1 libgmp10 libgnutls30 libmp3lame0 libopenmpt0 libopus0 \
+    libpciaccess0 libstdc++6 libvorbisenc2 libvpx7 libwebp7 libwebpmux3 libx264-164 libx265-199 libzstd1 libzvbi0 \
+    ocl-icd-libopencl1 \
+  && rm -rf /var/lib/apt/lists/* /var/cache/apt/*.bin /var/log/apt /var/log/dpkg.log \
+  && useradd --uid 1000 --user-group --shell /bin/bash --create-home node
+COPY --from=ffmpeg /parts /
+RUN ! find /usr/lib/jellyfin-ffmpeg -type f -executable -o -name '*.so*' | xargs ldd 2>&1 | grep 'not found'
+COPY --from=build /parts/node/node /usr/local/bin/
+COPY --from=build /parts/node/LICENSE /usr/local/share/doc/node/
 WORKDIR /app
-COPY --from=prod-deps /app ./
-COPY --from=build /out ./
+COPY --from=build /parts/modules ./node_modules
+COPY --from=build /parts/app ./
 ARG TANTALAR_BUILD_VERSION
 ARG TANTALAR_BUILD_REVISION
 ARG TANTALAR_BUILD_DATE

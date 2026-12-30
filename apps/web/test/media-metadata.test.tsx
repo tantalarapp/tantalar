@@ -61,6 +61,25 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 describe("Media metadata tools", () => {
+  it("mounts the menu of a card at the first press, and gives the focus back to its button", async () => {
+    mount(MOVIE);
+    const button = screen.getByRole("button", { name: "Edit 2 Fast 2 Furious" });
+    expect(button.getAttribute("aria-haspopup")).toBe("menu");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    button.focus();
+    fireEvent.click(button);
+    const menu = await screen.findByRole("menu", { hidden: true });
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(button.getAttribute("aria-controls")).toBe(menu.id);
+    expect(menu.getAttribute("aria-labelledby")).toBe(button.id);
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu", { hidden: true })).toBeNull());
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    fireEvent.click(button);
+    expect(await screen.findByRole("menu", { hidden: true })).toBeTruthy();
+  });
+
   it("gives viewers no metadata actions and loads no administrator data", async () => {
     mount(MOVIE, false);
     fireEvent.click(screen.getByRole("button", { name: "Edit 2 Fast 2 Furious" }));

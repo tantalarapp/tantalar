@@ -24,7 +24,7 @@ export interface Timeline {
 const READ_AHEAD = 5;
 /** A rest shorter than this belongs to the segment before it: the sound of a file often ends just after the picture. */
 const SHORT_REST_MS = 500;
-const POLL_MS = 100;
+const POLL_MS = 20;
 /** The longest time that one request waits for its segment. A start takes up to 32 seconds when the disk sleeps. */
 export const SEGMENT_WAIT_MS = 45_000;
 

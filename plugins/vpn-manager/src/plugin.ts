@@ -58,25 +58,6 @@ export interface NetControl {
   block(clientId: string): Promise<void>;
 }
 
-/** In-memory control for pure-handler tests. */
-export class MemoryNetControl implements NetControl {
-  readonly bound = new Map<string, string>();
-  readonly blocked = new Set<string>();
-  async bind(clientId: string, profileId: string): Promise<void> {
-    this.blocked.delete(clientId);
-    this.bound.set(clientId, profileId);
-  }
-  async unbind(clientId: string): Promise<void> {
-    this.blocked.delete(clientId);
-    this.bound.delete(clientId);
-  }
-  /** Kill switch ordering: block FIRST, then drop the binding. */
-  async block(clientId: string): Promise<void> {
-    this.blocked.add(clientId);
-    this.bound.delete(clientId);
-  }
-}
-
 /**
  * Real NetControl driving the tunnel lifecycle adapters. Every mutation
  * records an audit entry through the injected sink. Rotation stops the old

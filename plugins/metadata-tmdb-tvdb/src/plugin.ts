@@ -17,7 +17,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { runPlugin, definePlugin, RecordSaves, type PluginContext, type PluginDefinition } from "@tantalar/plugin-sdk";
+import { runPlugin, definePlugin, RecordSaves, revisionAnswer, revisionChanged, type PluginContext, type PluginDefinition } from "@tantalar/plugin-sdk";
 import { PROTOCOL_VERSION, validateManifest, EventTypes, type MediaMetadata, type MovieMetadataSnapshot, type MediaMetadataSnapshot } from "@tantalar/contracts";
 import {
   episodeFromSeason,
@@ -154,7 +154,6 @@ function slug(s: string): string {
 let emitFn:
   | ((type: string, payload: Record<string, unknown>, opts?: { correlationId?: string }) => Promise<void>)
   | null = null;
-let logFn: PluginContext["log"] | null = null;
 let invokeCtx: PluginContext | null = null;
 let cacheSaves: RecordSaves | null = null;
 
@@ -664,7 +663,6 @@ const plugin: PluginDefinition = definePlugin({
   manifest,
   async mount(ctx) {
     emitFn = async (type, payload, opts) => ctx.emit(type, payload, opts);
-    logFn = (level, message) => ctx.log(level, message);
     invokeCtx = ctx;
     cacheSaves = new RecordSaves({
       storage: ctx.storage, key: "metadata-cache", size: () => Object.keys(loadedCache ?? {}).length,
@@ -678,7 +676,6 @@ const plugin: PluginDefinition = definePlugin({
   async unmount(ctx) {
     cacheSaves?.stop();
     emitFn = null;
-    logFn = null;
     invokeCtx = null;
     cacheSaves = null;
     cacheDocument = loadedCache = null;
@@ -695,7 +692,7 @@ async function handleMetadata(operation: string, payload: Record<string, unknown
         case "revision":
           // A cache that did not load answers without snapshots, so its state is unknown.
           await loadCache();
-          return { revision: cacheDocument ? `${revisionEpoch}:${cacheRevision}` : null };
+          return revisionAnswer(cacheDocument ? `${revisionEpoch}:${cacheRevision}` : null);
         case "details-batch": {
           // Cache-only batch snapshot read; never sends provider requests.
           const rawItems = Array.isArray(payload.items) ? payload.items : [];
@@ -757,6 +754,7 @@ async function handleMetadata(operation: string, payload: Record<string, unknown
             if (!metadata && stale) return { found: true, metadata: stale.meta, episodes: [], source: "stale-cache" };
             if (metadata) {
               cacheRevision++;
+              revisionChanged();
               cache[key] = { meta: metadata, cachedAt: new Date().toISOString() };
               await saveCache(cache, key);
             }

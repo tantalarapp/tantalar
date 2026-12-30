@@ -28,7 +28,7 @@ import {
 } from "node:fs";
 import { open, rm } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
-import { isPrivateLiteral, isPublicAddress, PublicAgent } from "@tantalar/plugin-sdk";
+import { isPrivateLiteral, isPublicAddress } from "@tantalar/plugin-sdk";
 import type WebTorrent from "webtorrent";
 import {
   DEFAULT_TORRENT_LIMITS,
@@ -209,9 +209,8 @@ export class WebTorrentEngine implements TorrentEngine {
       : false;
     this.#maxConns = WebTorrentEngine.#connectionLimit(options.maxConnections);
     this.#downloadLimit = options.downloadLimitBytesPerSecond || -1;
-    const agent = new PublicAgent();
     this.#clientOptions = {
-      tracker: this.#trackerMode === "disabled" ? false : allowPublic ? { proxyOpts: { httpAgent: agent, httpsAgent: agent } } : {},
+      tracker: this.#trackerMode === "disabled" ? false : {},
       dht: dhtOption,
       lsd: false,
       webSeeds: false,
@@ -225,9 +224,11 @@ export class WebTorrentEngine implements TorrentEngine {
 
   /** Start the WebTorrent client on first use. */
   #start(): Promise<WebTorrent.Instance> {
-    this.#starting ??= import("webtorrent").then(({ default: Client }) => {
+    this.#starting ??= Promise.all([import("webtorrent"), import("@tantalar/plugin-sdk/public-agent")]).then(([{ default: Client }, { PublicAgent }]) => {
       if (this.#destroyed) throw new Error("torrent: engine is destroyed");
-      const client = new Client({ ...this.#clientOptions, maxConns: this.#maxConns, downloadLimit: this.#downloadLimit });
+      const agent = new PublicAgent();
+      const tracker = this.#trackerMode === "public" ? { tracker: { proxyOpts: { httpAgent: agent, httpsAgent: agent } } } : {};
+      const client = new Client({ ...this.#clientOptions, ...tracker, maxConns: this.#maxConns, downloadLimit: this.#downloadLimit });
       client.on("error", (error) => {
         this.#fatalError = errorOf(error);
       });

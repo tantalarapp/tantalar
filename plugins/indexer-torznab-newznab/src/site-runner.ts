@@ -5,7 +5,8 @@
  */
 import { Worker } from "node:worker_threads";
 import { IndexerError, type IndexerErrorCode } from "@tantalar/contracts";
-import type { SiteQuery, SiteValues } from "./site-file.js";
+import type { SiteQuery } from "./site-file.js";
+import type { SiteValues } from "./site-settings.js";
 import type { WireRelease } from "./wire.js";
 
 interface Site {

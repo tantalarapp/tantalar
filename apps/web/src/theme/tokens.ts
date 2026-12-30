@@ -418,14 +418,6 @@ export function validateThemeDraftContrast(tokens: TokenMap, draft: TokenMap): R
   return errors;
 }
 
-/** Build the complete CSS variable declaration block for a token set. */
-export function tokensToCssVariables(overrides?: TokenMap | null): string {
-  const merged: TokenMap = { ...DEFAULT_TOKENS, ...(overrides ?? {}) };
-  return Object.entries(merged)
-    .map(([k, v]) => `${fullTokenName(k)}:${v}`)
-    .join(";");
-}
-
 /** True when a complete palette is exactly the Tantalar brand theme. */
 export function isTantalarPalette(tokens: TokenMap): boolean {
   return Object.entries(TANTALAR_TOKENS).every(([key, value]) => tokens[key]?.toLowerCase() === value);

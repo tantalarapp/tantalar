@@ -24,11 +24,12 @@ esac
 
 describe("the test of the graphics card", () => {
   it.each([
-    ["an NVIDIA card", "*qsv*|*vaapi*", { hardwareEncoders: ["h264_nvenc"], gpuPictures: ["h264_nvenc"], toneMap: true }],
-    ["an NVIDIA card that cannot resize", "*qsv*|*vaapi*|*scale_cuda*", { hardwareEncoders: ["h264_nvenc"], gpuPictures: [], toneMap: true }],
-    ["an Intel card", "*nvenc*", { hardwareEncoders: ["h264_qsv", "h264_vaapi"], gpuPictures: ["h264_vaapi"], toneMap: true }],
-    ["no card", "*h264*", { hardwareEncoders: [], gpuPictures: [], toneMap: true }],
-    ["a host without the tone mapping filters", "*h264*|*zscale*", { hardwareEncoders: [], gpuPictures: [], toneMap: false }],
+    ["an NVIDIA card", "*qsv*|*vaapi*", { hardwareEncoders: ["h264_nvenc"], gpuPictures: ["h264_nvenc"], toneMap: true, readBurst: true }],
+    ["an NVIDIA card that cannot resize", "*qsv*|*vaapi*|*scale_cuda*", { hardwareEncoders: ["h264_nvenc"], gpuPictures: [], toneMap: true, readBurst: true }],
+    ["an Intel card", "*nvenc*", { hardwareEncoders: ["h264_qsv", "h264_vaapi"], gpuPictures: ["h264_vaapi"], toneMap: true, readBurst: true }],
+    ["no card", "*h264*", { hardwareEncoders: [], gpuPictures: [], toneMap: true, readBurst: true }],
+    ["a host without the tone mapping filters", "*h264*|*zscale*", { hardwareEncoders: [], gpuPictures: [], toneMap: false, readBurst: true }],
+    ["an FFmpeg without the read burst", "*h264*|*initial_burst*", { hardwareEncoders: [], gpuPictures: [], toneMap: true, readBurst: false }],
   ])("finds the encoders of %s", async (name, refused, expected) => {
     expect(await verifyHardwareEncoders(host(name.replaceAll(" ", "-"), refused))).toEqual(expected);
   });
@@ -38,6 +39,6 @@ describe("the test of the graphics card", () => {
   });
 
   it("finds nothing without FFmpeg", async () => {
-    expect(await verifyHardwareEncoders(join(dir, "missing"))).toEqual({ hardwareEncoders: [], gpuPictures: [], toneMap: false });
+    expect(await verifyHardwareEncoders(join(dir, "missing"))).toEqual({ hardwareEncoders: [], gpuPictures: [], toneMap: false, readBurst: false });
   });
 });

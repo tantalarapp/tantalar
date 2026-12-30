@@ -70,6 +70,48 @@ function rowRevision(db: Kysely<Db>, counter: string, rows: readonly WatchedRows
   };
 }
 
+/** Settings that most requests of a viewer read: libraries, the libraries of each viewer, version profiles and custom artwork. */
+const SETTING_ROWS: readonly WatchedRows[] = [
+  { table: "libraries" },
+  { table: "ui_preferences" },
+  { table: "plugin_documents", owners: [...VERSION_PROFILE_OWNERS, MANAGED_ARTWORK_OWNER] },
+];
+
+/** Give the answer of `read` again while its rows are the same. Callers share the answer and do not change it. */
+function keptRead<T>(db: Kysely<Db>, counter: string, rows: readonly WatchedRows[], read: () => Promise<T>): () => Promise<T> {
+  const revisionNow = rowRevision(db, counter, rows);
+  let kept: { readonly revision: string; readonly answer: Promise<T> } | undefined;
+  return () => {
+    const revision = revisionNow();
+    if (revision === null) return read();
+    if (kept?.revision !== revision) {
+      const answer = read();
+      kept = { revision, answer };
+      answer.catch(() => { if (kept?.answer === answer) kept = undefined; });
+    }
+    return kept.answer;
+  };
+}
+
+/** A read of `SETTING_ROWS` that runs again only after one of them changed. */
+export const keptSetting = <T>(db: Kysely<Db>, read: () => Promise<T>) => keptRead(db, "setting_changes", SETTING_ROWS, read);
+
+/** The catalog quality of files. A file is read again only after a change of the catalog. */
+export function createFileQuality(db: Kysely<Db>): (fileIds: readonly string[]) => Promise<ReadonlyMap<string, string>> {
+  const current = keptRead(db, "list_changes", LIST_ROWS, async () => new Map<string, string>());
+  return async (fileIds) => {
+    const kept = await current();
+    const missing = fileIds.filter(fileId => !kept.has(fileId));
+    if (missing.length > 0) {
+      const query = db.selectFrom("media_catalog").select(["fileId", "quality"]);
+      // A small page reads only its own rows. More files need one table read, not thousands of bound values.
+      const files = await (missing.length <= 500 ? query.where("fileId", "in", missing) : query).execute();
+      for (const file of files) kept.set(file.fileId, file.quality);
+    }
+    return kept;
+  };
+}
+
 /** The revision of every list input outside the serving provider, or null when one is unknown. */
 export function createListRevision(db: Kysely<Db>, container: ServiceContainer): () => Promise<string | null> {
   return revisionOf(rowRevision(db, "list_changes", LIST_ROWS), container);
@@ -85,14 +127,17 @@ function revisionOf(rows: () => string | null, container: ServiceContainer): () 
   return async () => {
     const core = rows();
     if (core === null) return null;
-    const providers = await Promise.all(ROW_PROVIDERS.map(async capability => {
-      try {
-        const answer = await container.resolve(capability).invoke("revision", {}) as { revision?: unknown } | null | undefined;
-        return typeof answer?.revision === "string" ? answer.revision : null;
-      } catch { return null; }
-    }));
+    const providers = await Promise.all(ROW_PROVIDERS.map(capability => providerRevision(container, capability)));
     return providers.includes(null) ? null : [core, ...providers].join("|");
   };
+}
+
+/** The state of the memory of a provider, or null when it is unknown. */
+async function providerRevision(container: ServiceContainer, capability: string): Promise<string | null> {
+  try {
+    const answer = await container.resolve(capability).invoke("revision", {}) as { revision?: unknown } | null | undefined;
+    return typeof answer?.revision === "string" ? answer.revision : null;
+  } catch { return null; }
 }
 
 /**
@@ -124,7 +169,7 @@ export class KeptLists {
     const now = performance.now();
     const kept: Kept = current?.revision === revision && now < current.expires ? current : { revision, expires: now + KEPT_MAX_AGE_MS, lists: new Map() };
     touch(this.#viewers, viewerId, kept, KEPT_VIEWERS);
-    this.#cleanup ??= setTimeout(() => this.#removeExpired(), KEPT_MAX_AGE_MS).unref();
+    this.#cleanup ??= this.#expireIn(KEPT_MAX_AGE_MS);
     const known = kept.lists.get(key) as Promise<T> | undefined;
     // One list can be built from another one, so all of them leave together.
     const drop = () => { if (this.#viewers.get(viewerId) === kept) this.#viewers.delete(viewerId); };
@@ -139,8 +184,74 @@ export class KeptLists {
     const now = performance.now();
     for (const [viewerId, kept] of this.#viewers) if (kept.expires <= now) this.#viewers.delete(viewerId);
     const next = Math.min(...[...this.#viewers.values()].map(kept => kept.expires));
-    this.#cleanup = this.#viewers.size > 0 ? setTimeout(() => this.#removeExpired(), next - now).unref() : undefined;
+    this.#cleanup = this.#viewers.size > 0 ? this.#expireIn(next - now) : undefined;
   }
+
+  /** The timer does not hold these lists: the lists of a Jellyfin item tree leave the memory together with the tree. */
+  #expireIn(ms: number): NodeJS.Timeout {
+    const reference = new WeakRef(this);
+    return setTimeout(() => {
+      const lists = reference.deref();
+      if (lists) lists.#removeExpired();
+    }, ms).unref();
+  }
+}
+
+/** What a provider said about each title, for as long as its revision is the same. A title that it does not know has the value null. */
+export class KeptAnswers<T> {
+  readonly #container: ServiceContainer;
+  readonly #capability: string;
+  #revision: string | null = null;
+  #answers = new Map<string, T | null>();
+  #cleanup: NodeJS.Timeout | undefined;
+
+  constructor(container: ServiceContainer, capability: string) {
+    this.#container = container;
+    this.#capability = capability;
+  }
+
+  /**
+   * The answers that are still true. The caller asks the provider for the others and adds them, so
+   * an answer is never older than the revision. With an unknown revision, only this caller has the map.
+   */
+  async current(): Promise<Map<string, T | null>> {
+    const revision = await providerRevision(this.#container, this.#capability);
+    if (revision === null) return new Map();
+    if (revision !== this.#revision) {
+      this.#revision = revision;
+      this.#answers = new Map();
+      clearTimeout(this.#cleanup);
+      this.#cleanup = setTimeout(() => { this.#revision = null; this.#answers = new Map(); }, KEPT_MAX_AGE_MS).unref();
+    }
+    return this.#answers;
+  }
+}
+
+/** Answers of the serving provider that are kept: some viewers with a few pages, and the pictures of one page for each. */
+const KEPT_SERVING_ANSWERS = 256;
+/** A show with a file that has no match gives the rows of every show. So many of those answers would fill the memory. */
+const KEPT_ANSWER_ROWS = 500;
+
+/**
+ * Calls of the serving provider. Each request of a viewer first sends the grant of that viewer, and most
+ * ask for a few rows, Home or History. The last answers are still true until the provider says that
+ * something changed. Callers share them and do not change them. The rows of the complete library are not
+ * kept here: the lists that are made from them are (see `KeptLists`).
+ */
+export function createServingInvoke(container: ServiceContainer): (operation: string, payload: Record<string, unknown>) => Promise<unknown> {
+  const capability = "dev.tantalar.capability.serving";
+  const answers = new KeptAnswers<unknown>(container, capability);
+  return async (operation, payload) => {
+    const send = () => container.resolve(capability).invoke(operation, payload);
+    const keep = operation === "browse" ? payload.view ?? payload.seriesOf : ["set-viewer", "lookup", "history"].includes(operation);
+    if (!keep) return send();
+    const kept = await answers.current();
+    const question = `${operation} ${JSON.stringify(payload)}`;
+    const answer = kept.has(question) ? kept.get(question) : await send();
+    const small = Object.values(answer ?? {}).every(part => !Array.isArray(part) || part.length <= KEPT_ANSWER_ROWS);
+    if (small) touch(kept, question, answer, KEPT_SERVING_ANSWERS);
+    return answer;
+  };
 }
 
 /** Make an entry the newest one and remove the oldest entries above the limit. */

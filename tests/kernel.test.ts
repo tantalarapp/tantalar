@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdtempSync, cleanupTempDirectories } from "./support/temp-directory.js";
 import { createServer as createHttpServer } from "node:http";
@@ -35,6 +35,8 @@ beforeAll(async () => {
       database: { dialect: "sqlite", sqlite: { path: join(dir, "boot.db") } },
     },
   });
+  vi.spyOn(kernel.container.resolve("dev.tantalar.capability.metadata-provider"), "invoke").mockImplementation(async (operation) =>
+    operation === "search" ? { candidates: [] } : { found: false });
   address = await kernel.listen("127.0.0.1", 0);
 });
 
@@ -476,6 +478,8 @@ describe("kernel boot sequence (config -> migrate -> log -> container -> supervi
         database: { dialect: "sqlite", sqlite: { path: join(dir, "boot.db") } },
       },
     });
+    vi.spyOn(kernel.container.resolve("dev.tantalar.capability.metadata-provider"), "invoke").mockImplementation(async (operation) =>
+      operation === "search" ? { candidates: [] } : { found: false });
     address = await kernel.listen("127.0.0.1", 0);
     const afterRestart = (await (await fetch(`${address}/api/v1/library`, { headers: { cookie } })).json()) as {
       items: Array<{ title: string; libraryId: string }>;

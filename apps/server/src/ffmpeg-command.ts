@@ -59,19 +59,20 @@ export async function probeFfmpeg(mode: "availability" | "capabilities" = "capab
 }
 
 const PROBE_KEEP_MS = 60_000;
-let kept: { command: string; until: number; probe: Promise<FfmpegProbe> } | undefined;
+const kept = new Map<string, { command: string; until: number; probe: Promise<FfmpegProbe> }>();
 
 /**
- * The capability probe for pages that poll. A full probe starts three FFmpeg
- * processes, so requests share one good result for a minute. A failed probe is
- * not kept: the next request sees a repaired FFmpeg at once.
+ * The probe for pages that poll. A full probe starts three FFmpeg processes,
+ * so requests share one good result for a minute. A failed probe is not kept:
+ * the next request sees a repaired FFmpeg at once.
  */
-export function polledFfmpegProbe(): Promise<FfmpegProbe> {
+export function polledFfmpegProbe(mode: "availability" | "capabilities" = "capabilities"): Promise<FfmpegProbe> {
   const command = configuredFfmpegCommand();
-  if (kept?.command === command && performance.now() < kept.until) return kept.probe;
-  const entry = { command, until: performance.now() + PROBE_KEEP_MS, probe: probeFfmpeg() };
-  kept = entry;
-  void entry.probe.then((probe) => { if (!probe.available && kept === entry) kept = undefined; });
+  const known = kept.get(mode);
+  if (known?.command === command && performance.now() < known.until) return known.probe;
+  const entry = { command, until: performance.now() + PROBE_KEEP_MS, probe: probeFfmpeg(mode) };
+  kept.set(mode, entry);
+  void entry.probe.then((probe) => { if (!probe.available && kept.get(mode) === entry) kept.delete(mode); });
   return entry.probe;
 }
 
@@ -88,31 +89,38 @@ const GPU_PICTURES: Readonly<Record<string, { device: string; resize: string }>>
 const TONE_MAP = "setparams=color_primaries=bt2020:colorspace=bt2020nc,zscale=t=smpte2084:m=gbr:r=pc,format=gbrpf32le,lut3d,"
   + "setparams=color_primaries=bt709:color_trc=bt709:colorspace=gbr,zscale=m=bt709:r=tv,format=yuv420p";
 
-/** True when this FFmpeg has the filters that change an HDR10 or HLG picture to SDR. */
-async function verifyToneMap(command: string): Promise<boolean> {
+/** True when this FFmpeg makes one test picture with these options. */
+async function works(command: string, input: string[], output: string[]): Promise<boolean> {
   try {
-    await execFileAsync(command, ["-hide_banner", "-loglevel", "error", "-nostdin",
-      "-f", "lavfi", "-i", "color=c=gray:s=320x180:r=25:d=0.2", "-vf", `format=yuv420p10le,setparams=color_trc=arib-std-b67:range=tv,${TONE_MAP}`,
-      "-frames:v", "1", "-f", "null", "-"], { timeout: 15_000, maxBuffer: 256_000 });
+    await execFileAsync(command, ["-hide_banner", "-loglevel", "error", "-nostdin", ...input,
+      "-f", "lavfi", "-i", "color=c=gray:s=320x180:r=25:d=0.2", ...output, "-frames:v", "1", "-f", "null", "-"], { timeout: 15_000, maxBuffer: 256_000 });
     return true;
   } catch {
     return false;
   }
 }
 
+/** True when this FFmpeg has the filters that change an HDR10 or HLG picture to SDR. */
+const verifyToneMap = (command: string) =>
+  works(command, [], ["-vf", `format=yuv420p10le,setparams=color_trc=arib-std-b67:range=tv,${TONE_MAP}`]);
+
+/** True when this FFmpeg can read the start of a film faster than its read speed limit. FFmpeg 5.1 cannot. */
+const verifyReadBurst = (command: string) => works(command, ["-readrate", "1", "-readrate_initial_burst", "1"], []);
+
 /**
  * Hardware H.264 encoders that encode a short test clip on this host, and
  * those that also do it with pictures in the memory of the graphics card. An
  * encoder in `ffmpeg -encoders` can still fail without its GPU or driver, so
  * each candidate runs one or two tiny encodes. `toneMap` is true when this
- * FFmpeg can change HDR to SDR. Never throws.
+ * FFmpeg can change HDR to SDR, and `readBurst` when it can read the start of
+ * a film at full speed. Never throws.
  */
-export async function verifyHardwareEncoders(command = configuredFfmpegCommand()): Promise<{ hardwareEncoders: string[]; gpuPictures: string[]; toneMap: boolean }> {
+export async function verifyHardwareEncoders(command = configuredFfmpegCommand()): Promise<{ hardwareEncoders: string[]; gpuPictures: string[]; toneMap: boolean; readBurst: boolean }> {
   let listed: string;
   try {
     listed = (await execFileAsync(command, ["-hide_banner", "-encoders"], { timeout: 5_000, maxBuffer: 1_000_000 })).stdout;
   } catch {
-    return { hardwareEncoders: [], gpuPictures: [], toneMap: false };
+    return { hardwareEncoders: [], gpuPictures: [], toneMap: false, readBurst: false };
   }
   const hardwareEncoders: string[] = [];
   const gpuPictures: string[] = [];
@@ -136,5 +144,5 @@ export async function verifyHardwareEncoders(command = configuredFfmpegCommand()
       /* Not usable on this host. */
     }
   }
-  return { hardwareEncoders, gpuPictures, toneMap: await verifyToneMap(command) };
+  return { hardwareEncoders, gpuPictures, toneMap: await verifyToneMap(command), readBurst: await verifyReadBurst(command) };
 }

@@ -15,7 +15,7 @@ import {
   type ThemeScheme,
   type TokenMap,
 } from "./tokens";
-import { api, type TrajectoryEvent } from "../api";
+import { api } from "../api";
 import {
   isNewerTheme, readStoredTheme, readThemeMessage, readThemePreferences, sameTheme, themeStorageKey,
   type ThemeMessage, type ThemePreferences,
@@ -354,11 +354,4 @@ export function ThemeEngineProvider({ children, adminId }: { children: React.Rea
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
-}
-
-/** Fetch events for the Activity/Trajectory view. */
-export function fetchTrajectoryEvents(
-  filters: { typePrefix?: string; subject?: string; correlationId?: string; limit?: number },
-): Promise<{ events: TrajectoryEvent[] }> {
-  return api.events(filters);
 }

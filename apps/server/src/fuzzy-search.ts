@@ -31,12 +31,23 @@ export interface FuzzyQuery {
   readonly words: readonly string[];
   readonly maxEdits: number;
   readonly wordCaps: readonly number[];
+  /** The letters a to z of `wanted`, one bit each. */
+  readonly letters: number;
 }
 
 const HAS_LETTER = /\p{L}/u;
 const HAS_DIGIT = /\d/;
 const MAX_FUZZY_WORDS = 12;
 const MAX_CANDIDATES_PER_WORD = 6;
+
+function lettersOf(text: string): number {
+  let letters = 0;
+  for (let i = 0; i < text.length; i++) {
+    const letter = text.charCodeAt(i) - 97;
+    if (letter >= 0 && letter < 26) letters |= 1 << letter;
+  }
+  return letters;
+}
 
 const digitsOf = (value: string) => HAS_DIGIT.test(value) ? value.replace(/\D+/g, "") : "";
 
@@ -113,7 +124,7 @@ export function prepareFuzzy(search: unknown): FuzzyQuery | null {
   // A short 3-letter word ("thr") may take 1 edit only when another word anchors the query.
   const wordCaps = words.map(word => HAS_DIGIT.test(word) ? 0 : word.length < 3 ? 0 : word.length === 3 ? (words.length >= 2 ? 1 : 0) : word.length < 8 ? 1 : 2);
   const maxEdits = wanted.length >= 8 ? 2 : 1;
-  return { wanted, words, maxEdits, wordCaps };
+  return { wanted, words, maxEdits, wordCaps, letters: lettersOf(wanted) };
 }
 
 function wordDistance(qw: string, tw: string, cap: number, isLast: boolean): { distance: number; prefix: boolean } | null {
@@ -140,6 +151,10 @@ function wordDistance(qw: string, tw: string, cap: number, isLast: boolean): { d
  * missing or extra spaces ("spiderman" / "bat man"), and words that appear apart.
  */
 export function fuzzyMatch(query: FuzzyQuery, foldedTarget: string, options: { allowApart?: boolean } = {}): FuzzyHit | null {
+  // One edit gives back one missing letter, so a text without more letters than that cannot match.
+  let missing = query.letters & ~lettersOf(foldedTarget);
+  for (let edit = 0; edit < query.maxEdits; edit++) missing &= missing - 1;
+  if (missing) return null;
   const target = foldedTarget.trim();
   if (!target) return null;
   const tWords = target.split(" ").filter(Boolean);

@@ -11,7 +11,7 @@ import { episodesFromSeason, seriesSnapshot } from "../plugins/metadata-tmdb-tvd
 const Fastify = createRequire(new URL("../apps/server/package.json", import.meta.url))("fastify");
 
 describe("movie presentation", () => {
-  it("derives viewer badges only from visible entries and loads names once per browse", async () => {
+  it("derives viewer badges only from visible entries and reads names again only after a change", async () => {
     const db = await openDatabase({ dialect: "sqlite", sqlitePath: ":memory:" });
     await migrate(db);
     try {
@@ -22,19 +22,21 @@ describe("movie presentation", () => {
       await new DownloadJobStore(db).create({ itemKey: "movie", versionId: profile.id, title: "Private 4K", source: "torrent",
         providerPluginId: "fixture", providerJobId: "hidden", sourceRef: `sha256:${"a".repeat(64)}` });
       const container = new ServiceContainer();
-      const getMovie = vi.fn(async () => ({ title: "Movie", wantedVersionProfileIds: ["default", profile.id] }));
+      const getMovie = vi.fn(async (_operation: string) => ({ title: "Movie", wantedVersionProfileIds: ["default", profile.id] }));
       container.register({ pluginId: "movies", capability: "dev.tantalar.capability.automation.movies", invoke: getMovie });
       const service = createMovieMetadataService(container, db);
       const queries = vi.spyOn(db, "selectFrom");
       const visible = [{ fileId: "visible", itemKey: "movie", kind: "movie", versionId: "default" }];
       expect(await service.enrichItems(visible)).toMatchObject([{ versionName: "Default", showVersionBadge: false }]);
-      // Version names and custom artwork keys: one read each per browse, not per item.
+      // Version names and custom artwork keys: one read each, not one for each item.
       expect(queries.mock.calls.map(call => call[0])).toEqual(["plugin_documents", "plugin_documents"]);
       queries.mockClear(); getMovie.mockClear();
       const withCustom = await service.enrichItems([...visible, { ...visible[0]!, fileId: "custom", versionId: profile.id }]);
       expect(withCustom).toMatchObject([{ versionName: "Default", showVersionBadge: true }, { versionName: "Private 4K", showVersionBadge: true }]);
-      expect(queries.mock.calls.map(call => call[0])).toEqual(["plugin_documents", "plugin_documents"]);
-      expect(getMovie).toHaveBeenCalledTimes(1);
+      expect(queries).not.toHaveBeenCalled();
+      expect(getMovie.mock.calls.filter(call => call[0] !== "revision")).toHaveLength(1);
+      await new VersionProfiles(db).save({ ...profile, name: "Cinema 4K" }, profile.id);
+      expect(await service.enrichItems([{ ...visible[0]!, versionId: profile.id }])).toMatchObject([{ versionName: "Cinema 4K" }]);
       queries.mockRestore();
     } finally { await db.destroy(); }
   });
@@ -119,7 +121,7 @@ describe("movie presentation", () => {
   it("shares provider facts, preserves overrides, bounds artwork, and keeps legacy items readable", async () => {
     const container = new ServiceContainer();
     const record = { provider: "tmdb", externalId: "tmdb-1", title: "Manual title", year: 1999, overview: "Manual overview", manualFields: ["title", "overview", "artworkUrl"], artworkUrl: null };
-    const invoke = vi.fn(async () => record);
+    const invoke = vi.fn(async (_operation: string) => record);
     container.register({ pluginId: "movies", capability: "dev.tantalar.capability.automation.movies", invoke });
     container.register({ pluginId: "metadata", capability: "dev.tantalar.capability.metadata-provider", invoke: async () => ({
       found: true, metadata: {
@@ -131,7 +133,7 @@ describe("movie presentation", () => {
     const metadata = createMovieMetadataService(container);
     const items = [{ fileId: "f1", itemKey: "movie-1", kind: "movie", title: "Old title" }, { fileId: "f2", itemKey: "movie-1", kind: "movie", title: "Old title" }];
     const result = await metadata.enrichItems(items);
-    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls.filter(call => call[0] !== "revision")).toHaveLength(1);
     expect(result[0]).toMatchObject({ title: "Manual title", year: 1999, overview: "Manual overview", metadataSnapshot: { name: "Provider title", runtimeMinutes: 101 } });
     expect(result[0]).not.toHaveProperty("artworkUrl");
     expect(result[0]).toHaveProperty("backdropUrl", "/api/v1/library/f1/artwork/backdrop");
@@ -143,6 +145,61 @@ describe("movie presentation", () => {
     expect(metadata.artworkSource({}, { ...snapshot!, logoPath: null }, "logo")).toBeNull();
     expect(metadata.safeArtworkSource("https://evil.invalid/a.jpg")).toBeNull();
     expect(await createMovieMetadataService(new ServiceContainer()).enrichItems(items)).toEqual(items);
+  });
+
+  it("asks each plugin only for the titles and episodes that it did not give since its last change", async () => {
+    const container = new ServiceContainer();
+    const state: Record<string, string | null> = { movies: "1", series: "1", metadata: "1" };
+    const reads: Array<[string, unknown]> = [];
+    const plugin = (id: string, capability: string, answer: (operation: string, payload: any) => unknown) => container.register({ pluginId: id, capability, invoke: async (operation, payload) => {
+      if (operation === "revision") return { revision: state[id] };
+      reads.push([operation, payload]);
+      return answer(operation, payload);
+    } });
+    const names: Record<string, string> = { "movie-1": "One", "movie-2": "Two", "movie-3": "Three" };
+    plugin("movies", "dev.tantalar.capability.automation.movies", (operation, payload) => {
+      if (operation === "get-movies") return { movies: Object.fromEntries(payload.movieIds.filter((id: string) => names[id]).map((id: string) => [id, { movieId: id, title: names[id], provider: "tmdb", externalId: id }])) };
+      if (!names[payload.movieId]) throw new Error(`unknown movie ${payload.movieId}`);
+      return { title: names[payload.movieId], provider: "tmdb", externalId: payload.movieId };
+    });
+    plugin("series", "dev.tantalar.capability.automation.series", (_operation, payload) => ({ series: Object.fromEntries(payload.seriesIds.map((id: string) => [id, { seriesId: id, name: id,
+      episodes: payload.episodeKeys[id].filter((key: string) => key !== "S01E09").map((episodeKey: string) => ({ episodeKey, stillPath: "/still.jpg", ...(payload.includeEpisodes ? { title: `Part ${episodeKey}`, runtimeMinutes: 20 } : {}) })) }])) }));
+    plugin("metadata", "dev.tantalar.capability.metadata-provider", (_operation, payload) => ({ snapshots: Object.fromEntries((payload.items as Array<{ externalId: string }>).filter(item => item.externalId !== "movie-3").map(item => [`movie:${item.externalId}`, {
+      found: true, metadata: { kind: "movie", provider: "tmdb", externalId: item.externalId, name: item.externalId, posterPath: "/poster.jpg", locale: "en-GB", fetchedAt: "2026-09-05T00:00:00Z", source: "hosted" },
+    }])) }));
+    const metadata = createMovieMetadataService(container);
+    const file = (itemKey: string) => ({ fileId: `file ${itemKey}`, itemKey });
+    const films = ["movie-1", "movie-2", "movie-3", "movie-gone"].map(file);
+    const shows = ["series-a:S01E01", "series-a:S01E02-E03", "series-b:S01E09", "series-b:S01E10"].map(file);
+    const read = async (items: Array<{ fileId: string; itemKey: string }>, options?: { includeEpisodes?: boolean }) => {
+      reads.length = 0;
+      return { answer: await metadata.enrichItems(items, undefined, options) as any[], operations: reads.map(([operation]) => operation) };
+    };
+
+    const first = await read([...films, ...shows]);
+    expect(first.operations.sort()).toEqual(["details-batch", "get-movies", "get-series-batch"]);
+    expect(first.answer.map(item => item.title)).toEqual(["One", "Two", "Three", undefined, "series-a", "series-a", "series-b", "series-b"]);
+    expect(first.answer.map(item => item.episode?.title)).toEqual([undefined, undefined, undefined, undefined, "Part S01E01", "Part S01E02 / Part S01E03", undefined, "Part S01E10"]);
+    expect(first.answer[1]).toMatchObject({ metadataSnapshot: { name: "movie-2" }, artworkUrl: "/api/v1/library/file%20movie-2/artwork/poster" });
+    // Also a title without a record, an episode that is not saved and a title without a snapshot are known.
+    const again = await read([...films, ...shows]);
+    expect(again).toEqual({ answer: first.answer, operations: [] });
+    // Only the shows with a new episode are read.
+    await read([file("series-a:S01E01"), file("series-b:S01E11"), file("series-c:S01E01")]);
+    expect(reads.map(([, payload]: any) => payload.seriesIds)).toEqual([["series-b", "series-c"]]);
+    // Cards have no episode details. They do not take the place of the details.
+    expect((await read(shows, { includeEpisodes: false })).answer[0]).not.toHaveProperty("episode");
+    expect(await read(shows)).toEqual({ answer: first.answer.slice(4), operations: [] });
+
+    names["movie-1"] = "New name";
+    state.movies = "2";
+    const changed = await read([...films, ...shows]);
+    expect(changed.operations).toEqual(["get-movies"]);
+    expect(changed.answer.map(item => item.title).slice(0, 2)).toEqual(["New name", "Two"]);
+    // A plugin that does not know its state gets the questions each time.
+    state.metadata = null;
+    expect((await read(films)).operations).toEqual(["details-batch"]);
+    expect((await read(films)).operations).toEqual(["details-batch"]);
   });
 
   it("checks library access before artwork and after grant revocation", async () => {
@@ -166,7 +223,7 @@ describe("movie presentation", () => {
     });
     try {
       expect((await app.inject("/api/v1/library")).statusCode).toBe(200);
-      expect(enrichItems).toHaveBeenLastCalledWith([{ fileId: "visible", itemKey: "movie-1", kind: "movie" }]);
+      expect(enrichItems.mock.lastCall?.[0]).toEqual([{ fileId: "visible", itemKey: "movie-1", kind: "movie" }]);
       const image = await app.inject("/api/v1/library/visible/artwork/poster");
       expect(image.statusCode).toBe(200);
       expect(image.headers["cache-control"]).toBe("private, no-cache");
@@ -180,7 +237,7 @@ describe("movie presentation", () => {
       expect((await app.inject(again)).statusCode).toBe(403);
       expect(artwork).toHaveBeenCalledTimes(2);
       await app.inject("/api/v1/library");
-      expect(enrichItems).toHaveBeenLastCalledWith([]);
+      expect(enrichItems.mock.lastCall?.[0]).toEqual([]);
       expect((await app.inject("/api/v1/library/visible/artwork/original")).statusCode).toBe(400);
     } finally { await app.close(); }
   });

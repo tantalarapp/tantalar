@@ -47,11 +47,6 @@ const PreviewBody = Type.Object({
   edition: Type.Optional(Type.String()),
 });
 
-interface Req {
-  body?: unknown;
-  params?: unknown;
-}
-
 function statusOf(err: unknown): number {
   const code = (err as { code?: string }).code;
   if (code === "invalid_template" || code === "path_escape") return 400;

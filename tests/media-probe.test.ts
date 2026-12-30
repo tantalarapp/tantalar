@@ -262,6 +262,9 @@ describe("kernel probe detail index", () => {
       database: { dialect: "sqlite", sqlite: { path: join(dir, "probe.db") } },
     } };
     let kernel = await boot(options);
+    const stubMetadata = (k: typeof kernel) => vi.spyOn(k.container.resolve("dev.tantalar.capability.metadata-provider"), "invoke")
+      .mockImplementation(async (operation) => operation === "search" ? { candidates: [] } : { found: false });
+    stubMetadata(kernel);
     try {
       let address = await kernel.listen("127.0.0.1", 0);
       await kernel.auth.createUser("probe-admin", "password-probe-admin-1", "admin");
@@ -293,6 +296,7 @@ describe("kernel probe detail index", () => {
       const probe = vi.spyOn(probes, "probeMedia");
       try {
         kernel = await boot(options);
+        stubMetadata(kernel);
         address = await kernel.listen("127.0.0.1", 0);
         expect(probe).not.toHaveBeenCalled();
       } finally {

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { getSqliteDatabase, LibraryRepository, openDatabase, PluginDocumentStore } from "@tantalar/db";
 import { cleanupTempDirectories, mkdtempSync } from "./support/temp-directory.js";
 import { boot, type Kernel } from "../apps/server/src/kernel.js";
-import { KeptLists, KEPT_LISTS, KEPT_MAX_AGE_MS, KEPT_VIEWERS } from "../apps/server/src/kept-lists.js";
+import { createServingInvoke, KeptLists, KEPT_LISTS, KEPT_MAX_AGE_MS, KEPT_VIEWERS } from "../apps/server/src/kept-lists.js";
 import { ManagedArtworkStore } from "../apps/server/src/managed-artwork.js";
 import { VersionProfiles } from "../apps/server/src/version-profiles.js";
 import { defaultQualityConfiguration } from "../apps/server/src/quality-settings.js";
@@ -163,7 +163,7 @@ const allowAll = async () => {
 beforeEach(async () => { intercept = null; compute = false; await allowAll(); });
 
 /** One change of each input of a row. Every entry must alter an answer at least once, except `quiet` ones. */
-const quiet = new Set(["unfinished progress", "rescan writes the same row", "serving restart"]);
+const quiet = new Set(["rescan writes the same row", "serving restart"]);
 const viewers = () => [admin, one, two];
 const movieFiles = () => [...files.values()].filter(file => file.kind === "movie");
 const managed = async () => (await invoke(MOVIES, "list-movies")).movies as Array<{ movieId: string }>;
@@ -237,9 +237,24 @@ describe("kept explorer lists", () => {
     await Promise.all(asked.map(query => list(one, query)));
     calls = [];
     for (const query of [...asked, related("file-005")]) await list(one, query);
-    // The shelves read the titles in progress. Nothing else is read.
-    expect(calls.filter(call => call !== "revision" && call !== "set-viewer")).toEqual(["browse"]);
+    // Not even the titles in progress are read again.
+    expect(calls.filter(call => call !== "revision")).toEqual([]);
     await checked(one, related("file-005"));
+  });
+
+  it("answers Home, History and a title page again without the provider, and shows a new playback position at once", async () => {
+    const show = [...files.values()].find(file => file.itemKey.startsWith("series-fixture"))!.fileId;
+    const ask = async () => [await list(one, "view=home"), (await request(one, "/api/v1/history")).text, await list(one, `seriesOf=${show}`), await list(one, "lookup=1&file=file-004&file=file-005")];
+    const first = await ask();
+    calls = [];
+    expect(await ask()).toEqual(first);
+    expect(calls.filter(call => call !== "revision")).toEqual([]);
+    for (const positionMs of [70_000, 80_000]) {
+      await progress(one, "file-004", positionMs);
+      const [home, history] = await ask();
+      expect((JSON.parse(home!) as { continueWatching: unknown[] }).continueWatching).toContainEqual(expect.objectContaining({ fileId: "file-004", positionMs }));
+      expect((JSON.parse(history!) as { history: unknown[] }).history).toContainEqual(expect.objectContaining({ fileId: "file-004", positionMs }));
+    }
   });
 
   it("answers the title page of a show when other lists pushed out some of its lists", async () => {
@@ -401,7 +416,11 @@ describe("kept explorer lists", () => {
     await watch(one, "file-007", true);
     await watch(one, "file-007", false);
     // The rows are read. Their titles are not.
-    intercept = async operation => { if (operation === "get-movies") { intercept = null; await watch(one, "file-007", true); } };
+    let read = false;
+    intercept = async operation => {
+      if (operation === "browse") read = true;
+      else if (read && operation === "revision") { intercept = null; await watch(one, "file-007", true); }
+    };
     expect((await page(one, ALL_FILES)).items.find(item => item.fileId === "file-007")).toMatchObject({ watched: false });
     expect(await row(one, "file-007")).toMatchObject({ watched: true });
   });
@@ -420,9 +439,12 @@ describe("kept explorer lists", () => {
   });
 
   it("keeps no list whose enrichment missed a provider answer", async () => {
-    await invoke(METADATA, "details", { kind: "movie", externalId: "tmdb-9001", name: "x", refresh: true });
     for (const reads of [["get-movies", "get-movie"], ["get-series-batch", "get-series"], ["details-batch", "details"]]) {
       await watch(one, "file-007", (await row(one, "file-007"))!.watched !== true);
+      // Each provider has a new state, so none of its earlier answers is used.
+      await invoke(METADATA, "details", { kind: "movie", externalId: "tmdb-9001", name: "x", refresh: true });
+      await invoke(MOVIES, "update-movie", { movieId: files.get("file-001")!.itemKey, overview: `Edited ${++number}` });
+      await invoke(SERIES, "update-series", { seriesId: "series-fixture-show", name: `Fixture Show ${number}` });
       intercept = operation => { if (reads.includes(operation)) throw new Error(`request call ${operation} timed out`); };
       const partial = [await list(one, ALL_FILES), await list(one, ALL_SHOWS)];
       for (const query of [SHELVES, PERSON, related("file-003")]) await list(one, query);
@@ -452,11 +474,12 @@ describe("kept explorer lists", () => {
     const unseen = () => names.some(name => !quiet.has(name) && !visible.has(name));
     for (let round = 0; round < 5 || (round < 15 && unseen()); round++) {
       for (const name of [...names].sort(() => random() - 0.5)) {
-        const asked = viewers().flatMap(viewer => [ALL_FILES, ALL_SHOWS, queries(), queries(), SHELVES, PERSON, related(pick([...files.keys()]))].map(query => ({ viewer, query })));
-        // More like this answers 404 for a title that the viewer may not see.
+        const asked = viewers().flatMap(viewer => [ALL_FILES, ALL_SHOWS, queries(), queries(), SHELVES, PERSON, related(pick([...files.keys()])), "view=home", "history",
+          `lookup=1&file=${pick([...files.keys()])}&item=${encodeURIComponent(pick([...files.values()]).itemKey)}`, `seriesOf=${pick([...files.keys()])}`].map(query => ({ viewer, query })));
+        // A title that the viewer may not see, and a movie as a series, get the answer 404.
         const answers = () => Promise.all(asked.map(async ({ viewer, query }) => {
-          const { status, text } = await request(viewer, `/api/v1/library?${query}`);
-          expect(query.startsWith("relatedTo") ? [200, 404] : [200], text.slice(0, 300)).toContain(status);
+          const { status, text } = await request(viewer, query === "history" ? "/api/v1/history" : `/api/v1/library?${query}`);
+          expect(/^(?:relatedTo|seriesOf)/.test(query) ? [200, 404] : [200], text.slice(0, 300)).toContain(status);
           return text;
         }));
         if (random() < 0.7) await allowAll();
@@ -510,5 +533,20 @@ describe("KeptLists", () => {
       expect(vi.getTimerCount()).toBe(0);
       expect(await get("b")).toBe(4);
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe("createServingInvoke", () => {
+  it("shares a short answer until the provider changes, and does not keep a very long one", async () => {
+    let revision = "r1", rows = 500, sent = 0;
+    const provider = { invoke: async (operation: string) => operation === "revision" ? { revision } : { rows: Array(rows).fill({}), sent: ++sent } };
+    const ask = createServingInvoke({ resolve: () => provider } as never);
+    const lookup = () => ask("lookup", { seriesKey: "series:one" }) as Promise<{ sent: number }>;
+    expect((await lookup()).sent).toBe(1);
+    expect((await lookup()).sent).toBe(1);
+    revision = "r2";
+    rows = 501;
+    expect((await lookup()).sent).toBe(2);
+    expect((await lookup()).sent).toBe(3);
   });
 });

@@ -13,7 +13,7 @@
  *  - A transport seam (`setTransport`) lets tests inject responses without
  *    any network. Production uses fetch.
  */
-import { runPlugin, definePlugin, type PluginContext, type PluginDefinition } from "@tantalar/plugin-sdk";
+import { runPlugin, definePlugin, type PluginDefinition } from "@tantalar/plugin-sdk";
 import {
   PROTOCOL_VERSION,
   validateManifest,
@@ -143,7 +143,6 @@ interface CapsCache {
 let emitFn:
   | ((type: string, payload: Record<string, unknown>, opts?: { correlationId?: string }) => Promise<void>)
   | null = null;
-let logFn: PluginContext["log"] | null = null;
 let storeGet: ((key: string) => Promise<{ doc: unknown } | null>) | null = null;
 let storePut: ((key: string, doc: unknown) => Promise<void>) | null = null;
 
@@ -331,7 +330,6 @@ const plugin: PluginDefinition = definePlugin({
   manifest,
   async mount(ctx) {
     emitFn = async (type, payload, opts) => ctx.emit(type, payload, opts);
-    logFn = (level, message) => ctx.log(level, message);
     storeGet = (key) => ctx.storage.get(key);
     storePut = (key, doc) => ctx.storage.put(key, doc);
     cfg = loadConfig();
@@ -341,7 +339,6 @@ const plugin: PluginDefinition = definePlugin({
   },
   async unmount(ctx) {
     emitFn = null;
-    logFn = null;
     storeGet = null;
     storePut = null;
     ctx.log("info", "indexer-torznab-newznab unmounted");

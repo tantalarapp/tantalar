@@ -27,7 +27,6 @@ import {
   EventTypes,
   TransferMeter,
   validateSpeedLimit,
-  type DownloadRequest,
   type DownloadState,
   type DownloadStatus,
   type ProviderSpeedLimit,
@@ -668,7 +667,6 @@ async function addJob(rawPayload: unknown): Promise<DownloadStatus> {
   let displayName: string;
   let announceUrls: string[];
   let sizeBytes: number;
-  let filesList: Array<{ path: string; lengthBytes: number }>;
   let sourceKind: "file" | "magnet";
   let sourceRef: string;
   let magnetUri: string | undefined;
@@ -683,7 +681,6 @@ async function addJob(rawPayload: unknown): Promise<DownloadStatus> {
     magnetUri = resolvedSource;
     // Size unknown until metadata arrives; conservative 0 passes quota check.
     sizeBytes = 0;
-    filesList = [];
   } else if (isAbsolute(resolvedSource) && resolvedSource.endsWith(".torrent")) {
     // Local .torrent metainfo path (seeded/test surface or cached HTTP download).
     // The .torrent file itself is metadata, not payload: it must exist and read
@@ -700,7 +697,6 @@ async function addJob(rawPayload: unknown): Promise<DownloadStatus> {
     displayName = parsed.name;
     announceUrls = parsed.announceUrls;
     sizeBytes = parsed.files.reduce((a, f) => a + f.lengthBytes, 0);
-    filesList = parsed.files;
     sourceKind = "file";
     sourceRef = resolvedSource;
   } else {

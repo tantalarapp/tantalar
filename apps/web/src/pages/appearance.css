@@ -22,31 +22,6 @@
   max-width: 46rem;
 }
 
-.tantalar-appearance-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  margin-top: 0.2rem;
-  color: var(--tantalar-color-text, #eef0f6);
-  animation: tantalar-status-in 180ms ease-out;
-}
-
-.tantalar-appearance-status::before {
-  width: 0.45rem;
-  height: 0.45rem;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--tantalar-color-success, #46a758);
-  content: "";
-}
-
-@keyframes tantalar-status-in {
-  from {
-    opacity: 0;
-    transform: translateY(-0.2rem);
-  }
-}
-
 /* ---- Two-column layout ---------------------------------------------------- */
 
 .tantalar-appearance-layout {
@@ -755,10 +730,6 @@ button.tantalar-color-row {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tantalar-appearance-status {
-    animation: none;
-  }
-
   .tantalar-preset,
   .tantalar-color-row,
   .tantalar-color-row__chevron {

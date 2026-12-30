@@ -4,6 +4,7 @@
 set -euo pipefail
 candidate=${1:?candidate image required}
 revision=${2:?source revision required}
+node scripts/version.mjs check
 version=$(node scripts/version.mjs show version)
 # Include prereleases. The GitHub "latest" endpoint excludes alpha releases.
 repository=tantalarapp/tantalar
@@ -56,10 +57,7 @@ check_install() {
   echo "Testing $phase ($expected)"
   docker run -d --name "$name" --network none --pull never \
     -v "$name-$data:/data" -v "$name-$config:/config" "$image" >/dev/null
-  if [[ "$phase" == fresh ]]; then
-    docker exec "$name" node scripts/version.mjs check
-    docker cp tests/fixtures/usenet/. "$name:/tmp/"
-  fi
+  if [[ "$phase" == fresh ]]; then docker cp tests/fixtures/usenet/. "$name:/tmp/"; fi
   timeout 120 docker exec -i "$name" node --input-type=module - "$phase" "$expected" "$revision" < tests/release-image.mjs
   docker stop "$name" >/dev/null
   docker rm "$name" >/dev/null

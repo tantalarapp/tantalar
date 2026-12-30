@@ -80,7 +80,8 @@ old_version="$("$NODE" -p 'JSON.parse(fs.readFileSync(process.argv[1])).version'
 for one in old new; do
   if [ "$(uname -s)" = Darwin ]; then
     codesign --force --deep --sign - "$test/$one/app/Tantalar.app"
-    hdiutil create -quiet -volname Tantalar -srcfolder "$test/$one/app" -format ULFO "$test/$one/$asset"
+    # Throwaway test images skip the slow compression of the release DMG (ULMO).
+    hdiutil create -quiet -volname Tantalar -srcfolder "$test/$one/app" -format UDRO "$test/$one/$asset"
     (cd "$test/$one" && shasum -a 256 "$asset" > SHA256SUMS)
   else
     tar -czf "$test/$one/$asset" -C "$test/$one/app" .

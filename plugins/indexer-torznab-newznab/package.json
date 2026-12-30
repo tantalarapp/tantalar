@@ -14,9 +14,9 @@
       "types": "./dist/wire.d.ts",
       "default": "./dist/wire.js"
     },
-    "./site-file": {
-      "types": "./dist/site-file.d.ts",
-      "default": "./dist/site-file.js"
+    "./site-settings": {
+      "types": "./dist/site-settings.d.ts",
+      "default": "./dist/site-settings.js"
     },
     "./site-runner": {
       "types": "./dist/site-runner.d.ts",

@@ -9,7 +9,7 @@
  *  - /api?t=caps → categories + search modes
  *  - /api?t=search|tvsearch|movie&query/season/ep + apikey → results RSS
  */
-import { IndexerError, type IndexerLimits, type IndexedRelease } from "@tantalar/contracts";
+import { IndexerError, type IndexerLimits } from "@tantalar/contracts";
 import type { IndexerCapabilities } from "@tantalar/contracts";
 
 /**
@@ -262,13 +262,6 @@ export function buildQueryUrl(opts: {
   void opts.protocol;
   return base.toString();
 }
-
-/** Default limits applied when the operator configures none. */
-export const DEFAULT_WIRE_LIMITS: IndexerLimits = {
-  maxSearchesPerWindow: 0,
-  windowMs: 60_000,
-  retentionDays: 0,
-};
 
 /** Build the neutral capabilities doc from parsed caps. */
 export function toCapabilities(

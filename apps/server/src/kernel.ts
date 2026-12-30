@@ -5,7 +5,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, realpath } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, dirname, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { loadConfig, dumpConfig, CLIENT_PROTOCOLS, clientListenerSettings, unsecret, resolveFlowsPolicy, resolveRemotePolicy, redactRemoteNetwork, type ClientProtocol, type LoadedConfig } from "@tantalar/config";
 import { RemoteAccess, hostGatewayAddresses } from "./remote-access.js";
@@ -46,8 +45,8 @@ import { type ServingDeps } from "./serving.js";
 import { upcomingReleases } from "./upcoming.js";
 import { catalogSeriesFiles } from "./series-groups.js";
 import { MANAGED_ARTWORK_OWNER, ManagedArtworkStore } from "./managed-artwork.js";
-import { countChanges, createListRevision, createManagedRevision } from "./kept-lists.js";
-import { catalogQuality, createMovieMetadataService } from "./movie-metadata.js";
+import { countChanges, createListRevision, createManagedRevision, createServingInvoke, keptSetting } from "./kept-lists.js";
+import { createMovieMetadataService } from "./movie-metadata.js";
 import { DeviceTokenService } from "./jellyfin/device-tokens.js";
 import { embyServerId } from "./jellyfin/emby.js";
 import { loadJellyfinIdentity } from "./jellyfin/ids.js";
@@ -362,9 +361,10 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
   // Serving support shared by the Control serving routes (8790) and the
   // Jellyfin listener: one fail-closed grant resolver, one metadata service.
   const movieMetadata = createMovieMetadataService(container, db);
-  const resolveLibraryAccess = async (userId: string, isAdmin: boolean): Promise<string[]> => {
-    const enabled = (await libraries.list()).filter((library) => library.enabled).map((library) => library.id);
-    if (isAdmin) return enabled;
+  const enabledLibraries = keptSetting(db, async () => (await libraries.list()).filter((library) => library.enabled).map((library) => library.id));
+  const keptAccess = keptSetting(db, async () => new Map<string, readonly string[]>());
+  const readLibraryAccess = async (userId: string): Promise<readonly string[]> => {
+    const allowed = new Set(await enabledLibraries());
     const row = await db
       .selectFrom("ui_preferences")
       .select(preferencesText)
@@ -373,7 +373,6 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     if (!row) return [];
     try {
       const parsed = JSON.parse(row.preferences) as { libraryIds?: unknown };
-      const allowed = new Set(enabled);
       return Array.isArray(parsed.libraryIds) && parsed.libraryIds.every((id) => typeof id === "string")
         ? parsed.libraryIds.filter((libraryId) => allowed.has(libraryId))
         : [];
@@ -381,24 +380,26 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
       return [];
     }
   };
-  const enrichItems: NonNullable<ServingDeps["enrichItems"]> = async (items, versionBadgeItemKeys, options) => {
-    const [enriched, files] = await Promise.all([
-      movieMetadata.enrichItems(items, versionBadgeItemKeys, options),
-      catalogQuality(db, items.map(item => item.fileId)),
-    ]);
-    const quality = new Map(files.map((file) => [file.fileId, file.quality]));
-    return enriched.map((item) => ({ ...item, ...(quality.get(item.fileId) && quality.get(item.fileId) !== "unknown" ? { qualityProfile: quality.get(item.fileId) } : {}) }));
+  const resolveLibraryAccess = async (userId: string, isAdmin: boolean): Promise<readonly string[]> => {
+    if (isAdmin) return enabledLibraries();
+    const kept = await keptAccess();
+    let access = kept.get(userId);
+    if (!access) kept.set(userId, access = await readLibraryAccess(userId));
+    return access;
   };
   const artwork: NonNullable<ServingDeps["artwork"]> = async (fileId, variant, held) => {
     const item = await db.selectFrom("media_catalog").select("itemKey").where("fileId", "=", fileId).executeTakeFirst();
     if (!item) throw new Error("artwork unavailable");
     return movieMetadata.itemArtwork(item.itemKey, variant, held);
   };
+  const listRevision = createListRevision(db, container);
+  const invokeServing = createServingInvoke(container);
   const sharedServing = (): JellyfinServing | null => container.hasProviders(SERVING_CAPABILITY)
     ? {
-        invoke: (operation, payload) => container.resolve(SERVING_CAPABILITY).invoke(operation, payload),
+        invoke: invokeServing,
         resolveLibraryAccess,
-        enrichItems,
+        enrichItems: movieMetadata.enrichFiles,
+        listRevision,
         artwork,
         itemArtwork: (itemKey, variant) => movieMetadata.itemArtwork(itemKey, variant),
       }
@@ -664,7 +665,6 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
   const webhooks = new WebhookDeliveries({ db, bus, log: { warn: (detail, message) => log.warn(detail, message) } });
   webhooks.start();
 
-  const here = dirname(fileURLToPath(import.meta.url));
   const downloadVpn: DownloadVpn = new DownloadVpn({
     stateDir: join(runtimeDataDir, "vpn"), documents, secrets,
     publishHealth: payload => bus.publish({ type: EventTypes.TunnelHealthChanged, producer: "core", payload }),
@@ -1084,8 +1084,9 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
         // durable media catalog so unresolvable ids return 404.
         ...(container.hasProviders(SERVING_CAPABILITY) || pluginInstallations.isDisabled("dev.tantalar.plugin.serving")
           ? {
-              serving: (invoke): ServingDeps => ({
-                invoke,
+              serving: (): ServingDeps => ({
+                // The same kept answers as the Jellyfin server.
+                invoke: invokeServing,
                 requireAuth: null as never, // filled in by buildServer (see http.ts)
                 prepareProbe: batchRestore ? prepareProbe : undefined,
                 probeDetail: (fileId) => probes.detail(fileId),
@@ -1094,11 +1095,11 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
                 hlsRoot,
                 resolveSegmentPath,
                 resolveLibraryAccess,
-                enrichItems,
+                enrichItems: movieMetadata.enrichFiles,
                 artwork,
                 seriesFiles: (fileIds) => catalogSeriesFiles(db, fileIds),
                 upcoming: (viewer, from) => upcomingReleases(db, container, viewer, from),
-                listRevision: createListRevision(db, container),
+                listRevision,
                 watchSync: { secrets, credentials: () => watchSyncCredentials(), publish: (event) => bus.publish(event) },
               }),
             }
@@ -1366,11 +1367,11 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
       ffmpegCommand: configuredFfmpegCommand(),
       qualityLadder: ["1280x720"],
     });
-    // Test the GPU encoders and the HDR filters in the background; software encoding works until then.
-    void verifyHardwareEncoders().then(async ({ hardwareEncoders, gpuPictures, toneMap }) => {
-      if (!(hardwareEncoders.length || toneMap) || !container.hasProviders(SERVING_CAPABILITY)) return;
-      await container.resolve(SERVING_CAPABILITY).invoke("configure", { hardwareEncoders, gpuPictures, toneMap });
-      log.info({ hardwareEncoders, gpuPictures, toneMap }, "hardware video encoders verified");
+    // Test the GPU encoders, the HDR filters and the read burst in the background; software encoding works until then.
+    void verifyHardwareEncoders().then(async (verified) => {
+      if (!(verified.hardwareEncoders.length || verified.toneMap || verified.readBurst) || !container.hasProviders(SERVING_CAPABILITY)) return;
+      await container.resolve(SERVING_CAPABILITY).invoke("configure", verified);
+      log.info(verified, "hardware video encoders verified");
     }).catch(() => undefined);
     // The catalog owns membership. Replace the plugin snapshot in bounded
     // batches without probing files or writing the entire snapshot per row.

@@ -2,14 +2,18 @@
 import { createHash, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, realpath, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { join, resolve, sep } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
-import tar from "tar-stream";
 import { validateManifest, type PluginManifest } from "@tantalar/contracts";
 import { packageEntryPaths } from "@tantalar/plugin-sdk";
 import { PLUGIN_SIGNING_KEYS, type PluginSigningKey, type SignedPluginTier } from "./plugin-signing-keys.js";
+
+const require = createRequire(import.meta.url);
+/** Loads with the first package, not with each start of the server. */
+const tar = () => require("tar-stream") as typeof import("tar-stream");
 
 export const PACKAGE_SIGNATURE_FILE = "tantalar-signature.json";
 export type PluginTier = SignedPluginTier | "unlisted";
@@ -115,7 +119,7 @@ async function readPackage(input: PackageInput, options: PluginPackageOptions): 
   const tree = new Map<string, { spelling: string; directory: boolean }>();
   let count = 0;
   let total = 0;
-  const extractor = tar.extract();
+  const extractor = tar().extract();
   extractor.on("entry", (header, stream, next) => {
     try {
       if (header.type !== "file" && header.type !== "directory") {
@@ -270,7 +274,7 @@ export async function extractPluginPackage(input: PackageInput, stagingRoot: str
 }
 
 async function archiveFiles(files: readonly PackageFile[], limits: PluginPackageLimits): Promise<Buffer> {
-  const pack = tar.pack();
+  const pack = tar().pack();
   const chunks: Buffer[] = [];
   const output = new Transform({ transform(chunk: Buffer, _encoding, next) { chunks.push(chunk); next(); } });
   const finished = pipeline(pack, createGzip(), byteLimit(limits.maxCompressedBytes, "compressed size"), output);

@@ -30,12 +30,13 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         codeSplitting: {
+          // What each page needs is in two files, because a browser asks a server without HTTP/2 for only six files at a time.
           groups: [
-            { name: "vendor-hls", test: /node_modules[\\/]hls\.js/, priority: 30 },
-            { name: "vendor-mantine", test: /node_modules[\\/]@mantine[\\/]/, priority: 20 },
-            { name: "vendor-tanstack", test: /node_modules[\\/]@tanstack[\\/]/, priority: 20 },
-            { name: "vendor-react", test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 25 },
-            { name: "vendor-icons", test: /node_modules[\\/]symbols-react[\\/]/, priority: 15 },
+            { name: "vendor-hls", test: /node_modules[\\/]hls\.js/, priority: 40 },
+            // The icons change with the app, the other packages do not.
+            { name: "vendor", test: /node_modules[\\/](?!symbols-react)/, tags: ["$initial"], priority: 30 },
+            { name: "app", tags: ["$initial"], priority: 20 },
+            { name: "vendor-mantine", test: /node_modules[\\/]@mantine[\\/]/, priority: 10 },
           ],
         },
       },

@@ -148,11 +148,14 @@ jobs:
           IMAGE: ghcr.io/tantalarapp/tantalar:${{ needs.version.outputs.version }}
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.repository_owner }}" --password-stdin
-          for arch in amd64 arm64; do
-            zstd -dc "images/image-$arch/image.tar.zst" | docker load
-            docker tag "$IMAGE" "$IMAGE-$arch"
-            docker push "$IMAGE-$arch"
-          done
+          bash scripts/push-image.sh images/image-amd64/image.tar.zst "$IMAGE-amd64" &
+          push_amd64=$!
+          bash scripts/push-image.sh images/image-arm64/image.tar.zst "$IMAGE-arm64" &
+          push_arm64=$!
+          rc=0
+          wait "$push_amd64" || rc=1
+          wait "$push_arm64" || rc=1
+          test "$rc" -eq 0
           docker buildx imagetools create --tag "$IMAGE" "$IMAGE-amd64" "$IMAGE-arm64"
           digest="$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')"
           docker logout ghcr.io

@@ -82,7 +82,7 @@ it("reads the saved data and the tags of every title at once", async () => {
   for (const path of paths) {
     calls.length = 0;
     answers.push(await get(path));
-    expect(calls, path).toEqual(["details-batch", "details-batch"]);
+    expect(calls, path).toEqual(["details-batch"]);
   }
   expect(answers[0].items.find((item: any) => item.id === film.id)).toMatchObject({ kind: "movie", tags: ["kids"], metadataSnapshot: { name: "movie 3", genres: ["Drama"] } });
   expect(answers[0].items.find((item: any) => item.id === show.id)).toMatchObject({ kind: "series", metadataSnapshot: { name: "series 3" } });
