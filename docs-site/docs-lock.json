@@ -4,9 +4,9 @@
     "commit": "058274ef74e5c1c9a2887c2870ad0f59a5150892"
   },
   "review": {
-    "version": "0.1.0-alpha.20261230.1472",
+    "version": "0.1.0-alpha.20261230.1474",
     "docsCommit": "058274ef74e5c1c9a2887c2870ad0f59a5150892",
-    "appSurface": "sha256:e93885be3532d0f06a851236d0df855f0d2c336308d493d54f9dc3f2af345026",
-    "reason": "Control adds a read-only playback summary and sidebar count. The current playback guide remains accurate and no setup or playback steps changed."
+    "appSurface": "sha256:98b30548f25d59adeef104d00f37a73b6b0338ac2d77332e2b4a5bb3af06cdb1",
+    "reason": "Control adds a read-only playback summary and sidebar count. No guide steps changed. This retry isolates idle notification tests from playback sessions."
   }
 }

@@ -2,6 +2,8 @@ import { expect, test } from "@playwright/test";
 import { signIn } from "./helpers";
 
 test("release action failure shows beside the grid and success goes to the activity panel", async ({ page }) => {
+  // The unread dot appears only when idle. Other tests can leave a playback session open.
+  await page.route("**/api/v1/playback?sessionsOnly=true", route => route.fulfill({ json: { sessions: [] } }));
   await page.route("**/api/v1/users/*/ui-preferences", route => route.fulfill({ json: { preferences: {} } }));
   await page.route("**/api/v1/acquisition/managed/movie/movie-notice", route => route.fulfill({ json: {
     item: { id: "movie-notice", kind: "movie", title: "Observatory", year: 2026, monitored: true, episodes: [], tags: [] }, files: [],

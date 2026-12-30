@@ -2,6 +2,8 @@ import { expect, test } from "@playwright/test";
 import { chooseScheme, signIn } from "./helpers";
 
 test("a live plugin event waits in the activity panel and opens its Control route", async ({ page }) => {
+  // The unread dot appears only when idle. Other tests can leave a playback session open.
+  await page.route("**/api/v1/playback?sessionsOnly=true", route => route.fulfill({ json: { sessions: [] } }));
   await signIn(page);
   await expect(page.locator('[aria-label="Notifications"][data-live="live"]')).toBeAttached({ timeout: 15_000 });
 
