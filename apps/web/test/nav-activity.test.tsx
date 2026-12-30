@@ -20,6 +20,7 @@ const run = (over: Partial<JobRun>): JobRun => ({
 const download = { jobId: "d1", title: "Arrival.2160p", progressPercent: 42, sizeBytes: 0, receivedBytes: 0, etaAt: null } as unknown as ActiveDownload;
 
 beforeEach(() => {
+  vi.spyOn(api, "activePlayback").mockResolvedValue({ sessions: [] });
   Object.defineProperty(window, "matchMedia", { writable: true, value: vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) });
   vi.spyOn(api, "catalogRematch").mockResolvedValue({ state: "idle", total: 0, checked: 0, matched: 0, errors: 0 });
   vi.spyOn(api, "updates").mockResolvedValue({
@@ -39,7 +40,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 function Navigation({ area, child, collapsed }: { area: ControlArea; child?: ControlChild; collapsed?: boolean }) {
   const [route, setRoute] = useState<{ area: ControlArea; child?: ControlChild }>({ area, ...(child ? { child } : {}) });
-  return <ControlNavigation area={route.area} child={route.child} collapsed={collapsed} activity={useNavActivity()}
+  return <ControlNavigation area={route.area} child={route.child} collapsed={collapsed} activity={useNavActivity(route.area === "playback")}
     onNavigate={(next, nested) => setRoute({ area: next, ...(nested ? { child: nested } : {}) })} />;
 }
 
@@ -275,4 +276,42 @@ it("marks System and Updates as running in navigation while an update runs", asy
   expect(await screen.findByRole("button", { name: "System, 1 running" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Updates, 1 running" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Health" }).hasAttribute("data-activity")).toBe(false);
+});
+
+it.each([false, true])("counts active playback in Control and navigation (collapsed %s)", async collapsed => {
+  vi.spyOn(api, "jobRuns").mockResolvedValue({ runs: [], total: 0 });
+  vi.spyOn(api, "activeDownloads").mockResolvedValue({ jobs: [], total: 0 });
+  const session = { sessionId: "direct", title: "Daybreak", viewer: "Ari", client: "Den TV", mode: "direct",
+    state: "playing", positionMs: 30000, durationMs: 120000, endedAt: null };
+  const client = new QueryClient();
+  const key = ["admin", "playback"];
+  client.setQueryData(key, { sessions: [session, { ...session, sessionId: "old", state: "ended" }] });
+  render(<MantineProvider><QueryClientProvider client={client}><CollectionUserContext.Provider value="u1">
+    <ActivityIndicator playbackPage /><Navigation area="playback" collapsed={collapsed} />
+  </CollectionUserContext.Provider></QueryClientProvider></MantineProvider>);
+  await userEvent.click(screen.getByRole("button", { name: "Activity: 1 running. Show details" }));
+  expect(screen.getByRole("button", { name: "Playback, 1 running" })).toBeTruthy();
+  expect(await screen.findByText("Daybreak")).toBeTruthy();
+  expect(api.activePlayback).not.toHaveBeenCalled();
+  expect(screen.getByText("Ari · Den TV · Playing · 0:30 of 2:00")).toBeTruthy();
+  expect(document.querySelector('[aria-label="Daybreak: playback position"]')?.getAttribute("aria-valuenow")).toBe("25");
+  act(() => { client.setQueryData(key, { sessions: [{ ...session, state: "transcoding", mode: "hls" }] }); });
+  expect(await screen.findByText(/Den TV · Converting/)).toBeTruthy();
+  act(() => { client.setQueryData(key, { sessions: [] }); });
+  expect(await screen.findByText("Nothing is running.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Playback" })).toBeTruthy();
+});
+
+it("shares one lightweight session request with navigation alongside other work", async () => {
+  busy();
+  vi.mocked(api.activePlayback).mockResolvedValue({ sessions: [{
+    sessionId: "live", fileId: "film", title: "Daybreak", viewer: "Ari", client: "Web", network: "local",
+    mode: "direct", state: "playing", positionMs: 0, durationMs: 0, startedAt: new Date().toISOString(),
+    endedAt: null, closeReason: null, workerAlive: false, maxBitrateKbps: 0,
+  }] });
+  mount("overview");
+  await userEvent.click(await screen.findByRole("button", { name: "Activity: 6 running. Show details" }));
+  expect(screen.getByRole("button", { name: "Playback, 1 running" })).toBeTruthy();
+  expect((await screen.findByText("Daybreak")).closest("a")?.getAttribute("href")).toBe("#/admin/playback");
+  expect(api.activePlayback).toHaveBeenCalledOnce();
 });

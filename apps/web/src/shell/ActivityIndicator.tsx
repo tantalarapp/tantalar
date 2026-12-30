@@ -2,7 +2,7 @@
  * Header activity indicator for Control, Media and signed-in Setup. The square
  * always shows: still while idle, moving while work runs. Its panel lists
  * running work and recent messages, so notices never cover page content.
- * Control lists jobs, imports and downloads. Media lists the viewer's
+ * Control lists jobs, imports, downloads and playback. Media lists the viewer's
  * playback sessions. Administrators also see automatic matching.
  */
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -470,10 +470,24 @@ function ActivityPopover({ count, links, notificationsHref, running, error, empt
 /** Open work for one Control destination: running now, failed and still unresolved, and warnings. */
 export interface NavCounts { readonly running: number; readonly failed: number; readonly warnings: number; /** The issue that the badge opens: the most urgent one that is not acknowledged. */ readonly issue?: string }
 /** Open work for each Control destination. Absent or all 0 means idle. */
-export interface NavActivity { readonly downloads: NavCounts; readonly scans: NavCounts; readonly matching?: number; readonly jobs: NavCounts; readonly updates?: NavCounts }
+export interface NavActivity { readonly playback?: NavCounts; readonly downloads: NavCounts; readonly scans: NavCounts; readonly matching?: number; readonly jobs: NavCounts; readonly updates?: NavCounts }
 
 const NAV_JOBS_POLL_MS = 30_000;
 const NO_ATTENTION = { failed: 0, warnings: 0 };
+
+// Playback already polls the full snapshot. Other Control pages need no hardware probes.
+// The header owns polling, and navigation observes the same cache entry.
+function useControlPlayback(playbackPage: boolean, poll = false, fast = false) {
+  const userId = useContext(CollectionUserContext);
+  const query = useQuery({
+    queryKey: playbackPage ? ["admin", "playback"] : ["admin", "playback", "active", userId],
+    queryFn: ({ signal }) => playbackPage ? api.playbackAdmin({ signal }) : api.activePlayback(signal),
+    enabled: !playbackPage && poll && userId !== null,
+    refetchInterval: fast ? ACTIVE_POLL_MS : IDLE_JOBS_POLL_MS,
+    retry: false,
+  });
+  return { rows: query.isError ? [] : query.data?.sessions.filter(session => session.state !== "ended") ?? [], error: query.isError };
+}
 
 /**
  * Open work for the Control navigation. Running work comes from the header
@@ -481,7 +495,8 @@ const NO_ATTENTION = { failed: 0, warnings: 0 };
  * polling. Job failures and warnings are the one request the navigation
  * adds: a count from the server every 30 s.
  */
-export function useNavActivity(): NavActivity {
+export function useNavActivity(playbackPage = false): NavActivity {
+  const playback = useControlPlayback(playbackPage);
   const rematch = useCatalogRematch(false);
   const matches = useRunningSeriesMatches();
   const runs = useQuery({ queryKey: ["jobs", "activity"], queryFn: () => api.jobRuns(RUNNING_JOBS_QUERY), enabled: false });
@@ -496,6 +511,7 @@ export function useNavActivity(): NavActivity {
     return issue ? { issue: issue.id } : {};
   };
   return {
+    playback: { running: playback.rows.length, failed: 0, warnings: 0 },
     downloads: {
       ...first(queue.data?.issues),
       running: summary.downloadTotal + (queue.data?.imports?.total ?? 0),
@@ -509,7 +525,7 @@ export function useNavActivity(): NavActivity {
   };
 }
 
-export function ActivityIndicator({ links = true }: { links?: boolean }) {
+export function ActivityIndicator({ links = true, playbackPage = false }: { links?: boolean; playbackPage?: boolean }) {
   const [opened, setOpened] = useState(false);
   const [busy, setBusy] = useState(false);
   const reduceMotion = useReducedMotion();
@@ -546,7 +562,9 @@ export function ActivityIndicator({ links = true }: { links?: boolean }) {
   const imports = queue.data?.imports;
   const matches = useRunningSeriesMatches();
   const rematch = useCatalogRematch(!updateRestarting);
-  const count = summary.count + (imports?.total ?? 0) + matches.length + Number(rematch.data?.state === "running") + Number(Boolean(updateProgress));
+  const playback = useControlPlayback(playbackPage, links && !updateRestarting, fast);
+  const sessions = links ? playback.rows : [];
+  const count = sessions.length + summary.count + (imports?.total ?? 0) + matches.length + Number(rematch.data?.state === "running") + Number(Boolean(updateProgress));
   const activeJob = summary.jobs.some(job => job.libraryId);
   const scans = useLibraryScans({ enabled: activeJob && !updateRestarting, activeJob });
   const hiddenJobs = summary.jobs.length - SHOWN_ROWS;
@@ -561,11 +579,22 @@ export function ActivityIndicator({ links = true }: { links?: boolean }) {
       count={count}
       links={links}
       notificationsHref={NOTIFICATIONS_HREF}
-      error={error}
+      error={error ?? (links && !updateProgress && playback.error ? "Playback did not load. Tantalar tries again in a few seconds." : null)}
       holdOpen={confirming}
       onBusyChange={setBusy}
       onOpenChange={setOpened}
       running={(close) => <>
+        {sessions.length > 0 ? <>
+          <ul className="tantalar-activity__list" aria-label="Playback">
+            {sessions.slice(0, SHOWN_ROWS).map(session => {
+              const detail = playbackDetail(session);
+              return <ActivityRow key={session.sessionId} href="#/admin/playback" onOpen={close}
+                title={session.title} detail={[session.viewer, session.client, detail.text].filter(Boolean).join(" · ")}
+                percent={detail.percent} barLabel={`${session.title}: playback position`} />;
+            })}
+          </ul>
+          {sessions.length > SHOWN_ROWS ? <MoreLine href="#/admin/playback" onOpen={close}>And {sessions.length - SHOWN_ROWS} more {sessions.length === SHOWN_ROWS + 1 ? "session" : "sessions"}</MoreLine> : null}
+        </> : null}
         {updates.data?.progress ? <SystemUpdateRow status={updates.data} links={links} onOpen={close} /> : null}
         {rematch.data?.state === "running" ? <AutomaticMatchRow status={rematch.data} updatedAt={rematch.dataUpdatedAt}
           failed={rematch.isError} links={links} onOpen={close} /> : null}
@@ -639,7 +668,7 @@ function clock(ms: number): string {
 }
 
 /** Words and progress for one playback session. Position comes from the player's last report. */
-export function playbackDetail(session: ViewerPlaybackSession): { text: string; percent: number | null } {
+export function playbackDetail(session: Pick<ViewerPlaybackSession, "positionMs" | "durationMs"> & { state: string }): { text: string; percent: number | null } {
   const state = session.state === "waiting" ? "Starting" : session.state === "transcoding" ? "Converting" : "Playing";
   if (session.durationMs <= 0) return { text: state, percent: null };
   return {

@@ -4,9 +4,9 @@
     "commit": "058274ef74e5c1c9a2887c2870ad0f59a5150892"
   },
   "review": {
-    "version": "0.1.0-alpha.20261230.1469",
+    "version": "0.1.0-alpha.20261230.1472",
     "docsCommit": "058274ef74e5c1c9a2887c2870ad0f59a5150892",
-    "appSurface": "sha256:4158c076be733f76b37f0d84be94bc11d31f11478c3997f810b84c214c65fa9b",
-    "reason": "The guides name no FFmpeg version. The new version needs the same NVIDIA driver (520.56), and no feature changed, so the guides stay correct."
+    "appSurface": "sha256:e93885be3532d0f06a851236d0df855f0d2c336308d493d54f9dc3f2af345026",
+    "reason": "Control adds a read-only playback summary and sidebar count. The current playback guide remains accurate and no setup or playback steps changed."
   }
 }

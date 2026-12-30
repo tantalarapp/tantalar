@@ -2317,30 +2317,36 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     "dev.tantalar.plugin.vpn-manager",
   );
 
+  const playbackSessions = async (activeOnly: boolean) => {
+    const snapshot = await serving().invoke("playback-sessions", {}) as { sessions: Array<Record<string, unknown>> };
+    const sessions = activeOnly ? snapshot.sessions.filter(session => session.state !== "ended") : snapshot.sessions;
+    const userIds = [...new Set(sessions.map((session) => String(session.userId ?? "")).filter(Boolean))];
+    const users = userIds.length === 0
+      ? []
+      : await db.selectFrom("users").select(["id", "username"]).where("id", "in", userIds).execute();
+    const usernames = new Map(users.map((user) => [user.id, user.username]));
+    return sessions.map((session) => ({
+      ...session,
+      viewer: usernames.get(String(session.userId ?? "")) ?? "Unknown viewer",
+      userId: undefined,
+    }));
+  };
   const readGpus = createGpuMonitor();
   app.get("/api/v1/playback", async (request: Req, reply: any) => {
     if (!(await requireAdmin(request, reply))) return;
     try {
-      const [{ policy, hardwareEncoder }, { sessions }, probe, volume, devices] = await Promise.all([
+      if (request.query?.sessionsOnly === "true") return { sessions: await playbackSessions(true) };
+      const [{ policy, hardwareEncoder }, sessions, probe, volume, devices] = await Promise.all([
         serving().invoke("playback-policy", {}) as Promise<{ policy: PlaybackPolicy; hardwareEncoder: string | null }>,
-        serving().invoke("playback-sessions", {}) as Promise<{ sessions: Array<Record<string, unknown>> }>,
+        playbackSessions(false),
         polledFfmpegProbe(),
         statfs(deps.dataDir).catch(() => null),
         readGpus(),
       ]);
-      const userIds = [...new Set(sessions.map((session) => String(session.userId ?? "")).filter(Boolean))];
-      const users = userIds.length === 0
-        ? []
-        : await db.selectFrom("users").select(["id", "username"]).where("id", "in", userIds).execute();
-      const usernames = new Map(users.map((user) => [user.id, user.username]));
       return {
         policy,
         gpu: { hardwareEncoder: hardwareEncoder ?? null, devices },
-        sessions: sessions.map((session) => ({
-          ...session,
-          viewer: usernames.get(String(session.userId ?? "")) ?? "Unknown viewer",
-          userId: undefined,
-        })),
+        sessions,
         probe,
         storage: volume ? {
           contained: true,

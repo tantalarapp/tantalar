@@ -886,6 +886,7 @@ describe("Media activity: the viewer's own playback sessions", () => {
     const bobOpen = await open(ids["media-bob"]!, "Bob television");
 
     expect((await fetch(`${address}/api/v1/playback-sessions`)).status).toBe(401);
+    expect((await get("/api/v1/playback?sessionsOnly=true", alice)).status).toBe(403);
     const aliceView = (await (await get("/api/v1/playback-sessions", alice)).json()) as { sessions: Array<Record<string, unknown>> };
     expect(aliceView.sessions.map((row) => row.sessionId)).toEqual([aliceOpen.sessionId]);
     expect(Object.keys(aliceView.sessions[0]!).sort()).toEqual(["durationMs", "fileId", "mode", "positionMs", "sessionId", "startedAt", "state", "title"]);
@@ -1217,6 +1218,8 @@ describe("playback administration", () => {
     };
     expect(snapshot).toMatchObject({ gpu: { devices: expect.any(Array), hardwareEncoder: expect.toBeOneOf([null, expect.any(String)]) } });
     const session = snapshot.sessions.find((item) => item.sessionId === opened.sessionId);
+    const activity = await (await get("/api/v1/playback?sessionsOnly=true")).json();
+    expect(activity).toEqual({ sessions: expect.arrayContaining([session]) });
     expect(session).toMatchObject({
       title: "f-mkv-hevc-dts",
       viewer: "admin",
@@ -1232,6 +1235,9 @@ describe("playback administration", () => {
     expect(stopped.status).toBe(200);
     const state = await serving().invoke("session-state", { sessionId: opened.sessionId }) as { closed: boolean; workerAlive: boolean };
     expect(state).toMatchObject({ closed: true, workerAlive: false });
+
+    const afterStop = await (await get("/api/v1/playback?sessionsOnly=true")).json();
+    expect(afterStop.sessions).not.toContainEqual(expect.objectContaining({ sessionId: opened.sessionId }));
 
     const eventRows = await db.selectFrom("events")
       .select(["type", "correlationId"])

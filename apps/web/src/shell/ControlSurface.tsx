@@ -112,6 +112,7 @@ export function navActivityCounts(activity: NavActivity | undefined, area: Contr
     if (child === undefined) return { ...activity.scans, running: activity.scans.running + matching };
   }
   if (area === "acquisition" && (child === undefined || child === "downloads")) return activity.downloads;
+  if (area === "playback") return activity.playback ?? IDLE;
   if (area === "jobs" && child === undefined) return activity.jobs;
   if (area === "system" && (child === undefined || child === "updates")) return activity.updates ?? IDLE;
   return IDLE;

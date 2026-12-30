@@ -1640,6 +1640,8 @@ export const api = {
       signal: options.signal,
     });
   },
+  activePlayback: (signal: AbortSignal) =>
+    request<Pick<PlaybackAdminSnapshot, "sessions">>("/api/v1/playback?sessionsOnly=true", { signal }),
   playbackAdmin: (options: { signal?: AbortSignal } = {}) =>
     request<PlaybackAdminSnapshot>("/api/v1/playback", { signal: options.signal }),
   updatePlaybackPolicy: (policy: PlaybackPolicy) =>

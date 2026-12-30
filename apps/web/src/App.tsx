@@ -278,7 +278,7 @@ function ActiveControlNavigation(props: {
   mobile: boolean;
   onNavigate: (area: ControlArea, child?: ControlChild, issue?: string) => void;
 }) {
-  const activity = useNavActivity();
+  const activity = useNavActivity(props.area === "playback");
   return <ControlNavigation {...props} activity={activity} />;
 }
 
@@ -760,7 +760,7 @@ function ProductApp() {
               <MediaSearch />
             ) : null}
             <Group gap="xs" wrap="nowrap">
-              {isControl ? <ActivityIndicator /> : <MediaActivityIndicator isAdmin={isAdmin} />}
+              {isControl ? <ActivityIndicator playbackPage={route.name === "admin" && route.area === "playback"} /> : <MediaActivityIndicator isAdmin={isAdmin} />}
               {isControl && mediaEnabled ? (
                 <Button aria-label="Back to Media" variant="subtle" size="compact-sm" data-testid="back-to-media" onClick={() => navigate({ name: "home" })}>
                   <span className="tantalar-back-to-media__full">Back to Media</span>

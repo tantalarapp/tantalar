@@ -22,6 +22,7 @@ const download = (over: Partial<DownloadJob>) => ({
 }) as DownloadJob;
 
 beforeEach(() => {
+  vi.spyOn(api, "activePlayback").mockResolvedValue({ sessions: [] });
   vi.spyOn(api, "catalogRematch").mockResolvedValue({ state: "idle", total: 0, checked: 0, matched: 0, errors: 0 });
   vi.spyOn(api, "updates").mockResolvedValue({
     current: { version: "0.1.0", label: "0.1.0", channel: "alpha" },
