@@ -19,7 +19,7 @@ import type { PlayerSetting, SubtitleOption } from "../player/PlayerPanels";
 import { hdrScreen, playbackCapabilities, probeBrowserCodecs } from "../player/versions";
 import { movieSummary } from "../components/MovieMetadata";
 import { useMediaLists } from "../media/MediaLists";
-import { nextInPlaylist } from "../media/lists";
+import { nextInPlaylist, previousInPlaylist } from "../media/lists";
 import { chunks, playlistBlock, useLookups } from "../media/lookups";
 import { keepVersion, replacePlayer } from "../player/return";
 
@@ -220,6 +220,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
   const [waiting, setWaiting] = useState<keyof typeof WAITING_LABELS | null>("preparing");
   const [slow, setSlow] = useState(false);
   const [diskHint, setDiskHint] = useState(false);
+  const [serverOverloaded, setServerOverloaded] = useState(false);
   const playedRef = useRef(false);
   /** The title position to return to. Teardown of a failed source resets the element to zero. */
   const failedPositionMsRef = useRef<number | null>(null);
@@ -625,7 +626,11 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
         decision.sessionId,
         Math.max(0, Math.round(titlePosition(video, mapping) * 1000)),
         Math.max(0, Math.round(titleDuration(video, mapping) * 1000)),
-      ).catch((cause: unknown) => {
+      ).then((response) => {
+        if (!cancelled && response?.serverLoad) {
+          setServerOverloaded(Boolean(response.serverLoad.overloaded));
+        }
+      }, (cause: unknown) => {
         if (cancelled || (cause as { status?: number })?.status !== 404) return;
         cancelled = true;
         sessionClosed = true;
@@ -724,15 +729,55 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
   const isWaiting = negotiate.isPending || switching || (waiting !== null && !failure);
   useEffect(() => {
     if (!isWaiting) return;
-    const hint = window.setTimeout(() => setDiskHint(true), DISK_HINT_MS);
-    const timer = window.setTimeout(() => setSlow(true), SLOW_START_MS);
-    return () => { window.clearTimeout(hint); window.clearTimeout(timer); setDiskHint(false); setSlow(false); };
+    const controller = new AbortController();
+    const checkLoad = () => {
+      void api.systemLoad({ signal: controller.signal })
+        .then((status) => {
+          if (!controller.signal.aborted && status) setServerOverloaded(Boolean(status.overloaded));
+        })
+        .catch(() => undefined);
+    };
+    if (serverOverloaded) checkLoad();
+    const hint = window.setTimeout(() => {
+      setDiskHint(true);
+      checkLoad();
+    }, DISK_HINT_MS);
+    const timer = window.setTimeout(() => {
+      setSlow(true);
+      checkLoad();
+    }, SLOW_START_MS);
+    return () => {
+      controller.abort();
+      window.clearTimeout(hint);
+      window.clearTimeout(timer);
+      setDiskHint(false);
+      setSlow(false);
+    };
   }, [isWaiting, switching, decision?.sessionId]);
 
-  // Autoplay the next playlist entry, or outside a playlist the next episode, when this one ends.
-  const nextEpisode = useNextEpisode(item, fileId);
-  const playlistNext = usePlaylistNext(playlistId, fileId);
-  const nextFileId = playlistId ? playlistNext : nextEpisode;
+  // Previous and next playlist entries, or outside a playlist the adjacent episodes of the show.
+  const seriesAdjacent = useSeriesAdjacent(playlistId ? undefined : item, fileId);
+  const playlistAdjacent = usePlaylistAdjacent(playlistId, fileId);
+  const previousFileId = playlistId ? playlistAdjacent.previous?.fileId ?? null : seriesAdjacent.previous?.fileId ?? null;
+  const nextFileId = playlistId ? playlistAdjacent.next?.fileId ?? null : seriesAdjacent.next?.fileId ?? null;
+  const previousTitle = playlistId
+    ? (playlistAdjacent.previous ? `Previous in playlist: ${playlistItemLabel(playlistAdjacent.previous)}` : undefined)
+    : (seriesAdjacent.previous ? `Previous episode: ${episodeTargetLabel(seriesAdjacent.previous)}` : undefined);
+  const nextTitle = playlistId
+    ? (playlistAdjacent.next ? `Next in playlist: ${playlistItemLabel(playlistAdjacent.next)}` : undefined)
+    : (seriesAdjacent.next ? `Next episode: ${episodeTargetLabel(seriesAdjacent.next)}` : undefined);
+  const navigation = previousFileId || nextFileId ? {
+    previous: {
+      label: playlistId ? "Previous in playlist" : "Previous episode",
+      ...(previousTitle ? { title: previousTitle } : {}),
+      ...(previousFileId ? { onSelect: () => replacePlayer(previousFileId, playlistId) } : {}),
+    },
+    next: {
+      label: playlistId ? "Next in playlist" : "Next episode",
+      ...(nextTitle ? { title: nextTitle } : {}),
+      ...(nextFileId ? { onSelect: () => replacePlayer(nextFileId, playlistId) } : {}),
+    },
+  } : undefined;
   const onEnded = useCallback(() => {
     const v = videoRef.current;
     if (v && reporterRef.current) {
@@ -929,7 +974,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
   if (negotiate.isPending || negotiate.isError) return <section className="tantalar-player tantalar-player--state" aria-busy={negotiate.isPending}>
     <div className="tantalar-player__top"><PlayerBackButton back={back} /></div>
     {negotiate.isError ? <PlayerFailure title="Playback unavailable" message={(negotiate.error as Error).message} onRetry={() => void negotiate.refetch()} />
-      : <PlayerWaiting label="Preparing playback…" slow={slow} diskHint={diskHint} announce />}
+      : <PlayerWaiting label="Preparing playback…" slow={slow} diskHint={diskHint} loadHint={serverOverloaded} announce />}
   </section>;
 
   return (
@@ -944,6 +989,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
           label: switching ? "" : WAITING_LABELS[waiting!], slow, starting: waiting !== "buffering",
           // The disk is awake after the server prepared a stream. A direct file is read only when it loads.
           diskHint: diskHint && (switching || waiting === "preparing" || (waiting === "loading" && decision?.mode === "direct")),
+          loadHint: serverOverloaded,
           // The server ends a slow stream start itself. A retry before that would only start it again.
           onRetry: switching || waiting === "preparing" ? undefined : retryPlayback,
         }}
@@ -952,6 +998,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
           onOpenFile: typeof File !== "undefined" && "arrayBuffer" in File.prototype ? openSubtitleFile : undefined,
           onToggle: renderableTracks.length ? toggleSubtitles : undefined }}
         autoplay={playlistId || item?.kind === "series" ? { checked: autoplayNext, onChange: onAutoplayChange } : undefined}
+        navigation={navigation}
         header={<>
           <PlayerBackButton back={back} />
           <div className="tantalar-player__titles">
@@ -1136,33 +1183,83 @@ function selectTrack(
 /** No page shows a failure of these requests, and the player needs the answer only at the end. The waits grow to 30 seconds. */
 const NEXT_RETRIES = 10;
 
-/** The next playable entry of the playlist this session started from. */
-function usePlaylistNext(playlistId: string | undefined, fileId: string): string | null {
+/** The previous and next playable entries of the playlist this session started from. */
+function usePlaylistAdjacent(playlistId: string | undefined, fileId: string): { previous: LibraryItem | null; next: LibraryItem | null } {
   const lists = useMediaLists();
   const playlist = playlistId ? lists?.playlists.playlists.find((candidate) => candidate.id === playlistId) : undefined;
   const library = useLookups(useMemo(() => chunks(playlist?.entries ?? [], LOOKUP_ENTRIES).map(playlistBlock), [playlist]), NEXT_RETRIES);
-  // An entry of a block without data can look unavailable, so wait for every block.
-  return library.complete ? nextInPlaylist(playlist, fileId, library) : null;
+  return useMemo(() => {
+    // An entry of a block without data can look unavailable, so wait for every block.
+    if (!library.complete) return { previous: null, next: null };
+    const previousId = previousInPlaylist(playlist, fileId, library);
+    const nextId = nextInPlaylist(playlist, fileId, library);
+    return {
+      previous: previousId ? library.items.find((candidate) => candidate.fileId === previousId) ?? null : null,
+      next: nextId ? library.items.find((candidate) => candidate.fileId === nextId) ?? null : null,
+    };
+  }, [library, playlist, fileId]);
 }
 
-/** The next episode of the show, in season and episode order. Other versions of this episode do not count. */
-function useNextEpisode(item: LibraryItem | undefined, fileId: string): string | null {
+const padEpisode = (value: number) => String(value).padStart(2, "0");
+
+function episodeTargetLabel(episode: SeriesEpisode): string {
+  const key = episode.episode?.episodeKey
+    ?? (episode.seasonNumber !== undefined && episode.episodeNumber !== undefined
+      ? `S${padEpisode(episode.seasonNumber)}E${padEpisode(episode.episodeNumber)}`
+      : null);
+  const name = episode.episode?.title;
+  if (key && name) return `${key} · ${name}`;
+  return key ?? name ?? episode.title;
+}
+
+function playlistItemLabel(item: LibraryItem): string {
+  if (item.episode) return `${item.title} · ${item.episode.episodeKey} · ${item.episode.title}`;
+  return item.title;
+}
+
+/** Previous and next episodes of a show, in season and episode order. Other versions of this episode do not count. */
+export function adjacentEpisodes(files: readonly SeriesEpisode[], fileId: string): {
+  previous: SeriesEpisode | null;
+  next: SeriesEpisode | null;
+} {
+  const index = files.findIndex((file) => file.fileId === fileId);
+  const current = files[index];
+  if (!current) return { previous: null, next: null };
+  // Specials and files without a number come after the last season. They do not continue the show.
+  const part = (file: SeriesEpisode) => file.seasonNumber ? "season" : file.seasonNumber;
+  const currentPart = part(current);
+  const last = current.episodeNumberEnd ?? current.episodeNumber;
+  const sameOrEarlier = (file: SeriesEpisode) => file.seasonNumber === current.seasonNumber
+    && last !== undefined && file.episodeNumber !== undefined && (file.episodeNumberEnd ?? file.episodeNumber) <= last;
+  const next = files.slice(index + 1).find((file) => part(file) === currentPart && !sameOrEarlier(file)) ?? null;
+
+  const sameOrLater = (file: SeriesEpisode) => file.seasonNumber === current.seasonNumber
+    && current.episodeNumber !== undefined && file.episodeNumber !== undefined && file.episodeNumber >= current.episodeNumber;
+  let previous: SeriesEpisode | null = null;
+  for (let i = index - 1; i >= 0; i--) {
+    const candidate = files[i]!;
+    if (part(candidate) !== currentPart || sameOrLater(candidate)) continue;
+    previous = candidate;
+    // Pick the first listed version of that episode, matching forward navigation.
+    if (candidate.episodeNumber !== undefined) {
+      for (let j = i - 1; j >= 0; j--) {
+        const earlier = files[j]!;
+        if (earlier.seasonNumber !== candidate.seasonNumber || earlier.episodeNumber !== candidate.episodeNumber) break;
+        if (earlier.episodeNumberEnd === candidate.episodeNumberEnd) previous = earlier;
+      }
+    }
+    break;
+  }
+  return { previous, next };
+}
+
+/** The previous and next episodes of the show, in season and episode order. Other versions of this episode do not count. */
+function useSeriesAdjacent(item: LibraryItem | undefined, fileId: string): { previous: SeriesEpisode | null; next: SeriesEpisode | null } {
   const q = useQuery({
     queryKey: ["library", "series-episodes", fileId],
     queryFn: ({ signal }) => api.seriesEpisodes(fileId, signal),
     enabled: item?.kind === "series",
     retry: NEXT_RETRIES,
   });
-  return useMemo(() => {
-    const files = q.data?.items ?? [];
-    const index = files.findIndex((file) => file.fileId === fileId);
-    const current = files[index];
-    if (!current) return null;
-    const last = current.episodeNumberEnd ?? current.episodeNumber;
-    const sameEpisode = (file: SeriesEpisode) => file.seasonNumber === current.seasonNumber
-      && last !== undefined && file.episodeNumber !== undefined && (file.episodeNumberEnd ?? file.episodeNumber) <= last;
-    // Specials and files without a number come after the last season. They do not continue the show.
-    const part = (file: SeriesEpisode) => file.seasonNumber ? "season" : file.seasonNumber;
-    return files.slice(index + 1).find((file) => part(file) === part(current) && !sameEpisode(file))?.fileId ?? null;
-  }, [q.data, fileId]);
+  return useMemo(() => adjacentEpisodes(q.data?.items ?? [], fileId), [q.data, fileId]);
 }

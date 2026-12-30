@@ -26,6 +26,7 @@ import { CLIENT_PROTOCOLS, type ClientProtocol } from "@tantalar/config";
 import type { DeviceTokenService } from "./jellyfin/device-tokens.js";
 import { ClientPortBody, ClientPortError, type ClientPortSetting } from "./jellyfin/port-setting.js";
 import { collectionPage, collectionFacets, mediaCollectionFields, searchMatcher } from "./collection-page.js";
+import { fuzzyMatcher } from "./fuzzy-search.js";
 import { Type, type Static } from "@sinclair/typebox";
 import { createHash, randomUUID } from "node:crypto";
 import { deliverWebhook } from "dev.tantalar.plugin.webhook/delivery";
@@ -41,8 +42,9 @@ import { join, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { sql, type Kysely } from "kysely";
 import { DownloadJobStore, LibraryRepository, currentSpaceWait, importFailure, isReplaceable, ReleaseDecisionStore, PluginDocumentStore, humanReason, jsonText, type Db } from "@tantalar/db";
-import { uuidv7, EventTypes, SPACE_WAIT_WARNING_PREFIX, parseEpisodeItemKey, isDownloadClientError, validateDownloadRequest, validateDownloadStatus, type BrowserCapabilities, type MediaMetadataSnapshot, type DownloadJobRecord, type DownloadStatus, type PlaybackPolicy, type QualityProfile } from "@tantalar/contracts";
+import { API_KEY_SCOPES, type ApiKeyScope, uuidv7, EventTypes, SPACE_WAIT_WARNING_PREFIX, parseEpisodeItemKey, isDownloadClientError, validateDownloadRequest, validateDownloadStatus, type BrowserCapabilities, type MediaMetadataSnapshot, type DownloadJobRecord, type DownloadStatus, type PlaybackPolicy, type QualityProfile } from "@tantalar/contracts";
 import { API_KEY_PREFIX, AuthService, type Role } from "./auth.js";
+import { getInternalApiKey } from "./internal-api-key.js";
 import type { Supervisor } from "./supervisor.js";
 import type { ServiceContainer } from "./container.js";
 import type { EventBus } from "./events.js";
@@ -77,6 +79,7 @@ import { DEFAULT_PLUGIN_PACKAGE_LIMITS } from "./plugin-package.js";
 import { DEFAULT_CONFIG } from "@tantalar/config";
 import { AMBIGUOUS_DOWNLOAD_REASON, isUnknownDownload, LOST_DOWNLOAD_REASON, notImportedNote, QueueJobOwners } from "./download-manager.js";
 import { usageDay, type DiskReading, type DownloadUsageRecorder } from "./download-usage.js";
+import type { SystemLoadMonitor } from "./system-load.js";
 import { registerDownloadSettingsRoutes } from "./download-settings-routes.js";
 import { videoQuality, type MediaProbeDetail } from "./media-probe.js";
 import { acknowledgedIssues, listIssues, type OpenIssue } from "./issue-acknowledgements.js";
@@ -139,6 +142,8 @@ export interface OpsDeps {
   queueOwners?: QueueJobOwners;
   /** Transfer usage by provider; absent in test servers that do not sample clients. */
   downloadUsage?: DownloadUsageRecorder;
+  /** Host system load monitor; absent in isolated unit servers. */
+  systemLoad?: Pick<SystemLoadMonitor, "snapshot" | "publicStatus">;
   container: ServiceContainer;
   bus: EventBus;
   ready?: () => boolean;
@@ -200,6 +205,7 @@ interface Req {
   query?: any;
   cookies?: Record<string, string | undefined>;
   headers?: Record<string, unknown>;
+  raw?: object;
 }
 
 function httpError(message: string, statusCode: number): Error {
@@ -481,15 +487,7 @@ function incidentSummary(row: { id: string; type: string; occurredAt: string; su
 }
 
 /** Known scope names the key UI offers; unknown scopes fail closed. */
-export const KNOWN_API_KEY_SCOPES = [
-  "events.read",
-  "operations.read",
-  "config.read",
-  "plugins.read",
-  "plugins.invoke",
-  "queue.read",
-  "queue.write",
-] as const;
+export const KNOWN_API_KEY_SCOPES = API_KEY_SCOPES;
 
 const MCP_PLUGIN_ID = "dev.tantalar.plugin.mcp";
 const MCP_DEFAULT_CONFIG = {
@@ -700,14 +698,29 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     return { userId: session.userId, username: user?.username ?? session.userId };
   };
 
-  /** An admin session, or an API key with the queue scope. A session cookie decides first. */
-  const requireQueueAccess = async (
+  /** An admin session, or an API key with the required scope. A session cookie decides first. */
+  const requireScopedAccess = async (
     request: Req,
     reply: { code(n: number): { send(b: unknown): unknown } },
-    scope: "queue.read" | "queue.write",
-  ): Promise<{ userId: string; username: string } | null> => {
+    scope: ApiKeyScope,
+  ): Promise<{ userId: string; username: string; isApiKey: boolean } | null> => {
+    if (request.cookies?.["tantalar_session"]) {
+      const admin = await requireAdmin(request, reply);
+      return admin ? { ...admin, isApiKey: false } : null;
+    }
+    const internalKey = getInternalApiKey(request);
+    if (internalKey) {
+      if (!internalKey.scopes.includes(scope)) {
+        void reply.code(403).send({ error: "insufficient scope" });
+        return null;
+      }
+      return { userId: internalKey.id, username: `API key: ${internalKey.name}`, isApiKey: true };
+    }
     const token = /^Bearer (.+)$/.exec(String(request.headers?.["authorization"] ?? ""))?.[1];
-    if (request.cookies?.["tantalar_session"] || !token?.startsWith(API_KEY_PREFIX)) return requireAdmin(request, reply);
+    if (!token?.startsWith(API_KEY_PREFIX)) {
+      const admin = await requireAdmin(request, reply);
+      return admin ? { ...admin, isApiKey: false } : null;
+    }
     const key = await deps.auth.verifyApiKey(token);
     if (!key) {
       void reply.code(401).send({ error: "unauthorized" });
@@ -717,8 +730,15 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       void reply.code(403).send({ error: "insufficient scope" });
       return null;
     }
-    return { userId: key.id, username: `API key: ${key.name}` };
+    return { userId: key.id, username: `API key: ${key.name}`, isApiKey: true };
   };
+
+  /** An admin session, or an API key with the queue scope. A session cookie decides first. */
+  const requireQueueAccess = (
+    request: Req,
+    reply: { code(n: number): { send(b: unknown): unknown } },
+    scope: "queue.read" | "queue.write",
+  ) => requireScopedAccess(request, reply, scope);
 
   registerFileIssueRoutes(app, { db, container: deps.container, requireAdmin });
 
@@ -1119,7 +1139,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     "/api/v1/acquisition/search",
     { schema: { querystring: MediaSearchQuery } },
     async (request: Req, reply: any) => {
-      if (!(await requireAdmin(request, reply))) return;
+      if (!(await requireScopedAccess(request, reply, "acquisition.read"))) return;
       const query = String(request.query?.query ?? "").trim();
       const kinds = request.query?.kind === "movie" || request.query?.kind === "series"
         ? [request.query.kind] as const
@@ -1147,7 +1167,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     "/api/v1/acquisition/search/details",
     { schema: { querystring: SearchDetailsQuery } },
     async (request: Req, reply: any) => {
-      if (!(await requireAdmin(request, reply))) return;
+      if (!(await requireScopedAccess(request, reply, "acquisition.read"))) return;
       const input = request.query as { kind: "movie" | "series"; externalId: string; provider: string; title: string };
       const kind = input.kind;
       const externalId = input.externalId.trim();
@@ -1278,7 +1298,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
   const managedLists = new KeptLists();
 
   app.get("/api/v1/acquisition/managed", async (request: Req, reply: any) => {
-    if (!(await requireAdmin(request, reply))) return;
+    if (!(await requireScopedAccess(request, reply, "acquisition.read"))) return;
     try {
       // Read the revision before the first input. A later change then has another revision.
       const revision = await deps.managedRevision?.() ?? null;
@@ -1295,7 +1315,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
           tags: item => item.tags, qualityProfile: item => item.qualityProfile,
           localFileCount: item => item.localFileCount,
           acquisitionState: managedState,
-        }),
+        }, { fuzzy: true }),
         ...titles.choices(),
       };
     } catch {
@@ -1307,7 +1327,8 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     "/api/v1/acquisition/managed/:kind/:id",
     { schema: { params: ManagedMediaParams } },
     async (request: Req, reply: any) => {
-      if (!(await requireAdmin(request, reply))) return;
+      const actor = await requireScopedAccess(request, reply, "acquisition.read");
+      if (!actor) return;
       const { kind, id } = request.params as { kind: "movie" | "series"; id: string };
       try {
         const [record, files] = await Promise.all([
@@ -1358,7 +1379,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
             itemKey: file.itemKey,
             versionId: file.versionId,
             ...(kind === "movie" ? await versionProfiles.presentation(id, file.versionId, wantedVersionProfileIds(record)) : {}),
-            path: file.path,
+            ...(actor.isApiKey ? {} : { path: file.path }),
             quality: displayQuality(file),
           }))),
         };
@@ -1458,7 +1479,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     "/api/v1/acquisition/managed",
     { schema: { body: ManagedMediaBody } },
     async (request: Req, reply: any) => {
-      const admin = await requireAdmin(request, reply);
+      const admin = await requireScopedAccess(request, reply, "acquisition.write");
       if (!admin) return;
       return versionProfiles.exclusive(async () => {
         const body = request.body as {
@@ -1570,7 +1591,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     "/api/v1/acquisition/managed/:kind/:id",
     { schema: { params: ManagedMediaParams, body: ManagedMediaUpdateBody } },
     async (request: Req, reply: any) => {
-      const admin = await requireAdmin(request, reply);
+      const admin = await requireScopedAccess(request, reply, "acquisition.write");
       if (!admin) return;
       return versionProfiles.exclusive(async () => {
         const { kind, id } = request.params as { kind: "movie" | "series"; id: string };
@@ -1637,7 +1658,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
   );
 
   app.get("/api/v1/acquisition/managed/series/:id/episodes", async (request: Req, reply: any) => {
-    if (!(await requireAdmin(request, reply))) return;
+    if (!(await requireScopedAccess(request, reply, "acquisition.read"))) return;
     try {
       const record = await getManagedRecord("series", String((request.params as { id: string }).id));
       const episodes = managedEpisodes(record);
@@ -1869,7 +1890,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
   );
 
   app.get("/api/v1/acquisition/destinations", async (request: Req, reply: any) => {
-    if (!await requireAdmin(request, reply)) return;
+    if (!await requireScopedAccess(request, reply, "acquisition.read")) return;
     const kind = request.query?.kind;
     if (kind !== "movie" && kind !== "series") return reply.code(400).send({ error: "Choose movies or series." });
     return versionProfiles.destinationChoice(kind);
@@ -1963,7 +1984,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
   });
 
   app.get("/api/v1/acquisition/discover", async (request: Req, reply: any) => {
-    const admin = await requireAdmin(request, reply);
+    const admin = await requireScopedAccess(request, reply, "acquisition.read");
     if (!admin) return;
     try {
       const [managed, recent, browse, feeds] = await Promise.all([
@@ -2009,7 +2030,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
   });
 
   app.get("/api/v1/acquisition/wanted", async (request: Req, reply: any) => {
-    if (!(await requireAdmin(request, reply))) return;
+    if (!(await requireScopedAccess(request, reply, "acquisition.read"))) return;
     try {
       const [wanted, queue, managed, custom] = await Promise.all([listManagedWanted(deps.container, versionProfiles), jobs.list(), managedMediaIndex(), managedArtwork.versions()]);
       const jobByItemKey = new Map<string, DownloadJobRecord>();
@@ -2067,7 +2088,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     "/api/v1/acquisition/managed/:kind/:id/releases",
     { schema: { params: ManagedMediaParams, querystring: ManagedReleaseQuery } },
     async (request: Req, reply: any) => {
-      if (!(await requireAdmin(request, reply))) return;
+      if (!(await requireScopedAccess(request, reply, "acquisition.read"))) return;
       const params = request.params as { kind: "movie" | "series"; id: string };
       const query = request.query as { episodeKey?: string; query?: string; versionId?: string };
       // One provider serves all configured indexers, so the search result cannot name a single one that failed.
@@ -2145,7 +2166,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     "/api/v1/acquisition/managed/:kind/:id/auto-search",
     { schema: { params: ManagedMediaParams, body: AutoSearchBody } },
     async (request: Req, reply: any) => {
-      const admin = await requireAdmin(request, reply);
+      const admin = await requireScopedAccess(request, reply, "acquisition.write");
       if (!admin) return;
       const params = request.params as { kind: "movie" | "series"; id: string };
       const body = (request.body ?? {}) as { episodeKey?: string; versionId?: string };
@@ -2176,7 +2197,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     "/api/v1/acquisition/managed/:kind/:id/grab",
     { schema: { params: ManagedMediaParams, body: GrabReleaseBody } },
     async (request: Req, reply: any) => {
-      const admin = await requireAdmin(request, reply);
+      const admin = await requireScopedAccess(request, reply, "acquisition.write");
       if (!admin) return;
       const params = request.params as { kind: "movie" | "series"; id: string };
       const body = request.body as { releaseId: string; episodeKey?: string; query?: string; versionId?: string; overrideReasons?: string[] };
@@ -2927,7 +2948,10 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
   });
 
   type QueueActionBody = { action?: string; deleteDataFiles?: boolean; priority?: number; expectedState?: string; blockRelease?: boolean };
-  async function queueAction(admin: { userId: string; username: string }, jobId: string, body: QueueActionBody, reply: any) {
+  async function queueAction(admin: { userId: string; username: string; isApiKey?: boolean }, jobId: string, body: QueueActionBody, reply: any) {
+    if (admin.isApiKey && body.action === "remove" && body.deleteDataFiles === true) {
+      return reply.code(403).send({ error: "API keys cannot delete downloaded data files." });
+    }
     let record;
     try {
       record = await jobs.get(jobId);
@@ -2983,6 +3007,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       case "pause":
         if (record.state !== "downloading" && !currentSpaceWait(record)) return reply.code(409).send({ error: `cannot pause a ${record.state} job` });
         await owner.invoke("pause", ownerPayload);
+        queueOwners.eta.clear(jobId);
         await jobs.updateProgress(jobId, { state: "paused", spaceWait: null });
         break;
       case "resume":
@@ -2992,6 +3017,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
           if (blocked) return reply.code(blocked.status).send({ error: blocked.error });
         }
         await owner.invoke("resume", ownerPayload);
+        queueOwners.eta.clear(jobId);
         await jobs.updateProgress(jobId, { state: "downloading" });
         break;
       case "retry": {
@@ -3006,6 +3032,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
           const blocked = await requireNetworkAllowed();
           if (blocked) return reply.code(blocked.status).send({ error: blocked.error });
           await owner.invoke("retry", ownerPayload);
+          queueOwners.eta.clear(jobId);
           await jobs.retry(jobId);
         } catch (err) {
           if (isUnknownDownload(err)) return reply.code(409).send({ error: LOST_DOWNLOAD_REASON });
@@ -3043,6 +3070,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         }
         await jobs.remove(jobId);
         queueOwners.activities.set(jobId, undefined);
+        queueOwners.eta.clear(jobId);
         // Block only this release for this title. The title, its other releases and the provider stay available.
         let releaseBlocked = false;
         if (blocksRelease) {
@@ -3614,7 +3642,8 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
   // ---- Server-side paginated catalog --------------------------------------
 
   app.get("/api/v1/catalog/page", async (request: Req, reply: any) => {
-    if (!(await requireAdmin(request, reply))) return;
+    const actor = await requireScopedAccess(request, reply, "library.read");
+    if (!actor) return;
     const q = request.query ?? {};
     const page = Math.max(1, Math.trunc(Number(q["page"] ?? 1)) || 1);
     const pageSizeRaw = Math.trunc(Number(q["pageSize"] ?? 25)) || 25;
@@ -3648,10 +3677,16 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       // These filters apply before pagination: filter the ordered IDs, then read one page of rows.
       // SQL cannot compare text without accents and separators, so the search runs here.
       const found = searchMatcher(search), code = search.toLowerCase();
-      const rowsFound = (await ordered.clearSelect().select(["fileId", "itemKey", "path", "quality"]).execute())
+      const baseRows = (await ordered.clearSelect().select(["fileId", "itemKey", "path", "quality"]).execute())
         .map(row => ({ ...row, quality: displayQuality(row) }))
-        .filter(row => (!duplicateOnly || groups.has(row.fileId)) && (!search || row.itemKey.toLowerCase().includes(code) || found(row.path))
-          && (!q["quality"] || row.quality === q["quality"]));
+        .filter(row => (!duplicateOnly || groups.has(row.fileId)) && (!q["quality"] || row.quality === q["quality"]));
+      let rowsFound = search ? baseRows.filter(row => row.itemKey.toLowerCase().includes(code) || found(row.path)) : baseRows;
+      if (search && rowsFound.length === 0) {
+        const fuzzy = fuzzyMatcher(search);
+        // Match only the file name (not parent folders such as /media/ or Season 01).
+        const fileName = (path: string) => (path.split(/[\\/]/).pop() ?? path).replace(/\.[A-Za-z0-9]{2,4}$/, "");
+        if (fuzzy) rowsFound = baseRows.filter(row => fuzzy(fileName(row.path)));
+      }
       if (byQuality) rowsFound.sort((a, b) => (a.quality < b.quality ? -1 : a.quality > b.quality ? 1 : 0) * (sortDir === "asc" ? 1 : -1));
       const matches = rowsFound.map(row => row.fileId);
       total = matches.length;
@@ -3672,7 +3707,8 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     return {
       items: resolvedItems.map(item => {
         const duplicateGroup = groups.get(item.fileId);
-        return { ...item, quality: displayQuality(item), matched: !item.itemKey.startsWith(UNMATCHED_PREFIX), ...(duplicateGroup ? { duplicateGroup } : {}) };
+        const { path: rawPath, ...rest } = item;
+        return { ...rest, ...(actor.isApiKey ? {} : { path: rawPath }), quality: displayQuality(item), matched: !item.itemKey.startsWith(UNMATCHED_PREFIX), ...(duplicateGroup ? { duplicateGroup } : {}) };
       }),
       page,
       pageSize,
@@ -3873,6 +3909,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     const cpu = process.cpuUsage();
     const hostTotalMemory = totalmem();
     const hostFreeMemory = freemem();
+    const hostLoad = deps.systemLoad?.snapshot();
     const readiness = deps.readiness?.();
     const ffmpegProbe = await probeFfmpeg("availability");
     let activeStreams: number | null = null;
@@ -3907,10 +3944,11 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
           cpuSystemSeconds: cpu.system / 1_000_000,
         },
         host: {
-          totalMemoryBytes: hostTotalMemory,
-          freeMemoryBytes: hostFreeMemory,
-          usedMemoryBytes: hostTotalMemory - hostFreeMemory,
+          totalMemoryBytes: hostLoad?.memoryTotalBytes ?? hostTotalMemory,
+          freeMemoryBytes: hostLoad?.memoryAvailableBytes ?? hostFreeMemory,
+          usedMemoryBytes: (hostLoad?.memoryTotalBytes ?? hostTotalMemory) - (hostLoad?.memoryAvailableBytes ?? hostFreeMemory),
           loadAverage: loadavg(),
+          ...(hostLoad ? { load: hostLoad } : {}),
         },
       },
       storage: {

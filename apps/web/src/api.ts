@@ -20,7 +20,7 @@ import type {
   MediaMetadataSnapshot,
   WireguardProfilePreview,
 } from "@tantalar/contracts";
-import type { ActivityCategory, ActivityPage, ActivityTimeline, UpdateStatus } from "@tantalar/contracts";
+import type { ActivityCategory, ActivityPage, ActivityTimeline, UpdateHistory, UpdateStatus } from "@tantalar/contracts";
 
 /** Visual Flows list query (`GET /api/v1/flows`). */
 export interface FlowListParams {
@@ -133,6 +133,8 @@ export interface ContinueWatchingEntry {
   readonly fileId: string;
   readonly positionMs: number;
   readonly durationMs: number;
+  /** Episode number to play from the beginning, even without episode metadata. */
+  readonly nextEpisode?: string;
 }
 
 /** One Home discovery shelf: the file that each title plays, in shelf order. */
@@ -1114,6 +1116,36 @@ export interface StorageCheckResult {
   issues: ReadonlyArray<{ code: string; message: string; remedy: string }>;
 }
 
+export type SystemLoadLevel = "normal" | "high" | "critical";
+export type SystemLoadSignal = "cpu_load" | "io_wait" | "memory" | "event_loop";
+
+export interface SystemLoadSnapshot {
+  readonly level: SystemLoadLevel;
+  readonly reasons: readonly SystemLoadSignal[];
+  readonly cpuUsagePercent?: number | null;
+  readonly load1m: number | null;
+  readonly load5m: number | null;
+  readonly load15m: number | null;
+  readonly cpuCount: number;
+  readonly loadPerCpu: number | null;
+  readonly ioWaitPercent: number | null;
+  readonly memoryUsedPercent: number | null;
+  readonly memoryAvailableBytes: number | null;
+  readonly memoryTotalBytes: number;
+  readonly eventLoopLagMs: number | null;
+  readonly summary: string;
+  readonly since: string | null;
+  readonly updatedAt: string;
+}
+
+export interface PublicSystemLoadStatus {
+  readonly level: SystemLoadLevel;
+  readonly overloaded: boolean;
+  readonly reasons: readonly SystemLoadSignal[];
+  readonly summary: string;
+  readonly updatedAt: string;
+}
+
 export interface DiagnosticsReport {
   readonly versions: {
     tantalar: VersionMetadata;
@@ -1129,7 +1161,13 @@ export interface DiagnosticsReport {
     uptimeSeconds: number;
     startedAt: string;
     process: { rssBytes: number; heapUsedBytes: number; cpuUserSeconds: number; cpuSystemSeconds: number };
-    host: { totalMemoryBytes: number; freeMemoryBytes: number; usedMemoryBytes: number; loadAverage: readonly number[] };
+    host: {
+      totalMemoryBytes: number;
+      freeMemoryBytes: number;
+      usedMemoryBytes: number;
+      loadAverage: readonly number[];
+      load?: SystemLoadSnapshot;
+    };
   };
   readonly storage: {
     dataVolume: {
@@ -1467,6 +1505,8 @@ export const api = {
       body: JSON.stringify({ username, password, rememberMe }),
     }),
   logout: () => request<{ ok: boolean }>("/api/v1/auth/logout", { method: "POST" }),
+  changeOwnUsername: (currentUsername: string, newUsername: string) =>
+    request<{ username: string }>("/api/v1/auth/username", { method: "POST", body: JSON.stringify({ currentUsername, newUsername }) }),
   changeOwnPassword: (currentPassword: string, newPassword: string) =>
     request<{ saved: boolean }>("/api/v1/auth/password", { method: "POST", body: JSON.stringify({ currentPassword, newPassword }) }),
   signOutOtherSessions: () => request<{ revoked: number }>("/api/v1/auth/sessions/revoke-others", { method: "POST" }),
@@ -1569,10 +1609,12 @@ export const api = {
   cancelTranscodeSession: (sessionId: string) =>
     request<{ closed: boolean }>(`/api/v1/playback-session/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),
   touchPlaybackSession: (sessionId: string, positionMs: number, durationMs: number) =>
-    request<{ touched: string }>(`/api/v1/playback-session/${encodeURIComponent(sessionId)}/touch`, {
+    request<{ touched: string; serverLoad?: PublicSystemLoadStatus }>(`/api/v1/playback-session/${encodeURIComponent(sessionId)}/touch`, {
       method: "POST",
       body: JSON.stringify({ positionMs, durationMs }),
     }),
+  systemLoad: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<PublicSystemLoadStatus>("/api/v1/system/load", { signal }),
   // ---- Admin surface ----
   events: (
     filters: { typePrefix?: string; subject?: string; correlationId?: string; limit?: number } = {},
@@ -2102,6 +2144,7 @@ export const api = {
       body: JSON.stringify({ path }),
     }),
   updates: ({ signal }: { signal?: AbortSignal } = {}) => request<UpdateStatus>("/api/v1/system/updates", { signal }),
+  updateHistory: ({ signal }: { signal?: AbortSignal } = {}) => request<UpdateHistory>("/api/v1/system/updates/history", { signal }),
   /** The server reads the release file from the internet, so this can take longer than other requests. */
   checkForUpdates: () => request<UpdateStatus>("/api/v1/system/updates/check", { method: "POST", timeoutMs: 60_000 }),
   setUpdateCheck: (checkEnabled: boolean) => request<UpdateStatus>("/api/v1/system/updates/settings", { method: "PUT", body: JSON.stringify({ checkEnabled }) }),

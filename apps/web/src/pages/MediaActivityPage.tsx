@@ -114,8 +114,7 @@ export function MediaActivityPage({ onWatch }: { readonly onWatch: (fileId: stri
     return <ErrorState message={(query.error as Error).message} onRetry={() => void query.refetch()} />;
   }
 
-  // Position 0 has nothing to resume. Opening a title, or Play again, saves it.
-  // Home's Continue watching applies the same positionMs > 0 rule.
+  // Activity shows actual progress. Home can also suggest an episode that has not started.
   const inProgress = query.data.history.filter((entry) => !entry.completed && entry.positionMs > 0);
   const completed = query.data.history.filter((entry) => entry.completed);
 

@@ -16,6 +16,7 @@ vi.mock("../src/api", () => ({
     userProfile: vi.fn().mockResolvedValue({ user: { id: "admin-1", username: "admin", role: "admin", avatar: { preset: "smile" } } }),
     history: vi.fn().mockResolvedValue({ history: [] }),
     logout: vi.fn().mockResolvedValue(undefined),
+    changeOwnUsername: vi.fn(),
     changeOwnPassword: vi.fn(),
     signOutOtherSessions: vi.fn(),
     version: vi.fn().mockResolvedValue({ version: "0.0.1-alpha.0", label: "0.0.1 Alpha" }),
@@ -138,7 +139,8 @@ describe("Media profile page", () => {
     fireEvent.change(start, { target: { value: "control" } });
     await waitFor(() => expect(api.saveUiPreferences).toHaveBeenCalledWith("admin-1", { startPage: "control" }));
     expect(await within(page).findByRole("group", { name: "Choose an avatar" })).toBeTruthy();
-    expect(within(page).getByRole("button", { name: "Save picture" })).toBeTruthy();
+    expect(within(page).getByLabelText("Upload photo")).toBeTruthy();
+    expect(within(page).queryByRole("button", { name: "Save picture" })).toBeNull();
     fireEvent.click(within(page).getByText("Clear", { exact: true }));
     await waitFor(() => expect(api.saveUiPreferences).toHaveBeenCalledWith("admin-1", { mediaGlass: "clear" }));
     expect(within(page).getByRole("radiogroup", { name: "Colour mode" })).toBeTruthy();
@@ -305,6 +307,48 @@ describe("Profile appearance", () => {
 });
 
 describe("Account security", () => {
+  it.each(["#/admin/account", "#/profile"])("renames the account without a password and updates the page and footer at %s", async hash => {
+    vi.mocked(api.changeOwnUsername).mockResolvedValueOnce({ username: "Avery" });
+    renderApp(hash);
+    const page = await screen.findByTestId("profile-page");
+    fireEvent.click(within(page).getByRole("button", { name: "Change username" }));
+    const form = within(page).getByRole("form", { name: "Change username" });
+    const field = within(form).getByRole("textbox", { name: "New username" }) as HTMLInputElement;
+    expect(field.value).toBe("admin");
+    expect(form.querySelector("input[type=password]")).toBeNull();
+    const save = within(form).getByRole("button", { name: "Save username" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(field, { target: { value: "  " } });
+    expect(save.disabled).toBe(true);
+    fireEvent.change(field, { target: { value: " Avery " } });
+    fireEvent.click(save);
+    expect(api.changeOwnUsername).toHaveBeenCalledWith("admin", "Avery");
+    await screen.findByRole("button", { name: "Edit profile for Avery" });
+    expect(page.querySelector("header")?.textContent).toContain("Avery");
+    expect(within(page).queryByRole("form", { name: "Change username" })).toBeNull();
+    expect(api.logout).not.toHaveBeenCalled();
+  });
+
+  it("keeps a rejected username editable and lets a viewer cancel", async () => {
+    vi.mocked(api.me).mockResolvedValue({ user: { id: "viewer-1", username: "viewer", role: "viewer" } });
+    vi.mocked(api.changeOwnUsername).mockRejectedValueOnce(new Error("That username is already in use."));
+    renderApp("#/profile");
+    const button = () => screen.getByRole("button", { name: "Change username" });
+    await screen.findByTestId("profile-page");
+    fireEvent.click(button());
+    const field = screen.getByRole("textbox", { name: "New username" }) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "taken" } });
+    fireEvent.submit(field.form!);
+    await screen.findByText("That username is already in use.");
+    expect(field.value).toBe("taken");
+    expect(document.activeElement).toBe(field);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(document.activeElement).toBe(button()));
+    fireEvent.click(button());
+    expect((screen.getByLabelText("New username") as HTMLInputElement).value).toBe("viewer");
+    expect(api.changeOwnUsername).toHaveBeenCalledTimes(1);
+  });
+
   const openForm = async () => {
     renderApp("#/profile");
     const page = await screen.findByTestId("profile-page");

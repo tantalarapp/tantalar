@@ -5,8 +5,9 @@
  */
 import { useId, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Button, NativeSelect, SegmentedControl, Text } from "@mantine/core";
+import { Button, NativeSelect, Text } from "@mantine/core";
 import { api, type DownloadSpeed, type DownloadSpeedSample, type DownloadUsage as Usage } from "../api";
+import { SegmentedSwitch } from "../components/SegmentedSwitch";
 import { formatBytes } from "../format-bytes";
 import { UsageChart, type ChartPoint, type ChartTick, type SecondarySeries } from "./DownloadUsageChart";
 import "./download-usage.css";
@@ -266,7 +267,7 @@ export function DownloadUsage() {
     const name = selected?.name ?? "all providers";
     chart = points.every(point => point.value === null)
       ? <ChartMessage actions={actions}>No transfers recorded {selected ? `from ${name} ` : ""}in the last {count} days</ChartMessage>
-      : <UsageChart key={days} label={`Received per day, ${name}, last ${count} days`} unitSuffix="" missingText="No transfers recorded" maxStep={1}
+      : <UsageChart key={days} variant="bar" label={`Received per day, ${name}, last ${count} days`} unitSuffix="" missingText="No transfers recorded" maxStep={1}
         points={points} domain={[0, count - 1]} actions={actions}
         xTicks={points.map(point => ({ x: point.x, label: usageDayLabel(point.key, count > 7 ? { day: "numeric", month: "short" } : { weekday: "short" }) }))} />;
   }
@@ -296,7 +297,7 @@ export function DownloadUsage() {
         </div>
       </dl>
       <div className="tantalar-download-usage__controls">
-        <SegmentedControl size="xs" value={view} aria-label="Chart period" data={VIEWS}
+        <SegmentedSwitch size="xs" value={view} aria-label="Chart period" data={VIEWS}
           onChange={value => { setView(value); if (value !== "live") setDays(value); }} />
         <Button type="button" variant="default" size="xs" className="tantalar-download-usage__toggle"
           aria-expanded={open} aria-controls={tableId} data-open={open || undefined} onClick={() => setOpen(!open)}>

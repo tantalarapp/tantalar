@@ -1,5 +1,5 @@
 /**
- * Downloads queue row: the far-right pause or resume toggle, the Remove split
+ * Downloads queue row: the leading pause or resume toggle, the Remove split
  * button, and "Delete and search again" with each failure path.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -79,23 +79,66 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("queue row pause or resume toggle", () => {
-  it("is one icon-only button, last in the row, that names its action and title", async () => {
+  it("is one icon-only button, placed to the left of the title cell, that names its action and title", async () => {
     jobs = [MOVIE, { ...MOVIE, jobId: "job-p", state: "paused" }, { ...MOVIE, jobId: "job-f", state: "failed", failureReason: "CRC" }];
     renderQueue();
     const pause = await screen.findByRole("button", { name: "Pause Elf Me" });
     expect(pause.textContent).toBe("");
-    expect(pause.parentElement!.lastElementChild).toBe(pause);
+    // In Details view the toggle sits in its own leading cell directly before the Title cell, not in Actions.
+    const row = pause.closest("tr")!;
+    const cells = [...row.children];
+    const toggleCell = pause.closest("td")!;
+    expect(toggleCell.classList.contains("tantalar-grid-leading")).toBe(true);
+    expect(cells.indexOf(toggleCell)).toBe(1);
+    expect(cells[2]!.textContent).toContain("Elf Me");
+    expect(screen.getByTestId("remove-job-m").closest("td")).not.toBe(toggleCell);
     const resume = screen.getByRole("button", { name: "Resume Elf Me" });
     expect(resume.getAttribute("data-testid")).toBe("resume-job-p");
     expect(screen.queryByTestId("pause-job-p")).toBeNull();
-    // A failed row keeps Retry and has no toggle.
-    expect(screen.getByTestId("retry-job-f")).toBeTruthy();
+    // A failed row keeps Retry and has an empty leading cell so titles stay aligned.
+    const retry = screen.getByTestId("retry-job-f");
+    expect(retry).toBeTruthy();
     expect(screen.queryByTestId("pause-job-f")).toBeNull();
     expect(screen.queryByTestId("resume-job-f")).toBeNull();
+    expect(retry.closest("tr")!.children[1]!.classList.contains("tantalar-grid-leading")).toBe(true);
+    expect(retry.closest("tr")!.children[1]!.childElementCount).toBe(0);
     fireEvent.click(pause);
     await waitFor(() => expect(actionCalls()[0]?.body).toEqual({ action: "pause" }));
     fireEvent.click(await screen.findByRole("button", { name: "Resume Elf Me" }));
     await waitFor(() => expect(actionCalls()[1]?.body).toEqual({ action: "resume" }));
+  });
+
+  it("omits the leading column when no rows on the page can pause or resume", async () => {
+    jobs = [{ ...MOVIE, jobId: "job-f", state: "failed", failureReason: "CRC" }];
+    renderQueue();
+    const retry = await screen.findByTestId("retry-job-f");
+    expect(retry.closest("table")!.querySelector(".tantalar-grid-leading")).toBeNull();
+  });
+
+  it("places the toggle before the artwork in list view, reserves the slot for other rows, and places it beside the title in tile view", async () => {
+    jobs = [MOVIE, { ...MOVIE, jobId: "job-p", state: "paused" }, { ...MOVIE, jobId: "job-f", state: "failed", failureReason: "CRC" }];
+    renderQueue();
+    await screen.findByTestId("pause-job-m");
+    fireEvent.click(screen.getByRole("button", { name: "List layout" }));
+    const listPause = await screen.findByTestId("pause-job-m");
+    const media = listPause.closest(".tantalar-explorer__media");
+    expect(media).toBeTruthy();
+    expect(media!.firstElementChild!.contains(listPause)).toBe(true);
+    expect(media!.querySelector(".tantalar-explorer__artwork")).toBeTruthy();
+    // A failed row in List view keeps the same media wrapper and an empty leading slot so posters stay aligned.
+    const failedCard = screen.getByTestId("retry-job-f").closest("article")!;
+    const failedSlot = failedCard.querySelector(".tantalar-explorer__media > .tantalar-explorer__leading");
+    expect(failedSlot).toBeTruthy();
+    expect(failedSlot!.childElementCount).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "Small tiles layout" }));
+    const tilePause = await screen.findByTestId("pause-job-m");
+    const primaryRow = tilePause.closest(".tantalar-explorer__primary-row");
+    expect(primaryRow).toBeTruthy();
+    expect(primaryRow!.firstElementChild!.contains(tilePause)).toBe(true);
+    expect(primaryRow!.textContent).toContain("Elf Me");
+    // A failed tile uses the same primary-row container so status rows align across tiles.
+    const failedTile = screen.getByTestId("retry-job-f").closest("article")!;
+    expect(failedTile.querySelector(".tantalar-explorer__primary-row")).toBeTruthy();
   });
 
   it("keeps the eligibility rules: a space wait can pause, a plain queued job cannot", async () => {
@@ -104,6 +147,24 @@ describe("queue row pause or resume toggle", () => {
     expect(await screen.findByTestId("pause-job-w")).toBeTruthy();
     expect(screen.queryByTestId("pause-job-q")).toBeNull();
     expect(screen.queryByTestId("resume-job-q")).toBeNull();
+  });
+
+  it("keeps Search, Remove and Retry in fixed order and slot classes across rows", async () => {
+    jobs = [MOVIE, { ...MOVIE, jobId: "job-f", state: "failed", failureReason: "CRC" }, { ...MOVIE, jobId: "job-m2", state: "failed", failureReason: "CRC", search: undefined }];
+    renderQueue();
+    const retry = await screen.findByTestId("retry-job-f");
+    const group = retry.closest(".tantalar-queue-actions")!;
+    expect([...group.children].map(el => el.className)).toEqual([
+      expect.stringContaining("tantalar-queue-search"),
+      expect.stringContaining("tantalar-queue-remove"),
+      expect.stringContaining("tantalar-queue-retry"),
+    ]);
+    // A row without Search still marks the container as having a search slot so Remove and Retry stay aligned.
+    const manualGroup = screen.getByTestId("retry-job-m2").closest(".tantalar-queue-actions")!;
+    expect(manualGroup.getAttribute("data-has-search")).toBe("true");
+    expect(manualGroup.querySelector(".tantalar-queue-search")).toBeNull();
+    expect(manualGroup.querySelector(".tantalar-queue-remove")).toBeTruthy();
+    expect(manualGroup.querySelector(".tantalar-queue-retry")).toBeTruthy();
   });
 });
 

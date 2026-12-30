@@ -611,6 +611,11 @@ function ProductApp() {
             role={role}
             avatar={profile.data?.user.avatar ?? avatar}
             onAvatarSaved={setAvatar}
+            onUsernameSaved={name => {
+              setUsername(name);
+              void queryClient.invalidateQueries({ queryKey: ["profile", userId] });
+              void queryClient.invalidateQueries({ queryKey: ["admin", "users"] });
+            }}
             joined={profile.data?.user.createdAt}
             startPage={startPageSelect}
             mediaEnabled={mediaEnabled}

@@ -14,6 +14,14 @@ on:
         description: Worker configuration to check
         type: string
         default: app/docs-site/wrangler.jsonc
+      posthog_key:
+        description: Public PostHog project key for production docs analytics
+        type: string
+        default: ""
+      posthog_host:
+        description: Public PostHog ingest origin for production docs analytics
+        type: string
+        default: ""
     outputs:
       sha256:
         description: SHA-256 of site.tar.gz
@@ -113,6 +121,19 @@ jobs:
         run: |
           pnpm exec playwright install --with-deps chromium
           pnpm test --workers=2
+      - name: Warn if production docs analytics variables are empty
+        if: inputs.target == 'production' && (inputs.posthog_key == '' || inputs.posthog_host == '')
+        run: echo "::warning::PUBLIC_POSTHOG_KEY or PUBLIC_POSTHOG_HOST is empty; production docs will publish without analytics."
+      - name: Rebuild production docs with analytics
+        if: inputs.target == 'production' && inputs.posthog_key != '' && inputs.posthog_host != ''
+        working-directory: docs-build
+        env:
+          PUBLIC_POSTHOG_KEY: ${{ inputs.posthog_key }}
+          PUBLIC_POSTHOG_HOST: ${{ inputs.posthog_host }}
+        run: |
+          pnpm build
+          node "$GITHUB_WORKSPACE/app/scripts/docs-release.mjs" verify-dist --dist dist --release public/release.json --analytics-host "$PUBLIC_POSTHOG_HOST"
+          pnpm check:links
       - name: Check the Worker configuration
         env:
           CONFIG: ${{ inputs.config }}

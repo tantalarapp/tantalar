@@ -5,7 +5,7 @@
  */
 import { useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ActionIcon, Alert, Button, Group, Menu, SegmentedControl, Select, Skeleton, Stack, Text } from "@mantine/core";
+import { ActionIcon, Alert, Button, Group, Menu, Select, Skeleton, Stack, Text } from "@mantine/core";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { FlowCatalog, FlowKind, FlowSummary } from "@tantalar/contracts";
 import { IconBolt, IconChevronDown, IconClock, IconFlask, IconSliderHorizontal3, IconPauseCircle, IconPlayCircle, IconPlus, IconTrash } from "symbols-react";
@@ -13,6 +13,7 @@ import { api, type FlowListParams } from "../api";
 import { DenseGrid, initialExplorerQuery, type ExplorerQuery } from "../admin/DenseGrid";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { SegmentedSwitch } from "../components/SegmentedSwitch";
 import { FlowEditor, StatusPill, runStatus } from "./FlowEditor";
 import { STARTER_TEMPLATES, emptyDraft, shortEventType, type FlowDraft } from "./flow-model";
 import "./flows.css";
@@ -225,7 +226,7 @@ function FlowsList({ catalog, onOpen }: { catalog: FlowCatalog | undefined; onOp
           rowTestId={flow => `flow-row-${flow.id}`}
           emptyMessage="No flows match this search or these filters."
           toolbarStart={<>
-            <SegmentedControl
+            <SegmentedSwitch
               aria-label="Status filter"
               value={status || "all"}
               data={[{ value: "all", label: "All" }, { value: "enabled", label: "Enabled" }, { value: "paused", label: "Paused" }]}

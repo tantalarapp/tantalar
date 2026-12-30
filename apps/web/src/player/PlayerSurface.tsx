@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
-import { IconPlayFill, IconPauseFill, IconSpeakerSlash, IconSpeakerWave2, IconArrowUpLeftAndArrowDownRight, IconArrowDownRightAndArrowUpLeft, Icon10ArrowTriangleheadCounterclockwise, Icon10ArrowTriangleheadClockwise, IconAirplayvideo } from "symbols-react";
+import { IconPlayFill, IconPauseFill, IconSpeakerSlash, IconSpeakerWave2, IconArrowUpLeftAndArrowDownRight, IconArrowDownRightAndArrowUpLeft, Icon10ArrowTriangleheadCounterclockwise, Icon10ArrowTriangleheadClockwise, IconAirplayvideo, IconBackwardEndFill, IconForwardEndFill } from "symbols-react";
 import { PlayerInfo, PlayerSettingsMenu, SubtitleMenu, type PlayerSetting, type SubtitleMenuProps } from "./PlayerPanels";
 import { PlayerFailure, PlayerWaiting, type PlaybackFailure } from "./PlayerStatus";
 import "./player.css";
@@ -57,7 +57,21 @@ const SLIDER_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", 
 
 const NO_SUBTITLES: SubtitleMenuProps = { value: "", options: [], disabled: true, onSelect: () => undefined };
 
-export function PlayerSurface({ videoRef, stageRef, position, duration, streamOffset = 0, onSeek, seekDisabled, getSeekPosition, settings, info, reason, stats, subtitles = NO_SUBTITLES, autoplay, header, children, status, disabled, error, airplay = false, waiting, failure }: {
+export interface PlayerNavigationTarget {
+  /** Accessible label for the control, for example "Previous episode". */
+  label: string;
+  /** Tooltip naming the target title or episode when available. */
+  title?: string;
+  /** Present when an adjacent playable title exists; absent disables the button. */
+  onSelect?: () => void;
+}
+
+export interface PlayerNavigation {
+  previous: PlayerNavigationTarget;
+  next: PlayerNavigationTarget;
+}
+
+export function PlayerSurface({ videoRef, stageRef, position, duration, streamOffset = 0, onSeek, seekDisabled, getSeekPosition, settings, info, reason, stats, subtitles = NO_SUBTITLES, autoplay, navigation, header, children, status, disabled, error, airplay = false, waiting, failure }: {
   videoRef: RefObject<HTMLVideoElement | null>;
   /** The element for fullscreen. It stays on the page when the next title replaces this surface. */
   stageRef?: RefObject<HTMLElement | null>;
@@ -75,6 +89,8 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
   /** The captions menu. onToggle serves the C shortcut. */
   subtitles?: SubtitleMenuProps & { onToggle?: () => void };
   autoplay?: { checked: boolean; onChange: (value: boolean) => void };
+  /** Previous and next title buttons for series episodes and playlists. */
+  navigation?: PlayerNavigation;
   /** Back action and title. They sit over the top of the picture and hide with the controls. */
   header?: ReactNode;
   children: ReactNode;
@@ -84,7 +100,7 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
   /** The element has a source that an AirPlay receiver can play. */
   airplay?: boolean;
   /** Playback waits for data. `starting` means that no picture is on screen yet. */
-  waiting?: { label: string; slow: boolean; diskHint: boolean; starting: boolean; onRetry?: () => void };
+  waiting?: { label: string; slow: boolean; diskHint: boolean; loadHint?: boolean; starting: boolean; onRetry?: () => void };
   failure?: PlaybackFailure & { title: string; onRetry: () => void };
 }) {
   const dragSeekRef = useRef<number | null>(null);
@@ -283,6 +299,8 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
       case "m": event.preventDefault(); toggleMute(); break;
       case "f": event.preventDefault(); toggleFullscreen(); break;
       case "c": if (!subtitles.onToggle || subtitles.disabled) return; event.preventDefault(); subtitles.onToggle(); break;
+      case "p": if (!event.shiftKey || event.repeat || disabled || !navigation?.previous.onSelect) return; event.preventDefault(); navigation.previous.onSelect(); break;
+      case "n": if (!event.shiftKey || event.repeat || disabled || !navigation?.next.onSelect) return; event.preventDefault(); navigation.next.onSelect(); break;
       default: return;
     }
     showControls();
@@ -341,7 +359,7 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
             } else onSeek(target, true);
           }} />
       </div>
-      <div className="tantalar-player__transport">
+      <div className="tantalar-player__transport" data-navigation={navigation ? "true" : undefined}>
         <div className="tantalar-player__cluster tantalar-player__cluster--start">
           <button type="button" className="tantalar-player__button" aria-label={muted ? "Unmute" : "Mute"} onClick={toggleMute}>
             {muted ? <IconSpeakerSlash aria-hidden="true" /> : <IconSpeakerWave2 aria-hidden="true" />}
@@ -355,6 +373,12 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
           <span role="timer" className="tantalar-player__timer">{formatTime(position)} / {formatTime(duration)}</span>
         </div>
         <div className="tantalar-player__cluster tantalar-player__cluster--center">
+          {navigation ? <button type="button" className="tantalar-player__button tantalar-player__step"
+            aria-label={navigation.previous.label} title={navigation.previous.title}
+            disabled={disabled || !navigation.previous.onSelect}
+            onClick={() => { navigation.previous.onSelect?.(); showControls(); }}>
+            <IconBackwardEndFill aria-hidden="true" />
+          </button> : null}
           <button type="button" className="tantalar-player__button tantalar-player__skip" aria-label="Back 10 seconds" disabled={skipDisabled} onClick={() => { skip(-10); showControls(); }}>
             <Icon10ArrowTriangleheadCounterclockwise aria-hidden="true" />
           </button>
@@ -364,6 +388,12 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
           <button type="button" className="tantalar-player__button tantalar-player__skip" aria-label="Forward 10 seconds" disabled={skipDisabled} onClick={() => { skip(10); showControls(); }}>
             <Icon10ArrowTriangleheadClockwise aria-hidden="true" />
           </button>
+          {navigation ? <button type="button" className="tantalar-player__button tantalar-player__step"
+            aria-label={navigation.next.label} title={navigation.next.title}
+            disabled={disabled || !navigation.next.onSelect}
+            onClick={() => { navigation.next.onSelect?.(); showControls(); }}>
+            <IconForwardEndFill aria-hidden="true" />
+          </button> : null}
         </div>
         <div className="tantalar-player__cluster tantalar-player__cluster--end">
           <SubtitleMenu {...subtitles} disabled={disabled || subtitles.disabled} opened={panel === "subtitles"}
@@ -378,7 +408,9 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
         </div>
       </div>
     </div>
-    <div className="tantalar-player__live" role="status" aria-live="polite">{status || (failure ? "" : waiting?.label) || (airPlay.active ? "Playing on AirPlay." : "")}</div>
+    <div className="tantalar-player__live" role="status" aria-live="polite">
+      {status || (failure ? "" : [waiting?.label, waiting?.loadHint ? "The server is under heavy load, which can pause or slow playback." : ""].filter(Boolean).join(" ")) || (airPlay.active ? "Playing on AirPlay." : "")}
+    </div>
     {failure ? <PlayerFailure {...failure} /> : waiting ? <PlayerWaiting {...waiting} /> : null}
     <div className="tantalar-player__feedback">
       {status ? <div className="tantalar-player__status" aria-hidden="true">{status}</div> : null}

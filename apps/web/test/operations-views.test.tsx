@@ -419,6 +419,139 @@ describe("Control operation views", () => {
       expect(await screen.findByText("The change was not saved. Try again.")).toBeTruthy();
       expect(screen.getByRole("button", { name: /View Lost details/ })).toBeTruthy();
     });
+
+    it("keeps an added title visible with a faded poster, Added label and working Undo", async () => {
+      const managedItems: Array<{ id: string; kind: "movie" | "series"; provider: string; externalId: string; monitored: boolean }> = [];
+      apiMock.discovery.mockResolvedValue(feed);
+      apiMock.managedIdentities.mockImplementation(async () => ({ items: [...managedItems] }));
+      apiMock.addManagedMedia.mockImplementation(async () => {
+        managedItems.push({ id: "movie-tmdb-3", kind: "movie", provider: "tmdb", externalId: "tmdb-3", monitored: true });
+        return { item: { id: "movie-tmdb-3", kind: "movie", title: recep.title, monitored: true }, created: true };
+      });
+      apiMock.deleteManagedMedia.mockImplementation(async () => {
+        managedItems.length = 0;
+      });
+      mount(<DiscoveryView />);
+      fireEvent.click(await screen.findByRole("button", { name: /View Recep Ivedik 8 details/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add only" }));
+
+      const undo = await screen.findByRole("button", { name: "Undo, remove Recep Ivedik 8 from managed titles" });
+      const card = screen.getByRole("button", { name: /View Recep Ivedik 8 details, added/ });
+      expect(card.closest("li")?.hasAttribute("data-added")).toBe(true);
+      expect(within(card.closest("li")!).getByText("Added")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Hide Recep Ivedik 8 from suggestions" })).toBeNull();
+
+      fireEvent.click(undo);
+      await waitFor(() => expect(apiMock.deleteManagedMedia).toHaveBeenCalledWith("movie", "movie-tmdb-3"));
+      const restored = await screen.findByRole("button", { name: /View Recep Ivedik 8 details, Movie/ });
+      expect(restored.closest("li")?.hasAttribute("data-added")).toBe(false);
+      expect(screen.queryByRole("button", { name: "Undo, remove Recep Ivedik 8 from managed titles" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Hide Recep Ivedik 8 from suggestions" })).toBeTruthy();
+      expect(document.activeElement).toBe(restored);
+    });
+
+    it("keeps Added and shows an error when Undo fails, and restores on 404", async () => {
+      apiMock.discovery.mockResolvedValue(feed);
+      apiMock.managedIdentities.mockResolvedValue({ items: [] });
+      apiMock.addManagedMedia.mockResolvedValue({
+        item: { id: "movie-tmdb-3", kind: "movie", title: recep.title, monitored: true },
+        created: true,
+      });
+      apiMock.deleteManagedMedia
+        .mockRejectedValueOnce(new Error("Service unavailable"))
+        .mockRejectedValueOnce(Object.assign(new Error("Not found"), { status: 404 }));
+      mount(<DiscoveryView />);
+      fireEvent.click(await screen.findByRole("button", { name: /View Recep Ivedik 8 details/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add only" }));
+
+      const undo = await screen.findByRole("button", { name: "Undo, remove Recep Ivedik 8 from managed titles" });
+      fireEvent.click(undo);
+      expect(await screen.findByText("Could not remove Recep Ivedik 8. Try again.")).toBeTruthy();
+      const retryUndo = screen.getByRole("button", { name: "Undo, remove Recep Ivedik 8 from managed titles" });
+      expect(retryUndo).toBeTruthy();
+      expect(document.activeElement).toBe(retryUndo);
+
+      fireEvent.click(retryUndo);
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Undo, remove Recep Ivedik 8 from managed titles" })).toBeNull());
+      expect(screen.queryByText("Could not remove Recep Ivedik 8. Try again.")).toBeNull();
+    });
+
+    it("does not steal focus when the type filter changes during Undo, and reports Undo failure after Refresh", async () => {
+      let finishDelete!: () => void;
+      let failDelete!: (error: Error) => void;
+      apiMock.discovery.mockResolvedValue(feed);
+      apiMock.addManagedMedia.mockResolvedValue({
+        item: { id: "movie-tmdb-3", kind: "movie", title: recep.title, monitored: true },
+        created: true,
+      });
+      apiMock.deleteManagedMedia
+        .mockReturnValueOnce(new Promise<void>(resolve => { finishDelete = resolve; }))
+        .mockReturnValueOnce(new Promise<void>((_, reject) => { failDelete = reject; }));
+      mount(<DiscoveryView />);
+      fireEvent.click(await screen.findByRole("button", { name: /View Recep Ivedik 8 details/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add only" }));
+
+      fireEvent.click(await screen.findByRole("button", { name: "Undo, remove Recep Ivedik 8 from managed titles" }));
+      const type = screen.getByRole("combobox", { name: "Type" });
+      type.focus();
+      fireEvent.change(type, { target: { value: "series" } });
+      finishDelete();
+      await waitFor(() => expect(apiMock.managedIdentities).toHaveBeenCalled());
+      fireEvent.change(type, { target: { value: "movie" } });
+      expect(await screen.findByRole("button", { name: /View Recep Ivedik 8 details, Movie/ })).toBeTruthy();
+      expect(document.activeElement).toBe(type);
+
+      // Re-add, start Undo, then Refresh before delete fails: error still surfaces via inline notice.
+      fireEvent.click(screen.getByRole("button", { name: /View Recep Ivedik 8 details/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add only" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Undo, remove Recep Ivedik 8 from managed titles" }));
+      fireEvent.click(screen.getByRole("button", { name: "Refresh suggestions" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Undo, remove Recep Ivedik 8 from managed titles" })).toBeNull());
+      failDelete(new Error("Delete failed"));
+      expect(await screen.findByText("Delete failed")).toBeTruthy();
+    });
+
+    it("disables Undo while Add & auto search is running and clears Added on refresh", async () => {
+      let finishAutoSearch!: (value: unknown) => void;
+      apiMock.discovery.mockResolvedValue(feed);
+      apiMock.addManagedMedia.mockResolvedValue({
+        item: { id: "movie-tmdb-3", kind: "movie", title: recep.title, monitored: true },
+        created: true,
+      });
+      apiMock.autoSearchManaged.mockReturnValueOnce(new Promise(resolve => { finishAutoSearch = resolve; }));
+      mount(<DiscoveryView />);
+      fireEvent.click(await screen.findByRole("button", { name: /View Recep Ivedik 8 details/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add & auto search" }));
+      expect(await screen.findByRole("dialog", { name: "Add Recep Ivedik 8" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Add & auto search" }));
+
+      const undo = await screen.findByRole("button", { name: "Undo, remove Recep Ivedik 8 from managed titles" }) as HTMLButtonElement;
+      await waitFor(() => expect(undo.disabled).toBe(true));
+      finishAutoSearch({ attempts: [{ outcome: "no-release" }], remaining: 0 });
+      await waitFor(() => expect(undo.disabled).toBe(false));
+
+      apiMock.discovery.mockResolvedValueOnce({ candidates: [doraemon, lost], hidden: [], similar });
+      fireEvent.click(screen.getByRole("button", { name: "Refresh suggestions" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Undo, remove Recep Ivedik 8 from managed titles" })).toBeNull());
+    });
+
+    it("does not offer Undo when a title was already managed before adding", async () => {
+      apiMock.discovery.mockResolvedValue(feed);
+      apiMock.addManagedMedia.mockResolvedValue({
+        item: { id: "movie-tmdb-3", kind: "movie", title: recep.title, monitored: true },
+        created: false,
+      });
+      mount(<DiscoveryView />);
+      fireEvent.click(await screen.findByRole("button", { name: /View Recep Ivedik 8 details/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add only" }));
+      expect(await screen.findByText("Recep Ivedik 8 is already managed.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Undo, remove Recep Ivedik 8 from managed titles" })).toBeNull();
+    });
   });
 
   it("still offers search and retry when suggestions fail", async () => {

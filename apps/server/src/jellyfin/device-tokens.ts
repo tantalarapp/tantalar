@@ -167,12 +167,12 @@ export class DeviceTokenService {
       revokedAt: null,
     };
     const replaced = await this.#db.transaction().execute(async (trx) => {
-      // Lock the user row and prove the verified password hash and active flag
-      // still match so an in-flight login cannot outlive a concurrent resetPassword.
+      // Recheck the credentials under the user lock, as for browser sign-in.
       const guard = await trx
         .updateTable("users")
         .set({ active: 1 })
         .where("id", "=", user.userId)
+        .where("username", "=", verified.username)
         .where("active", "=", 1)
         .where("passwordHash", "=", verified.passwordHash)
         .executeTakeFirst();

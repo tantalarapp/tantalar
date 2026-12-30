@@ -60,4 +60,24 @@ describe("search text", () => {
     expect(collectionPage(films, { filter_kind: "movie", filter_libraryId: films[0]!.libraryId, search: "heat" }, fields, { filterOnly: ["kind", "libraryId"] }).items.map(item => item.title)).toEqual(["Heat"]);
     expect(collectionPage(films, { filter_kind: "series" }, fields).total).toBe(0);
   });
+
+  it("falls back to typo matching only when enabled, without editing digits or crossing array entries", () => {
+    const extended = [...titles, "The Paper", "Heat", "Heart", "Blade Runner 2049", "Rocky 2", "Rocky 3", "S01E01", "S01E04"];
+    const findFuzzy = (list: string[], search: string) =>
+      collectionPage(list.map(title => ({ title })), { search }, { title: item => item.title }, { fuzzy: true }).items.map(item => item.title);
+    expect(find(extended, "thr paper")).toEqual([]);
+    expect(findFuzzy(extended, "thr paper")).toEqual(["The Paper"]);
+    expect(findFuzzy(extended, "amleie")).toEqual(["Amélie"]);
+    expect(findFuzzy(extended, "shindlers lsit")).toEqual(["Schindler's List"]);
+    expect(findFuzzy(extended, "walle")).toEqual(["WALL·E"]);
+    expect(findFuzzy(extended, "rocky2")).toEqual(["Rocky 2"]);
+    expect(findFuzzy(extended, "heat")).toEqual(["Heat"]);
+    expect(findFuzzy(extended, "thr")).toEqual([]);
+    expect(findFuzzy(extended, "blade runner 2048")).toEqual([]);
+    expect(findFuzzy(extended, "S01E05")).toEqual([]);
+    const cast = [{ title: "Cast Film", actors: ["Tom Hanks", "Robin Wright"] }];
+    const castFields = { title: (i: typeof cast[number]) => i.title, actors: (i: typeof cast[number]) => i.actors };
+    expect(collectionPage(cast, { search: "tom hnaks" }, castFields, { fuzzy: true }).total).toBe(1);
+    expect(collectionPage(cast, { search: "hnaks robin" }, castFields, { fuzzy: true }).total).toBe(0);
+  });
 });

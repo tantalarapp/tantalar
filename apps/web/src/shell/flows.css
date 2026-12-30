@@ -76,8 +76,6 @@
 .flows-list .flow-row-actions { gap: var(--tantalar-space-unit); }
 .flows-list .flow-row-actions button { min-height: 28px; }
 .flows-list .flow-row-actions svg { width: 16px; height: 16px; }
-.flows-list .mantine-SegmentedControl-root, .flow-inspector .mantine-SegmentedControl-root { background: var(--tantalar-color-surface-raised); }
-.flows-list .mantine-SegmentedControl-indicator, .flow-inspector .mantine-SegmentedControl-indicator { background: var(--tantalar-color-surface); }
 @media (max-width: 700px) {
   .flows-list .tantalar-explorer__search, .flows-list .mantine-SegmentedControl-root { flex: 1 1 100%; }
   .flows-list .flow-kind-filter { flex: 1; }

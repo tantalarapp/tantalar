@@ -66,7 +66,7 @@ export function pickFeaturedSlides(items: readonly LibraryItem[], continueWatchi
   const titleOf = (item: LibraryItem) => item.kind + ":" + seriesKey(item);
   const rest = uniqueTitles(items.filter((item) => (item.backdropUrl || item.artworkUrl) && titleOf(item) !== titleOf(first.item)));
   const queues = { movie: rest.filter((item) => item.kind === "movie"), series: rest.filter((item) => item.kind === "series") };
-  // A series resumes at its in-progress episode, not at its first file.
+  // Keep the exact episode from Continue watching, including an unstarted next episode.
   const byId = new Map(items.map((item) => [item.fileId, item]));
   const resumes = new Map<string, FeaturedSlide>();
   for (const entry of continueWatching) {

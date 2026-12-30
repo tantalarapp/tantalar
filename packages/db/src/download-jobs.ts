@@ -279,6 +279,7 @@ export class DownloadJobStore {
       if (!DOWNLOAD_JOB_STATES.has(patch.state)) throw new DownloadJobError("invalid_request", `bad state ${patch.state}`);
       updates.state = patch.state;
       if (patch.state !== "failed") updates.failureReason = null;
+      if (patch.state !== "downloading" && patch.etaAt === undefined) updates.etaAt = null;
     }
     if (patch.progressPercent !== undefined) {
       updates.progressPercent = Math.max(0, Math.min(100, Math.round(patch.progressPercent)));
@@ -319,7 +320,7 @@ export class DownloadJobStore {
     if (current.state === "completed") throw new DownloadJobError("invalid_request", "completed jobs cannot fail retroactively");
     await this.#db
       .updateTable("download_jobs")
-      .set({ state: "failed", failureReason: reason, updatedAt: current.state === "failed" ? current.updatedAt : new Date().toISOString() })
+      .set({ state: "failed", failureReason: reason, etaAt: null, updatedAt: current.state === "failed" ? current.updatedAt : new Date().toISOString() })
       .where("jobId", "=", jobId)
       .execute();
     return this.getOrThrow(jobId);
@@ -332,7 +333,7 @@ export class DownloadJobStore {
   async markLost(jobId: string, reason: string): Promise<DownloadJobRecord | null> {
     const result = await this.#db
       .updateTable("download_jobs")
-      .set({ state: "failed", failureReason: reason, updatedAt: new Date().toISOString() })
+      .set({ state: "failed", failureReason: reason, etaAt: null, updatedAt: new Date().toISOString() })
       .where("jobId", "=", jobId)
       .where("removed", "=", 0)
       .where("state", "not in", ["completed", "failed", "cancelled"])
@@ -371,6 +372,7 @@ export class DownloadJobStore {
       .set({
         state: "queued",
         failureReason: null,
+        etaAt: null,
         retryCount: current.retryCount + 1,
         updatedAt: new Date().toISOString(),
       })
@@ -386,7 +388,7 @@ export class DownloadJobStore {
     await this.getOrThrow(jobId);
     await this.#db
       .updateTable("download_jobs")
-      .set({ removed: 1, updatedAt: new Date().toISOString() })
+      .set({ removed: 1, etaAt: null, updatedAt: new Date().toISOString() })
       .where("jobId", "=", jobId)
       .execute();
     return { flagged: true };

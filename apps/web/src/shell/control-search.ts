@@ -115,6 +115,8 @@ const SETTINGS: ReadonlyArray<{ section: string; destination: ControlDestination
   ] },
   { section: "Updates", destination: { name: "admin", area: "system", child: "updates" }, items: [
     { label: "Check for updates every day", terms: "automatic new version upgrade daily" },
+    { label: "Release history", terms: "changelog release notes older versions what is new" },
+    { label: "Install history", terms: "installed versions past updates failed update log" },
   ] },
   { section: "Appearance", destination: { name: "admin", area: "system", child: "appearance" }, items: [
     { label: "Comfortable density grids", terms: "compact rows spacing table" },
@@ -146,16 +148,66 @@ function queryTokens(query: string) {
   return query.length < 2 ? [] : input.length > 1 ? input.filter(word => word !== "settings" && word !== "setting") : input;
 }
 
+/** True when `a` and `b` differ by at most 1 edit (substitution, insertion, deletion or adjacent swap). */
+function withinOneEdit(a: string, b: string): boolean {
+  if (a === b) return true;
+  const m = a.length, n = b.length;
+  if (Math.abs(m - n) > 1) return false;
+  let i = 0, j = 0;
+  while (i < m && j < n && a[i] === b[j]) { i++; j++; }
+  if (m === n) {
+    if (i + 1 < m && a[i] === b[i + 1] && a[i + 1] === b[i]) return a.slice(i + 2) === b.slice(i + 2);
+    return a.slice(i + 1) === b.slice(i + 1);
+  }
+  return m > n ? a.slice(i + 1) === b.slice(j) : a.slice(i) === b.slice(j + 1);
+}
+
+/**
+ * Fallback typo match for Control pages and settings.
+ * Handles 1-edit word typos (6+ letters when single-word so common 5-letter title words like
+ * "flaws", "films" and "there" do not trigger pages) and missing/extra spaces ("web hooks", "directplay").
+ */
+function fuzzyTokensMatch(tokens: readonly string[], targetWords: readonly string[]): boolean {
+  // Missing space in a compound query ("directplay" -> "direct play", "freespace" -> "free space").
+  if (tokens.length === 1 && tokens[0]!.length >= 6) {
+    const token = tokens[0]!;
+    for (let i = 0; i + 1 < targetWords.length; i++) {
+      const pair = `${targetWords[i]}${targetWords[i + 1]}`;
+      if (pair.length >= 6 && withinOneEdit(token, pair)) return true;
+    }
+  }
+  // Extra space splitting a single keyword ("web hooks" -> "webhooks", "back ups" -> "backups").
+  if (tokens.length === 2) {
+    const merged = `${tokens[0]}${tokens[1]}`;
+    if (merged.length >= 6 && targetWords.some(word => word === merged || withinOneEdit(merged, word))) return true;
+  }
+  if (tokens.length === 1 && tokens[0]!.length < 6) return false;
+  let editsUsed = 0;
+  for (const token of tokens) {
+    if (targetWords.some(word => word.startsWith(token))) continue;
+    if (editsUsed >= 1 || token.length < 4) return false;
+    if (!targetWords.some(word => withinOneEdit(token, word))) return false;
+    editsUsed++;
+  }
+  return editsUsed > 0;
+}
+
 /** Settings on a page, by label first. A match in the other words ranks after a match in the label. */
 export function matchingSettings(query: string) {
   const tokens = queryTokens(query);
   if (!tokens.length) return [];
   const found = (text: string) => { const list = words(text); return tokens.every(token => list.some(word => word.startsWith(token))); };
-  return CONTROL_SETTINGS.flatMap(({ terms: extra, ...entry }) => {
+  const exact = CONTROL_SETTINGS.flatMap(({ terms: extra, ...entry }) => {
     const inLabel = found(entry.label);
     if (!inLabel && !found(`${entry.label} ${entry.section} ${extra}`)) return [];
     const rank = entry.label.toLowerCase() === query.toLowerCase() ? 0 : inLabel ? 1 : 2;
-    return [{ ...entry, rank, type: "setting" as const }];
+    return [{ ...entry, rank, fuzzy: false, type: "setting" as const }];
+  }).sort((a, b) => a.rank - b.rank).slice(0, SETTING_LIMIT);
+  if (exact.length) return exact;
+  return CONTROL_SETTINGS.flatMap(({ terms: extra, ...entry }) => {
+    const inLabel = fuzzyTokensMatch(tokens, words(entry.label));
+    if (!inLabel && !fuzzyTokensMatch(tokens, words(`${entry.label} ${entry.section} ${extra}`))) return [];
+    return [{ ...entry, rank: inLabel ? 1 : 2, fuzzy: true, type: "setting" as const }];
   }).sort((a, b) => a.rank - b.rank).slice(0, SETTING_LIMIT);
 }
 
@@ -201,11 +253,18 @@ export function revealSetting(label: string, timeoutMs = 5_000): () => void {
 export function matchingPages(query: string) {
   const tokens = queryTokens(query);
   if (!tokens.length) return [];
-  return pages.flatMap(page => {
+  const exact = pages.flatMap(page => {
     const label = page.label.toLowerCase();
     const keywords = words(`${label} ${page.section} ${terms[page.id] ?? ""}`);
     if (!tokens.every(token => keywords.some(word => word.startsWith(token)))) return [];
     const rank = label === query.toLowerCase() ? 0 : label.startsWith(query.toLowerCase()) ? 1 : 2;
-    return [{ ...page, rank, type: "page" as const }];
+    return [{ ...page, rank, fuzzy: false, type: "page" as const }];
+  }).sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label));
+  if (exact.length) return exact;
+  return pages.flatMap(page => {
+    const label = page.label.toLowerCase();
+    const inLabel = fuzzyTokensMatch(tokens, words(label));
+    if (!inLabel && !fuzzyTokensMatch(tokens, words(`${label} ${page.section} ${terms[page.id] ?? ""}`))) return [];
+    return [{ ...page, rank: inLabel ? 1 : 2, fuzzy: true, type: "page" as const }];
   }).sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label));
 }

@@ -4,7 +4,7 @@ import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { PlaybackNegotiation } from "@tantalar/contracts";
 import { api, type LibraryItem, type SeriesEpisode } from "../src/api";
-import { PlayerPage } from "../src/pages/PlayerPage";
+import { PlayerPage, adjacentEpisodes } from "../src/pages/PlayerPage";
 import { MediaListsProvider } from "../src/media/MediaLists";
 import { PLAYLISTS_KEY } from "../src/media/lists";
 
@@ -55,11 +55,12 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); client.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-async function open(playlistId?: string) {
+async function open(playlistId?: string, fileId = "first") {
+  window.location.hash = `#/watch/${fileId}${playlistId ? `?playlist=${playlistId}` : ""}`;
   render(<MantineProvider env="test"><QueryClientProvider client={client}><MediaListsProvider userId="u1">
-    <PlayerPage fileId="first" playlistId={playlistId} />
+    <PlayerPage fileId={fileId} playlistId={playlistId} />
   </MediaListsProvider></QueryClientProvider></MantineProvider>);
-  await waitFor(() => expect(screen.getByTestId("player-video").getAttribute("src")).toContain("/stream/first"));
+  await waitFor(() => expect(screen.getByTestId("player-video").getAttribute("src")).toContain(`/stream/${fileId}`));
   return screen.getByTestId("player-video") as HTMLVideoElement;
 }
 
@@ -115,7 +116,28 @@ describe("playlist playback", () => {
     await waitFor(() => expect(screen.getByRole("menuitemcheckbox", { name: "Autoplay next" }).getAttribute("aria-checked")).toBe("false"));
     await waitFor(() => expect(api.lookupLibrary).toHaveBeenCalled());
     fireEvent.ended(video);
-    expect(window.location.hash).toBe("#/watch/first");
+    expect(window.location.hash).toBe("#/watch/first?playlist=p1");
+  });
+
+  it("navigates forward and backward through playlist entries with the prev and next buttons", async () => {
+    await open("p1", "first");
+    const nextButton = await screen.findByRole("button", { name: "Next in playlist" }) as HTMLButtonElement;
+    const prevButton = screen.getByRole("button", { name: "Previous in playlist" }) as HTMLButtonElement;
+    expect(prevButton.disabled).toBe(true);
+    expect(nextButton.disabled).toBe(false);
+    expect(nextButton.title).toBe("Next in playlist: third");
+    fireEvent.click(nextButton);
+    expect(window.location.hash).toBe("#/watch/third?playlist=p1");
+
+    cleanup();
+    await open("p1", "third");
+    const backButton = await screen.findByRole("button", { name: "Previous in playlist" }) as HTMLButtonElement;
+    const endNext = screen.getByRole("button", { name: "Next in playlist" }) as HTMLButtonElement;
+    expect(backButton.disabled).toBe(false);
+    expect(backButton.title).toBe("Previous in playlist: first");
+    expect(endNext.disabled).toBe(true);
+    fireEvent.click(backButton);
+    expect(window.location.hash).toBe("#/watch/first?playlist=p1");
   });
 });
 
@@ -166,5 +188,67 @@ describe("next episode", () => {
     await open();
     await waitFor(() => expect(api.lookupLibrary).toHaveBeenCalled());
     expect(episodes).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /Previous/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Next/ })).toBeNull();
+  });
+
+  it("navigates to previous and next episodes from the buttons and disables boundaries", async () => {
+    const items = [
+      { ...episode("e1", "series-clock:S01E01", 1, 1), episode: { episodeKey: "S01E01", title: "Pilot" } },
+      { ...episode("e2", "series-clock:S01E02", 1, 2), episode: { episodeKey: "S01E02", title: "Second" } },
+      { ...episode("e3", "series-clock:S02E01", 2, 1), episode: { episodeKey: "S02E01", title: "Return" } },
+    ];
+    library(items);
+    vi.spyOn(api, "seriesEpisodes").mockResolvedValue({ items });
+    await open(undefined, "e2");
+    const prevButton = await screen.findByRole("button", { name: "Previous episode" }) as HTMLButtonElement;
+    const nextButton = screen.getByRole("button", { name: "Next episode" }) as HTMLButtonElement;
+    expect(prevButton.disabled).toBe(false);
+    expect(nextButton.disabled).toBe(false);
+    expect(prevButton.title).toBe("Previous episode: S01E01 · Pilot");
+    expect(nextButton.title).toBe("Next episode: S02E01 · Return");
+    fireEvent.click(prevButton);
+    expect(window.location.hash).toBe("#/watch/e1");
+    fireEvent.click(nextButton);
+    expect(window.location.hash).toBe("#/watch/e3");
+
+    cleanup();
+    await open(undefined, "e1");
+    const firstPrev = await screen.findByRole("button", { name: "Previous episode" }) as HTMLButtonElement;
+    const firstNext = screen.getByRole("button", { name: "Next episode" }) as HTMLButtonElement;
+    expect(firstPrev.disabled).toBe(true);
+    expect(firstNext.disabled).toBe(false);
+  });
+
+  it("computes previous episodes across versions, multi-episode files and specials", () => {
+    const versions = [
+      episode("e1-hd", "series-clock:S01E01", 1, 1),
+      episode("e1-4k", "series-clock:S01E01", 1, 1),
+      episode("e2-hd", "series-clock:S01E02", 1, 2),
+      episode("e2-4k", "series-clock:S01E02", 1, 2),
+      episode("e3", "series-clock:S01E03", 1, 3),
+    ];
+    expect(adjacentEpisodes(versions, "e1-4k")).toMatchObject({ previous: null, next: { fileId: "e2-hd" } });
+    expect(adjacentEpisodes(versions, "e2-4k")).toMatchObject({ previous: { fileId: "e1-hd" }, next: { fileId: "e3" } });
+
+    const multi = [
+      episode("e1", "series-clock:S01E01", 1, 1),
+      episode("e1-e2", "series-clock:S01E01-E02", 1, 1, 2),
+      episode("e2", "series-clock:S01E02", 1, 2),
+      episode("e3", "series-clock:S01E03", 1, 3),
+    ];
+    expect(adjacentEpisodes(multi, "e1-e2")).toMatchObject({ previous: null, next: { fileId: "e3" } });
+    expect(adjacentEpisodes(multi, "e2")).toMatchObject({ previous: { fileId: "e1-e2" }, next: { fileId: "e3" } });
+    expect(adjacentEpisodes(multi, "e3")).toMatchObject({ previous: { fileId: "e2" }, next: null });
+
+    const withSpecials = [
+      episode("e1", "series-clock:S01E01", 1, 1),
+      episode("e2", "series-clock:S01E02", 1, 2),
+      episode("sp1", "series-clock:S00E01", 0, 1),
+      episode("sp2", "series-clock:S00E02", 0, 2),
+    ];
+    expect(adjacentEpisodes(withSpecials, "e2")).toMatchObject({ previous: { fileId: "e1" }, next: null });
+    expect(adjacentEpisodes(withSpecials, "sp1")).toMatchObject({ previous: null, next: { fileId: "sp2" } });
+    expect(adjacentEpisodes(withSpecials, "sp2")).toMatchObject({ previous: { fileId: "sp1" }, next: null });
   });
 });

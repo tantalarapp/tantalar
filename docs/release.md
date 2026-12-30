@@ -1,6 +1,6 @@
 # Releasing Tantalar
 
-Current release: **0.1.0 Alpha** (`0.1.0-alpha.20261229.1385`).
+Current release: **0.1.0 Alpha** (`0.1.0-alpha.20261230.1424`).
 
 Status: **pre-release**. Alpha releases can change configuration and data
 formats between versions. Back up before every upgrade (see [deploy.md](deploy.md)).
@@ -53,6 +53,8 @@ Steps 1 to 4 run at the same time. Step 5 starts when all of them passed.
 7. Publishes the tested guides and verifies the version, app commit and docs commit at `docs.tantalar.app/release.json`.
 8. Signs the release file. Updates `:latest` when this is the latest release. GitHub then publishes the release with its [notes](release-notes.md), the downloads, the release file, the SBOM and the license report.
 9. Publishes the website, when it is switched on. Fetches each download as a visitor does, and compares its checksum.
+
+In parallel with step 9, the `docker-hub` job copies both architectures from the verified image and checks the public digest. It updates `latest` only when the source still points to this release. If the copy fails, correct the registry problem and rerun the failed job in GitHub Actions. The published downloads remain available.
 
 ## Downloads
 

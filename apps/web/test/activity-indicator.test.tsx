@@ -105,7 +105,7 @@ it("shows an import after the download finishes without offering quick cancellat
   ] } });
   mount();
   await userEvent.setup().click(await screen.findByRole("button", { name: /Activity: 1 running/ }));
-  expect(await screen.findByText("Copying · 42%")).toBeTruthy();
+  expect(await screen.findByText("Copying · 42% · 2 s left")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Cancel/i, hidden: true })).toBeNull();
 });
 

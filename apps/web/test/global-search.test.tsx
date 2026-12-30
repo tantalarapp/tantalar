@@ -165,6 +165,31 @@ describe("GlobalSearch", () => {
     expect(matchingPages("vpn")[0]!.label).toBe("VPN");
   });
 
+  it("finds pages and settings with typos without blocking provider search or overriding Enter", async () => {
+    expect(matchingPages("downlaods")[0]).toMatchObject({ label: "Downloads", fuzzy: true });
+    expect(matchingPages("notifictions")[0]).toMatchObject({ label: "Notifications", fuzzy: true });
+    expect(matchingPages("web hooks")[0]).toMatchObject({ label: "API and webhooks", fuzzy: true });
+    expect(matchingPages("back ups")[0]).toMatchObject({ label: "Configuration and backups", fuzzy: true });
+    expect(matchingSettings("bitarte").map(item => item.label)).toEqual(["Local bitrate ceiling (kbps)", "Remote bitrate ceiling (kbps)"]);
+    expect(matchingSettings("dirct play").map(item => item.label)).toEqual(["Prefer direct play"]);
+    expect(matchingSettings("directplay").map(item => item.label)).toEqual(["Prefer direct play"]);
+    expect(matchingSettings("freespace").map(item => item.label)).toEqual(["Minimum free space"]);
+    expect(matchingSettings("namingscheme").map(item => item.label)).toEqual(["Naming scheme"]);
+    // Short 5-letter title words do not trigger typo page matches.
+    expect(matchingPages("flaws")).toEqual([]);
+    expect(matchingPages("films")).toEqual([]);
+    expect(matchingPages("there")).toEqual([]);
+
+    const { input, onOpenPage, onOpenDiscover } = mount();
+    fireEvent.change(input, { target: { value: "downlaods" } });
+    expect(screen.getAllByText("Downloads").length).toBeGreaterThan(0);
+    await screen.findByText("Observatory Park");
+    expect(apiMock.searchMedia).toHaveBeenCalledWith("downlaods", "all", expect.anything());
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onOpenDiscover).toHaveBeenCalledWith("downlaods");
+    expect(onOpenPage).not.toHaveBeenCalled();
+  });
+
   it("opens Discover on Enter when a setting matches only by its other words", () => {
     const { input, onOpenPage, onOpenDiscover } = mount();
     fireEvent.change(input, { target: { value: "throttle" } });

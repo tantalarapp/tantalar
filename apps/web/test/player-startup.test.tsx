@@ -38,6 +38,7 @@ beforeEach(() => {
   vi.spyOn(api, "setResume").mockResolvedValue({ accepted: true } as never);
   vi.spyOn(api, "closePlaybackSession").mockResolvedValue({ closed: true });
   vi.spyOn(api, "touchPlaybackSession").mockResolvedValue({ touched: "session" });
+  vi.spyOn(api, "systemLoad").mockResolvedValue({ level: "normal", overloaded: false, reasons: [], summary: "System load is normal.", updatedAt: "2026-01-01T00:00:00.000Z" });
   vi.spyOn(api, "startTranscodeSession").mockImplementation(() => new Promise((resolve, reject) => { start = { resolve, reject }; }));
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -201,5 +202,41 @@ describe("player startup", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("took too long");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(api.startTranscodeSession).toHaveBeenCalledWith("one"));
+  });
+
+  it("explains slow buffering when the server reports heavy load and clears it on recovery", async () => {
+    vi.spyOn(api, "systemLoad").mockResolvedValue({
+      level: "high",
+      overloaded: true,
+      reasons: ["cpu_load", "io_wait"],
+      summary: "High CPU load and disk wait.",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const video = await open();
+    await attached();
+    fireEvent.playing(video);
+    fireEvent.waiting(video);
+    await wait(4_000);
+    await waitFor(() => expect(screen.getByText(/server is under heavy load/i, { selector: "p" })).toBeTruthy());
+    expect(status()).toContain("server is under heavy load");
+    await wait(6_000);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByText("This is taking longer than usual.")).toBeNull();
+
+    // Heartbeat reports recovery -> overload hint disappears while buffering.
+    vi.mocked(api.touchPlaybackSession).mockResolvedValue({
+      touched: "one",
+      serverLoad: {
+        level: "normal",
+        overloaded: false,
+        reasons: [],
+        summary: "System load is normal.",
+        updatedAt: "2026-01-01T00:01:00.000Z",
+      },
+    });
+    await wait(10_000);
+    await waitFor(() => expect(screen.queryByText(/server is under heavy load/i, { selector: "p" })).toBeNull());
+    expect(status()).toBe("Buffering…");
+    expect(screen.getByText("This is taking longer than usual.")).toBeTruthy();
   });
 });

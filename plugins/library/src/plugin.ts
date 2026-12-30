@@ -949,9 +949,10 @@ const plugin: PluginDefinition = definePlugin({
           return { scheme: schemeName, total: plan.length, changed: plan.filter((p) => p.changes).length, plan };
         }
         case "recycle-preview": {
-          const roots = payload.root ? importRoots.filter(root => root === payload.root) : importRoots;
+          // A copy: the list of roots can change while a disk wakes.
+          const roots = importRoots.filter(root => !payload.root || root === payload.root);
           if (payload.root && roots.length !== 1) throw new Error("Unknown library root.");
-          return { entries: recycleEntries(roots, Number(payload.days ?? 7)).map(({ directory: _directory, ...entry }) => entry) };
+          return { entries: (await recycleEntries(roots, Number(payload.days ?? 7))).map(({ directory: _directory, ...entry }) => entry) };
         }
         case "file-work-status": return { busy: pendingFileWork > 0 };
         case "set-file-version": {
@@ -1106,7 +1107,8 @@ const plugin: PluginDefinition = definePlugin({
         }
         case "recycle-cleanup": {
           return queueFileWork(() => {
-            const roots = payload.root ? importRoots.filter(root => root === payload.root) : importRoots;
+            // A copy: the list of roots can change while a disk wakes.
+            const roots = importRoots.filter(root => !payload.root || root === payload.root);
             if (payload.root && roots.length !== 1) throw new Error("Unknown library root.");
             return cleanupRecycleBin(roots, Number(payload.days ?? 7), Array.isArray(payload.entries) ? payload.entries : undefined);
           });

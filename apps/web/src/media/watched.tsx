@@ -128,7 +128,7 @@ export function useContinueWatchingActions(item: Pick<LibraryItem, "fileId" | "t
 }
 
 /** The Continue watching group of a card's Edit menu. */
-export function ContinueWatchingMenuItems({ actions: { watched, pending, run } }: { actions: ReturnType<typeof useContinueWatchingActions> }) {
+export function ContinueWatchingMenuItems({ actions: { watched, pending, run }, next }: { actions: ReturnType<typeof useContinueWatchingActions>; next: boolean }) {
   return (
     <>
       <Menu.Divider />
@@ -138,9 +138,11 @@ export function ContinueWatchingMenuItems({ actions: { watched, pending, run } }
           Mark as watched
         </Menu.Item>
       )}
-      <Menu.Item leftSection={<IconArrowCounterclockwise {...MENU_ICON} />} disabled={pending !== null} onClick={() => void run("unwatched")}>
-        Mark as unwatched
-      </Menu.Item>
+      {next ? null : (
+        <Menu.Item leftSection={<IconArrowCounterclockwise {...MENU_ICON} />} disabled={pending !== null} onClick={() => void run("unwatched")}>
+          Mark as unwatched
+        </Menu.Item>
+      )}
       <Menu.Item leftSection={<IconXmarkCircle {...MENU_ICON} />} disabled={pending !== null} onClick={() => void run("remove")}>
         Remove from Continue watching
       </Menu.Item>

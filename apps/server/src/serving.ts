@@ -31,6 +31,7 @@ import { listMediaSubtitles, readSubtitleVtt, type SubtitleLocation } from "./me
 import type { UpcomingRelease } from "./upcoming.js";
 import { usageDay } from "./download-usage.js";
 import { AIRPLAY_REQUEST_HEADER, AirPlayGrants, type AirPlayGrant } from "./airplay.js";
+import type { PublicSystemLoadStatus } from "./system-load.js";
 
 export interface ServingDeps {
   prepareProbe?: (fileId: string) => Promise<unknown>;
@@ -54,6 +55,8 @@ export interface ServingDeps {
   headshot?: (fileId: string, name: string, held?: string) => Promise<TaggedImage>;
   /** Invoke the dev.tantalar.capability.serving provider. */
   invoke: (operation: string, payload: Record<string, unknown>) => Promise<unknown>;
+  /** Current host system load status, returned on session heartbeats so the player can explain slow buffering. */
+  systemLoad?: () => PublicSystemLoadStatus;
   /**
    * Core auth guard (same semantics as the main route table): sends 401/403
    * itself and returns null when the caller may not proceed.
@@ -520,7 +523,7 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
       const { rows, fields, facets } = await keptLists.get(viewer.userId, revision, name, read);
       const shown = filterByWatched(filterByInitial(rows, query.filter_initial), query.filter_watched);
       // No page of the library shows these codes, so a search does not match them.
-      return { ...orderCollection(shown, query, fields, { index: true, filterOnly: ["kind", "libraryId"] }), facets };
+      return { ...orderCollection(shown, query, fields, { index: true, filterOnly: ["kind", "libraryId"], fuzzy: true }), facets };
     });
     return { ...pageOf(ordered, query), collections: [], continueWatching: [] };
   };
@@ -1330,6 +1333,10 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
         sessionId, positionMs: body.positionMs, durationMs: body.durationMs,
       });
       if (typeof state.browserSession === "string") airplayGrants.touch(sessionId, state.browserSession);
+      const serverLoad = deps.systemLoad?.();
+      if (serverLoad && result && typeof result === "object" && !Array.isArray(result)) {
+        return { ...(result as Record<string, unknown>), serverLoad };
+      }
       return result;
     }, reply);
   });

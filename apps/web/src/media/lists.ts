@@ -229,6 +229,17 @@ export function nextInPlaylist(playlist: Playlist | undefined, fileId: string, l
   return firstInPlaylist(playlist, library, index + 1);
 }
 
+export function previousInPlaylist(playlist: Playlist | undefined, fileId: string, library: LibraryIndex): string | null {
+  if (!playlist) return null;
+  const index = playlist.entries.findIndex(entry => entry.fileId === fileId || library.entry(entry)?.fileId === fileId);
+  if (index <= 0) return null;
+  for (let i = index - 1; i >= 0; i--) {
+    const item = library.entry(playlist.entries[i]!);
+    if (item) return item.fileId;
+  }
+  return null;
+}
+
 export function firstInPlaylist(playlist: Playlist | undefined, library: LibraryIndex, start = 0): string | null {
   if (!playlist) return null;
   for (let i = start; i < playlist.entries.length; i++) {

@@ -1,7 +1,4 @@
-/* Downloads queue row actions: Remove split button and the far-right pause or resume toggle. */
-
-/* The group fills the cell, so the toggle reaches the right edge however few actions sit before it. */
-.tantalar-queue-actions { width: 100%; }
+/* Downloads queue row actions: Remove split button and the leading pause or resume toggle. */
 
 /* The chevron half sits flush with Remove. A hairline in the danger tone separates the two targets. */
 .tantalar-queue-remove__more.mantine-Button-root {
@@ -13,25 +10,68 @@
 .tantalar-queue-remove__reason { display: block; }
 .tantalar-queue-remove__reason { margin-top: 2px; }
 
-/* Buttons keep their labels whole; on a narrow card the group wraps instead. */
+/* Buttons keep their labels whole; on cards and tiles the group wraps instead of overflowing. */
 .tantalar-queue-actions > * { flex-shrink: 0; }
-/* The toggle takes the free space on its left, so it sits on the right edge of every row. */
-.tantalar-queue-toggle { flex: 0 0 22px; width: 22px; height: 22px; margin-inline-start: auto; }
-.tantalar-queue-toggle { position: relative; }
-.tantalar-queue-toggle:active { scale: 0.96; }
+.tantalar-explorer:not([data-view="details"]) .tantalar-queue-actions { flex-wrap: wrap; }
+
+/* Details table (and desktop List): pin Search, Remove and Retry to fixed horizontal slots so every button stays in place across rows. */
+.tantalar-explorer[data-view="details"] .tantalar-queue-actions {
+  display: grid;
+  grid-template-columns: minmax(4rem, max-content) minmax(5.875rem, max-content) minmax(3.25rem, max-content);
+  align-items: center;
+  justify-items: start;
+  column-gap: var(--tantalar-space-unit, 4px);
+}
+.tantalar-explorer[data-view="details"] .tantalar-queue-actions[data-has-search="false"] {
+  grid-template-columns: minmax(5.875rem, max-content) minmax(3.25rem, max-content);
+}
+.tantalar-explorer[data-view="details"] .tantalar-queue-search { grid-column: 1; }
+.tantalar-explorer[data-view="details"] .tantalar-queue-remove { grid-column: 2; }
+.tantalar-explorer[data-view="details"] .tantalar-queue-retry { grid-column: 3; }
+.tantalar-explorer[data-view="details"] .tantalar-queue-actions[data-has-search="false"] .tantalar-queue-remove { grid-column: 1; }
+.tantalar-explorer[data-view="details"] .tantalar-queue-actions[data-has-search="false"] .tantalar-queue-retry { grid-column: 2; }
+
+@media (min-width: 48em) {
+  .tantalar-explorer[data-view="list"] .tantalar-queue-actions {
+    display: grid;
+    grid-template-columns: minmax(4rem, max-content) minmax(5.875rem, max-content) minmax(3.25rem, max-content);
+    align-items: center;
+    justify-items: start;
+    column-gap: var(--tantalar-space-unit, 4px);
+  }
+  .tantalar-explorer[data-view="list"] .tantalar-queue-actions[data-has-search="false"] {
+    grid-template-columns: minmax(5.875rem, max-content) minmax(3.25rem, max-content);
+  }
+  .tantalar-explorer[data-view="list"] .tantalar-queue-search { grid-column: 1; }
+  .tantalar-explorer[data-view="list"] .tantalar-queue-remove { grid-column: 2; }
+  .tantalar-explorer[data-view="list"] .tantalar-queue-retry { grid-column: 3; }
+  .tantalar-explorer[data-view="list"] .tantalar-queue-actions[data-has-search="false"] .tantalar-queue-remove { grid-column: 1; }
+  .tantalar-explorer[data-view="list"] .tantalar-queue-actions[data-has-search="false"] .tantalar-queue-retry { grid-column: 2; }
+}
+
+/* Leading pause or resume toggle: sits to the left of the title card so it is easy to scan and tap. */
+.tantalar-queue-toggle.mantine-ActionIcon-root {
+  position: relative;
+  flex: 0 0 auto;
+  overflow: visible;
+  transition-property: transform, background-color, border-color, color;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+.tantalar-queue-toggle:active { transform: scale(0.96); }
 /* Both glyphs stay in the DOM and cross-fade when the state changes. */
 .tantalar-queue-toggle svg {
   position: absolute;
   inset: 0;
   margin: auto;
-  width: 10px;
-  height: 10px;
+  width: 16px;
+  height: 16px;
   transition-property: opacity, scale, filter;
   transition-duration: 200ms;
   transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
 }
-/* The play triangle is optically heavier on its left edge; a 1px nudge centres it. */
-.tantalar-queue-toggle__play { translate: 1px 0; }
+/* The play triangle is optically heavier on its left edge; a 1.5px nudge centres it. */
+.tantalar-queue-toggle__play { translate: 1.5px 0; }
 .tantalar-queue-toggle[data-state="running"] .tantalar-queue-toggle__play,
 .tantalar-queue-toggle[data-state="paused"] .tantalar-queue-toggle__pause { opacity: 0; scale: 0.25; filter: blur(4px); }
 
@@ -44,21 +84,26 @@
   color: var(--tantalar-color-text-dimmed);
 }
 
+@media (max-width: 35em), (pointer: coarse) {
+  /* Touch: a 40px visual button with a 44px hit target, without moving desktop density. */
+  .tantalar-queue-toggle.mantine-ActionIcon-root { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
+  .tantalar-queue-toggle::after { content: ""; position: absolute; inset: -2px; }
+}
+
 @media (max-width: 35em) {
-  /* Touch: a 32px target around the 22px toggle and chevron, without moving the layout. */
-  .tantalar-queue-toggle::after,
-  .tantalar-queue-remove__more::after { content: ""; position: absolute; inset: -5px; }
-  .tantalar-queue-remove__more::after { inset-inline-start: 0; }
+  /* Touch: a 32px target around the 22px chevron, without moving the layout. */
+  .tantalar-queue-remove__more::after { content: ""; position: absolute; inset: -5px; inset-inline-start: 0; }
   .tantalar-queue-remove__more.mantine-Button-root { position: relative; overflow: visible; }
 }
 
 @media (max-width: 340px) {
-  /* Search, Remove and the toggle stay on one line on a 320px card. A Retry row may still wrap. */
+  /* Keep compact action buttons narrow on 320px cards where the leading toggle shares the row. */
   .tantalar-queue-search.mantine-Button-root,
   .tantalar-queue-remove__main.mantine-Button-root { padding-inline: calc(var(--button-padding-x-compact-xs, 7px) - 3px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .tantalar-queue-toggle,
   .tantalar-queue-toggle svg { transition: none; }
-  .tantalar-queue-toggle:active { scale: none; }
+  .tantalar-queue-toggle:active { transform: none; }
 }

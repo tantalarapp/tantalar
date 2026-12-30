@@ -190,6 +190,28 @@ describe("the next episode", () => {
     } finally { Reflect.deleteProperty(HTMLElement.prototype, "requestFullscreen"); }
   });
 
+  it("keeps volume, mute and fullscreen when stepping with the prev and next buttons", async () => {
+    window.location.hash = "#/watch/e1";
+    let target: Element | null = null;
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => target?.isConnected ? target : null });
+    Object.defineProperty(HTMLElement.prototype, "requestFullscreen", { configurable: true, value: async function (this: Element) { target = this; } });
+    try {
+      render(wrap(<Routed />));
+      await opened("e1");
+      fireEvent.change(screen.getByRole("slider", { name: "Volume" }), { target: { value: "0.4" } });
+      fireEvent.keyDown(window, { key: "m" });
+      fireEvent.click(screen.getByRole("button", { name: "Enter fullscreen" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Next episode" }));
+      const second = await opened("e2");
+      expect.soft({ volume: second.volume, muted: second.muted }).toEqual({ volume: 0.4, muted: true });
+      expect.soft(document.fullscreenElement?.contains(second)).toBe(true);
+      fireEvent.click(await screen.findByRole("button", { name: "Previous episode" }));
+      const firstAgain = await opened("e1");
+      expect.soft({ volume: firstAgain.volume, muted: firstAgain.muted }).toEqual({ volume: 0.4, muted: true });
+      expect.soft(document.fullscreenElement?.contains(firstAgain)).toBe(true);
+    } finally { Reflect.deleteProperty(HTMLElement.prototype, "requestFullscreen"); }
+  });
+
   describe("tracks", () => {
     const audio = [{ streamIndex: 1, lang: "eng", codec: "aac" as const, default: true }, { streamIndex: 2, lang: "deu", codec: "aac" as const }];
     const subtitle = (fileId: string, lang: string) => ({ trackId: `${fileId}-${lang}`, fileId, lang, format: "srt", source: "embedded", label: lang });

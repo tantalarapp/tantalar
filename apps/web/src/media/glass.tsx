@@ -5,9 +5,10 @@
  * preferences so it follows the user. Control never reads it.
  */
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { SegmentedControl, Text } from "@mantine/core";
+import { Text } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { api } from "../api";
+import { SegmentedSwitch } from "../components/SegmentedSwitch";
 
 export type GlassLevel = "solid" | "frosted" | "clear";
 
@@ -116,7 +117,7 @@ export function GlassPreferenceControl({ layout = "stack" }: { layout?: "stack" 
           How much artwork shows through Media panels and player controls
         </Text>
       </div>
-      <SegmentedControl
+      <SegmentedSwitch
         aria-labelledby={labelId}
         aria-describedby={descriptionId}
         data-testid="media-glass-control"

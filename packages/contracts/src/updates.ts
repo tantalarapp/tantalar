@@ -83,3 +83,29 @@ export interface UpdateStatus {
   readonly progress: UpdateProgress | null;
   readonly lastResult: UpdateResult | null;
 }
+
+/** One version of the changelog. */
+export interface ReleaseHistoryEntry extends ReleaseNotes {
+  /** The day in the version number, as YYYY-MM-DD. Null when the number has none. */
+  readonly day: string | null;
+  readonly url: string;
+}
+
+/** One change of the program on this computer: a version that started for the first time, or an update that failed. */
+export interface InstallHistoryEntry {
+  /** ISO-8601. */
+  readonly at: string;
+  readonly version: string;
+  readonly label: string;
+  /** The version before it. Null when Tantalar does not know it. */
+  readonly from: { readonly version: string; readonly label: string } | null;
+  /** Null when the version was installed. Otherwise why the update failed. */
+  readonly error: string | null;
+}
+
+export interface UpdateHistory {
+  /** The installed version and the ones before it, newest first. Empty before the first check. */
+  readonly releases: readonly ReleaseHistoryEntry[];
+  /** Newest first. */
+  readonly installs: readonly InstallHistoryEntry[];
+}

@@ -5,7 +5,7 @@
  * built-in theme here; administrators edit themes in Control → Appearance.
  */
 import { type FormEvent, type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
-import { Button, PasswordInput, Text, Title, UnstyledButton } from "@mantine/core";
+import { Button, PasswordInput, Text, TextInput, Title, UnstyledButton } from "@mantine/core";
 import { api, type UserAvatar } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { IconChevronLeft } from "symbols-react";
@@ -81,7 +81,7 @@ function Section({ title, description, children }: { title: string; description?
  * Label and hint on the left, one control on the right. The control names the
  * hint and the last result through `describedBy`, so focus reads them out.
  */
-function Row({ label, hint, result, children }: { label: string; hint: string; result?: string | null; children: (describedBy: string) => ReactNode }) {
+function Row({ label, hint, result, children }: { label: string; hint: ReactNode; result?: string | null; children: (describedBy: string) => ReactNode }) {
   const id = useId();
   const resultId = useId();
   return (
@@ -100,6 +100,56 @@ function Row({ label, hint, result, children }: { label: string; hint: string; r
 function failureText(cause: unknown): string {
   const { status, message } = cause as Error & { status?: number };
   return status === 401 ? "This device was signed out. Reload the page and sign in again" : message;
+}
+
+function UsernameRow({ username, onSaved }: { username: string; onSaved: (name: string) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [result, setResult] = useState<string | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const close = () => {
+    setDraft(null);
+    setError(undefined);
+    requestAnimationFrame(() => trigger.current?.focus());
+  };
+  if (draft === null) return (
+    <Row label="Username" hint={<bdi translate="no">{username}</bdi>} result={result}>
+      {hint => <Button ref={trigger} variant="default" aria-describedby={hint} onClick={() => { setResult(null); setDraft(username); }}>Change username</Button>}
+    </Row>
+  );
+  const next = draft.trim();
+  const changed = next.length > 0 && next !== username;
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy || !changed) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const saved = await api.changeOwnUsername(username, next);
+      onSaved(saved.username);
+      setResult("Username changed. Use it next time you sign in");
+      close();
+    } catch (cause) {
+      setError(failureText(cause));
+      input.current?.focus();
+    } finally { setBusy(false); }
+  };
+  return (
+    <form className="tantalar-profile-row tantalar-profile-username" aria-label="Change username" onSubmit={submit}
+      onKeyDown={event => { if (event.key === "Escape" && !busy) close(); }}>
+      <TextInput ref={input} label="New username" description={error ? undefined : "Use this name next time you sign in. Your devices stay signed in."}
+        inputWrapperOrder={["label", "description", "error", "input"]}
+        autoFocus autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={64} readOnly={busy}
+        value={draft} onFocus={event => event.currentTarget.select()} error={error && <span role="alert">{error}</span>}
+        onChange={event => { setDraft(event.currentTarget.value); setError(undefined); }} />
+      <div className="tantalar-profile-form-actions">
+        <Button type="button" variant="default" disabled={busy} onClick={close}>Cancel</Button>
+        <Button type="submit" disabled={!changed} loading={busy}>Save username</Button>
+      </div>
+    </form>
+  );
 }
 
 type PasswordField = "current" | "next" | "repeat";
@@ -163,7 +213,7 @@ function PasswordRow({ username, result, onResult }: { username: string; result:
         <PasswordInput {...field("repeat")} label="Repeat new password" autoComplete="new-password" maxLength={128} />
       </div>
       {error && !error.field ? <Text component="p" size="sm" role="alert" className="tantalar-profile-error">{error.message}</Text> : null}
-      <div className="tantalar-profile-password__actions">
+      <div className="tantalar-profile-form-actions">
         <Button variant="default" disabled={busy} onClick={close}>Cancel</Button>
         <Button type="submit" loading={busy}>Save password</Button>
       </div>
@@ -208,7 +258,7 @@ function OtherSessionsRow({ result, onResult }: { result: string | null; onResul
   );
 }
 
-export function ProfilePage({ userId, username, role, avatar, joined, onAvatarSaved, startPage, mediaEnabled, onBack, onControl, onThemes, onNotifications, onSignOut }: {
+export function ProfilePage({ userId, username, role, avatar, joined, onAvatarSaved, onUsernameSaved, startPage, mediaEnabled, onBack, onControl, onThemes, onNotifications, onSignOut }: {
   userId: string;
   username: string;
   role: string;
@@ -216,6 +266,7 @@ export function ProfilePage({ userId, username, role, avatar, joined, onAvatarSa
   /** When the account was created. */
   joined?: string;
   onAvatarSaved: (avatar: UserAvatar) => void;
+  onUsernameSaved: (name: string) => void;
   /** The administrator start page control, when Media is enabled. */
   startPage?: (describedBy: string) => ReactNode;
   mediaEnabled: boolean;
@@ -262,6 +313,7 @@ export function ProfilePage({ userId, username, role, avatar, joined, onAvatarSa
       </Section>
 
       <Section title="Sign-in">
+        <UsernameRow username={username} onSaved={onUsernameSaved} />
         <PasswordRow username={username} result={passwordResult} onResult={setPasswordResult} />
         <OtherSessionsRow result={sessionsResult} onResult={setSessionsResult} />
         <Row label="This device" hint="You need your password to sign in again">

@@ -218,12 +218,12 @@ export function GlobalSearch({
   const pages = useMemo(() => matchingPages(query), [query]);
   const settings = useMemo(() => matchingSettings(query), [query]);
   const control = useMemo(() => [...pages, ...settings].sort((a, b) => a.rank - b.rank), [pages, settings]);
-  // A setting that only matches by its other words is a weak guess, so Enter still opens Discover.
-  const enterTarget = control[0]?.type === "setting" && control[0].rank === 2 ? undefined : control[0];
-  // A page search stays local. The explicit Discover option still supports
-  // titles that happen to share a name with a page. A setting alone keeps the
-  // title suggestions: many settings use words that titles also use.
-  const localOnly = pages.length > 0;
+  // A setting that only matches by its other words, or a typo guess, is not strong enough to override Discover on Enter.
+  const enterTarget = control[0]?.fuzzy || (control[0]?.type === "setting" && control[0].rank === 2) ? undefined : control[0];
+  // An exact page search stays local. The explicit Discover option still supports
+  // titles that happen to share a name with a page. A setting or typo page match
+  // keeps title suggestions so movie searches are not blocked.
+  const localOnly = pages.some(page => !page.fuzzy);
   const providerEnabled = open && !localOnly && providerQuery === query && query.length >= PROVIDER_MIN_CHARS;
 
   // Two bounded local reads: managed titles (with no file too) and scanned catalog files.

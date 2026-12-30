@@ -71,6 +71,26 @@ describe("Media home", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("plays the next episode from Home without showing resume controls or a zero progress bar", async () => {
+    const episode = { ...EPISODE(4), backdropUrl: "/ridge.jpg" };
+    vi.mocked(api.home).mockResolvedValue({
+      items: [episode], collections: [],
+      continueWatching: [{ fileId: episode.fileId, positionMs: 0, durationMs: 2_820_000, nextEpisode: "S01E04" }],
+    });
+    const onWatch = vi.fn();
+    renderUi(<HomePage onWatch={onWatch} />);
+    const row = await screen.findByRole("region", { name: "Continue watching" });
+    expect(within(row).getByText("Next episode")).toBeTruthy();
+    expect(within(row).getByText("S01E04 · Chapter 4")).toBeTruthy();
+    expect(row.querySelector(".tantalar-media-card__progress")).toBeNull();
+    expect(screen.queryByText(/% watched|min left/)).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: /Play.*Northern Passage.*S01E04/ }));
+    expect(onWatch).toHaveBeenLastCalledWith("ep4");
+    const hero = screen.getByRole("region", { name: "Northern Passage" });
+    fireEvent.click(within(hero).getByRole("button", { name: "Play Northern Passage" }));
+    expect(onWatch).toHaveBeenLastCalledWith("ep4");
+  });
+
   it("does not wake a disk, also not under the pointer or the focus", async () => {
     renderUi(<HomePage onWatch={() => {}} />);
     await screen.findByRole("region", { name: "The Last Orbiter" });

@@ -1,0 +1,167 @@
+/*
+ * Shared segmented switches (radio groups and icon button groups):
+ * recessed neutral track, concentric rounded corners at any radius token,
+ * raised active option and no separator lines between items.
+ */
+
+.tantalar-segmented,
+.tantalar-segmented-group {
+  --tantalar-segmented-pad: 3px;
+  --tantalar-segmented-outer-radius: calc(var(--tantalar-radius-md, 8px) * 1.25);
+  --tantalar-segmented-inner-radius: max(0px, calc(var(--tantalar-segmented-outer-radius) - var(--tantalar-segmented-pad) - 1px));
+  --tantalar-segmented-track: color-mix(in srgb, var(--tantalar-color-surface, #171920) 35%, var(--tantalar-color-bg, #10121a));
+  --tantalar-segmented-active: var(--tantalar-color-primary, #c4f000);
+  --tantalar-segmented-active-text: var(--tantalar-color-primary-contrast, #10121a);
+  --tantalar-segmented-active-shadow: 0 1px 2px rgb(0 0 0 / 24%);
+  --tantalar-segmented-hover: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 6%, transparent);
+}
+
+:where([data-mantine-color-scheme="light"]) :is(.tantalar-segmented, .tantalar-segmented-group) {
+  --tantalar-segmented-track: color-mix(in srgb, var(--tantalar-color-text, #1a1c26) 6%, var(--tantalar-color-bg, #f5f6fa));
+  --tantalar-segmented-active-shadow: 0 1px 2px rgb(16 18 26 / 14%);
+}
+
+/* ---- SegmentedSwitch (Mantine SegmentedControl) ---------------------------- */
+
+.tantalar-segmented.mantine-SegmentedControl-root {
+  --sc-radius: var(--tantalar-segmented-inner-radius);
+  --sc-padding-xs: calc(var(--tantalar-space-unit, 4px) * 0.75) calc(var(--tantalar-space-unit, 4px) * 2.5);
+  --sc-padding-sm: var(--tantalar-space-unit, 4px) calc(var(--tantalar-space-unit, 4px) * 3);
+  --sc-transition-duration: 180ms;
+  --sc-transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+  gap: 2px;
+  padding: var(--tantalar-segmented-pad);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: var(--tantalar-segmented-outer-radius);
+  background: var(--tantalar-segmented-track);
+}
+
+.tantalar-segmented .mantine-SegmentedControl-control::before,
+.tantalar-segmented[data-with-items-borders] .mantine-SegmentedControl-control::before {
+  content: none;
+  display: none;
+}
+
+.tantalar-segmented .mantine-SegmentedControl-indicator,
+.tantalar-segmented .mantine-SegmentedControl-label[data-active]::before {
+  border-radius: var(--sc-radius);
+  background: var(--tantalar-segmented-active);
+  box-shadow: var(--tantalar-segmented-active-shadow);
+}
+
+.tantalar-segmented .mantine-SegmentedControl-label {
+  border-radius: var(--sc-radius);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-weight: 500;
+  line-height: 1.4;
+  outline-offset: -2px;
+  transition: color 150ms ease-out, background-color 150ms ease-out;
+}
+
+:where([data-mantine-color-scheme="light"]) .tantalar-segmented .mantine-SegmentedControl-label {
+  color: var(--tantalar-color-text-dimmed, #5b6070);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tantalar-segmented .mantine-SegmentedControl-label:not([data-disabled], [data-active], [data-read-only]):hover {
+    background: var(--tantalar-segmented-hover);
+    color: var(--tantalar-color-text, #f2f4ee);
+  }
+}
+
+.tantalar-segmented .mantine-SegmentedControl-label[data-active] {
+  color: var(--tantalar-segmented-active-text);
+  font-weight: 600;
+}
+
+.tantalar-segmented .mantine-SegmentedControl-input:focus-visible + .mantine-SegmentedControl-label[data-active] {
+  --segmented-control-outline: 2px solid var(--tantalar-segmented-active-text);
+}
+
+@media (pointer: coarse) {
+  .tantalar-segmented .mantine-SegmentedControl-label {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.25rem;
+  }
+}
+
+/* ---- SegmentedButtonGroup (toggle buttons in a shared track) --------------- */
+
+.tantalar-segmented-group {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  padding: var(--tantalar-segmented-pad);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: var(--tantalar-segmented-outer-radius);
+  background: var(--tantalar-segmented-track);
+}
+
+.tantalar-segmented-group__item.mantine-Button-root[data-variant="default"],
+.tantalar-segmented-group__item.mantine-Button-root {
+  --button-height: 1.75rem;
+  --button-bg: transparent;
+  --button-bd: 0;
+  --button-hover: transparent;
+  --button-color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  --button-radius: var(--tantalar-segmented-inner-radius);
+  border: 0;
+  border-radius: var(--tantalar-segmented-inner-radius);
+  background: transparent;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  padding-inline: calc(var(--tantalar-space-unit, 4px) * 2.25);
+  transition: background-color 150ms ease-out, color 150ms ease-out;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tantalar-segmented-group__item.mantine-Button-root:hover:not([aria-pressed="true"]):not(:disabled) {
+    --button-color: var(--tantalar-color-text, #f2f4ee);
+    --button-hover: var(--tantalar-segmented-hover);
+    background: var(--tantalar-segmented-hover);
+    color: var(--tantalar-color-text, #f2f4ee);
+  }
+}
+
+.tantalar-segmented-group__item.mantine-Button-root[aria-pressed="true"] {
+  position: relative;
+  z-index: 1;
+  --button-color: var(--tantalar-segmented-active-text);
+  --button-bg: var(--tantalar-segmented-active);
+  --button-hover: var(--tantalar-segmented-active);
+  background: var(--tantalar-segmented-active);
+  color: var(--tantalar-segmented-active-text);
+  box-shadow: var(--tantalar-segmented-active-shadow);
+}
+
+.tantalar-segmented-group__item:focus-visible {
+  position: relative;
+  z-index: 2;
+  outline-offset: -2px;
+}
+
+.tantalar-segmented-group__item[aria-pressed="true"]:focus-visible {
+  outline-color: var(--tantalar-segmented-active-text);
+}
+
+@media (pointer: coarse) {
+  .tantalar-segmented-group__item.mantine-Button-root[data-variant="default"],
+  .tantalar-segmented-group__item.mantine-Button-root {
+    --button-height: 2.25rem;
+    min-width: 2.25rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-segmented.mantine-SegmentedControl-root {
+    --sc-transition-duration: 0ms;
+  }
+  .tantalar-segmented .mantine-SegmentedControl-indicator,
+  .tantalar-segmented .mantine-SegmentedControl-label,
+  .tantalar-segmented-group__item.mantine-Button-root[data-variant="default"],
+  .tantalar-segmented-group__item.mantine-Button-root {
+    transition: none;
+  }
+}

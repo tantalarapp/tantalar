@@ -1,26 +1,39 @@
 import { Button, Group, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { IconXmark } from "symbols-react";
+import { IconCheckmark, IconXmark } from "symbols-react";
 import { api, type DiscoverSuggestion, type DiscoverSuggestions, type ManagedIdentity, type MediaSearchCandidate } from "../api";
 import { MediaArtwork } from "../components/MovieMetadata";
 import { resultFacts } from "./DiscoverResult";
 
 type Open = (candidate: MediaSearchCandidate) => void;
 type Suggested = { item: DiscoverSuggestion; reason: string };
+export type AddedSuggestion = {
+  readonly id: string;
+  readonly kind: "movie" | "series";
+  readonly title: string;
+  readonly autoSearched?: boolean;
+};
 const feedKey = ["admin", "media", "discover-shelves"];
+const emptyAdded: Readonly<Record<string, AddedSuggestion>> = {};
+const emptySet: ReadonlySet<string> = new Set();
 const list = new Intl.ListFormat("en-GB", { type: "conjunction" });
 const sameTitle = (a: { provider: string; externalId: string }, b: { provider: string; externalId: string }) =>
   a.provider === b.provider && a.externalId === b.externalId;
 const popularReason = (item: DiscoverSuggestion) =>
   `No. ${item.popularRank} on the ${item.provider === "tmdb" ? "TMDB" : "provider"} popular list`;
 const keyOf = (item: DiscoverSuggestion) => `${item.kind}:${item.provider}:${item.externalId}`;
-/** What this visit did to one title. A hidden title keeps its place, so Undo stays where the person is. */
-type Change = { key: string; state: "hidden" | "restored" | "failed" };
+/** What this visit did to one title. A hidden or added title keeps its place, so Undo stays where the person is. */
+type Change = { key: string; state: "hidden" | "restored" | "failed" | "undo-failed" };
 
-function Shelf({ title, note, items, changes, focusNext, busy, onOpen, onDismiss }: {
-  title: string; note: string; items: Suggested[]; changes: readonly Change[]; focusNext: RefObject<string | null>; busy: boolean; onOpen: Open;
+function Shelf({ title, note, items, changes, added, undoing, isAutoSearching, focusNext, busy, onOpen, onDismiss, onUndoAdded }: {
+  title: string; note: string; items: Suggested[]; changes: readonly Change[];
+  added: Readonly<Record<string, AddedSuggestion>>;
+  undoing: ReadonlySet<string>;
+  isAutoSearching?: (item: Pick<AddedSuggestion, "kind" | "id">) => boolean;
+  focusNext: RefObject<string | null>; busy: boolean; onOpen: Open;
   onDismiss: (item: DiscoverSuggestion, dismissed: boolean) => void;
+  onUndoAdded?: (item: DiscoverSuggestion, entry: AddedSuggestion) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   // The control that was used is replaced. Move keyboard focus to its replacement once.
@@ -43,7 +56,10 @@ function Shelf({ title, note, items, changes, focusNext, busy, onOpen, onDismiss
       {items.slice(0, expanded ? items.length : 6).map(({ item, reason }) => {
         const key = keyOf(item);
         const state = changes.find(change => change.key === key)?.state;
-        return <li key={key}>{state === "hidden"
+        const addedEntry = added[key];
+        const isUndoing = undoing.has(key);
+        const undoBlocked = isUndoing || Boolean(addedEntry && isAutoSearching?.(addedEntry));
+        return <li key={key} data-added={addedEntry ? "" : undefined}>{state === "hidden" && !addedEntry
           ? <div className="tantalar-discover-shelf__hidden">
             <p role="status">{`${item.title} is hidden`}</p>
             <Button size="compact-sm" variant="default" ref={takeFocus(`hidden:${key}`)} disabled={busy} onClick={() => onDismiss(item, false)}
@@ -51,26 +67,64 @@ function Shelf({ title, note, items, changes, focusNext, busy, onOpen, onDismiss
           </div>
           : <>
             <button type="button" className="tantalar-discover-shelf__open" ref={takeFocus(`restored:${key}`)} onClick={() => onOpen(item)}
-              aria-label={`View ${item.title} details, ${resultFacts(item).join(", ")}. ${reason}`}>
+              aria-label={`View ${item.title} details${addedEntry ? ", added" : ""}, ${resultFacts(item).join(", ")}. ${reason}`}>
               <MediaArtwork src={item.artworkUrl} title={item.title} />
               <strong>{item.title}</strong>
               <span>{[item.year, item.kind === "movie" ? "Movie" : "Series"].filter(Boolean).join(" · ")}</span>
               <span className="tantalar-discover-shelf__reason">{reason}</span>
             </button>
-            <button type="button" className="tantalar-discover-shelf__dismiss" disabled={busy} onClick={() => onDismiss(item, true)}
-              aria-label={`Hide ${item.title} from suggestions`} title="Hide from suggestions">
-              <span><IconXmark aria-hidden="true" /></span>
-            </button>
+            {addedEntry ? (
+              <div className="tantalar-discover-shelf__added">
+                <span className="tantalar-discover-shelf__added-label">
+                  <IconCheckmark aria-hidden="true" />
+                  <span>Added</span>
+                </span>
+                {onUndoAdded ? (
+                  <button
+                    type="button"
+                    className="tantalar-discover-shelf__undo"
+                    ref={takeFocus(`undo-failed:${key}`)}
+                    disabled={undoBlocked}
+                    aria-label={`Undo, remove ${item.title} from managed titles`}
+                    onClick={() => onUndoAdded(item, addedEntry)}
+                  >
+                    {isUndoing ? "Undoing…" : "Undo"}
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              <button type="button" className="tantalar-discover-shelf__dismiss" disabled={busy} onClick={() => onDismiss(item, true)}
+                aria-label={`Hide ${item.title} from suggestions`} title="Hide from suggestions">
+                <span><IconXmark aria-hidden="true" /></span>
+              </button>
+            )}
           </>}
           {state === "failed" ? <p role="alert" className="tantalar-discover-shelf__note">The change was not saved. Try again.</p> : null}
+          {state === "undo-failed" && addedEntry ? <p role="alert" className="tantalar-discover-shelf__note">{`Could not remove ${item.title}. Try again.`}</p> : null}
         </li>;
       })}
     </ul>
   </section>;
 }
 
-export function DiscoverShelves({ kind, managed, onOpen }: {
-  kind: "movie" | "series" | "all"; managed: ManagedIdentity[]; onOpen: Open;
+export function DiscoverShelves({
+  kind,
+  managed,
+  added = emptyAdded,
+  undoing = emptySet,
+  isAutoSearching,
+  onOpen,
+  onUndoAdded,
+  onRefresh,
+}: {
+  kind: "movie" | "series" | "all";
+  managed: ManagedIdentity[];
+  added?: Readonly<Record<string, AddedSuggestion>>;
+  undoing?: ReadonlySet<string>;
+  isAutoSearching?: (item: Pick<AddedSuggestion, "kind" | "id">) => boolean;
+  onOpen: Open;
+  onUndoAdded?: (item: DiscoverSuggestion, entry: AddedSuggestion, onBeforeRestore?: () => void) => Promise<boolean>;
+  onRefresh?: () => void;
 }) {
   const queryClient = useQueryClient();
   const feed = useQuery({ queryKey: feedKey,
@@ -80,6 +134,14 @@ export function DiscoverShelves({ kind, managed, onOpen }: {
   const [saving, setSaving] = useState(false);
   const [changes, setChanges] = useState<readonly Change[]>([]);
   const focusNext = useRef<string | null>(null);
+  const previousKind = useRef(kind);
+  const currentKind = useRef(kind);
+  currentKind.current = kind;
+  // Clear pending focus synchronously before child ref callbacks run when the filter changes.
+  if (previousKind.current !== kind) {
+    previousKind.current = kind;
+    focusNext.current = null;
+  }
   const [status, setStatus] = useState<string | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   // Refresh and Restore are disabled or removed while they run. Keep keyboard focus next to them.
@@ -98,6 +160,7 @@ export function DiscoverShelves({ kind, managed, onOpen }: {
     if (!isError) {
       setTurn(turn + 1);
       setChanges([]);
+      onRefresh?.();
     }
     setStatus(isError ? "Could not refresh. These are the last suggestions." : "Suggestions refreshed.");
   };
@@ -120,6 +183,23 @@ export function DiscoverShelves({ kind, managed, onOpen }: {
       else setStatus(`Could not restore ${item.title}. Try again.`);
     } finally { setSaving(false); }
   };
+  const undoAdded = async (item: DiscoverSuggestion, entry: AddedSuggestion) => {
+    if (!onUndoAdded) return;
+    const key = keyOf(item);
+    setStatus(null);
+    setChanges(previous => previous.filter(other => !(other.key === key && other.state === "undo-failed")));
+    const ok = await onUndoAdded(item, entry, () => {
+      if (currentKind.current === "all" || currentKind.current === item.kind) {
+        focusNext.current = `restored:${key}`;
+      }
+    });
+    if (!ok) {
+      if (currentKind.current === "all" || currentKind.current === item.kind) {
+        focusNext.current = `undo-failed:${key}`;
+      }
+      setChanges(previous => [...previous.filter(other => other.key !== key), { key, state: "undo-failed" }]);
+    }
+  };
   const restoreAll = async (items: readonly DiscoverSuggestion[]) => {
     setSaving(true);
     setStatus(null);
@@ -132,12 +212,14 @@ export function DiscoverShelves({ kind, managed, onOpen }: {
       : isError ? "Titles are restored. Refresh to show them." : items.length === 1 ? `${items[0]!.title} is restored.` : `${items.length} titles are restored.`);
   };
 
-  const inView = (item: DiscoverSuggestion) => (kind === "all" || kind === item.kind)
-    && !managed.some(m => m.kind === item.kind && m.externalId === item.externalId && m.provider === item.provider);
-  const hidden = feed.data.hidden.filter(inView);
+  const isManaged = (item: DiscoverSuggestion) =>
+    managed.some(m => m.kind === item.kind && m.externalId === item.externalId && m.provider === item.provider);
+  const inKind = (item: DiscoverSuggestion) => kind === "all" || kind === item.kind;
+  const inView = (item: DiscoverSuggestion) => inKind(item) && (Boolean(added[keyOf(item)]) || !isManaged(item));
+  const hidden = feed.data.hidden.filter(item => inKind(item) && !added[keyOf(item)] && !isManaged(item));
   const undoable = (item: DiscoverSuggestion) => changes.some(change => change.state === "hidden" && change.key === keyOf(item));
   const items = feed.data.candidates.filter(item => inView(item)
-    && (undoable(item) || !hidden.some(other => keyOf(other) === keyOf(item))));
+    && (Boolean(added[keyOf(item)]) || undoable(item) || !hidden.some(other => keyOf(other) === keyOf(item))));
   const groups = feed.data.similar.map(group => ({ ...group, items: group.items.flatMap(match => {
     const item = items.find(candidate => candidate.kind === group.kind && sameTitle(candidate, match));
     return item ? [{ item, reason: `Shares ${list.format(match.sharedGenres)}` }] : [];
@@ -146,7 +228,17 @@ export function DiscoverShelves({ kind, managed, onOpen }: {
   const popular = (shelf: "movie" | "series") => items
     .filter(item => item.kind === shelf && !group?.items.some(match => match.item === item))
     .map(item => ({ item, reason: popularReason(item) }));
-  const shelf = { busy, changes, focusNext, onOpen, onDismiss: (item: DiscoverSuggestion, dismissed: boolean) => void dismiss(item, dismissed) };
+  const shelf = {
+    busy,
+    changes,
+    added,
+    undoing,
+    isAutoSearching,
+    focusNext,
+    onOpen,
+    onDismiss: (item: DiscoverSuggestion, dismissed: boolean) => void dismiss(item, dismissed),
+    onUndoAdded: onUndoAdded ? (item: DiscoverSuggestion, entry: AddedSuggestion) => { void undoAdded(item, entry); } : undefined,
+  };
   const popularNote = "From the provider’s popular list. Not matched to your library or watch history.";
   return <Stack gap="xl" mt="xl">
     <div className="tantalar-discover-toolbar">

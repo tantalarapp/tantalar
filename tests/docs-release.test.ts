@@ -202,6 +202,31 @@ describe("built site", () => {
     writeFileSync(changed.releasePath, JSON.stringify({ ...release, version: "0.0.2-alpha.2" }));
     expect(() => verifyDist(changed.dist, changed.releasePath)).toThrow(/differs/);
   });
+
+  it("validates production analytics when an analytics host is required", () => {
+    const prod = { ...release, target: "production" };
+    const staging = { ...release, target: "staging" };
+    const host = "https://analytics.example.test";
+    const meta = (payload: object) => `<meta name="tantalar-analytics" content="${JSON.stringify(payload).replaceAll('"', "&quot;")}"><h1>Docs</h1>`;
+
+    const ok = site(prod, {
+      "index.html": meta({ key: "phc_prodSampleKey123", host }),
+      "_astro/module.js": "const DEFAULT_HOST='https://i.posthog.com';",
+    });
+    expect(verifyDist(ok.dist, ok.releasePath, { analyticsHost: host })).toEqual(prod);
+
+    const missing = site(prod, {});
+    expect(() => verifyDist(missing.dist, missing.releasePath, { analyticsHost: host })).toThrow(/missing the tantalar-analytics meta tag/);
+
+    const fixture = site(prod, { "index.html": meta({ key: "phc_test_fixture", host }) });
+    expect(() => verifyDist(fixture.dist, fixture.releasePath, { analyticsHost: host })).toThrow(/fixture/);
+
+    const wrongHost = site(prod, { "index.html": meta({ key: "phc_prodSampleKey123", host: "https://other.example.test" }) });
+    expect(() => verifyDist(wrongHost.dist, wrongHost.releasePath, { analyticsHost: host })).toThrow(/analytics host is/);
+
+    const stagingWithAnalytics = site(staging, { "index.html": meta({ key: "phc_prodSampleKey123", host }) });
+    expect(() => verifyDist(stagingWithAnalytics.dist, stagingWithAnalytics.releasePath, { analyticsHost: host })).toThrow(/only allowed for production/);
+  });
 });
 
 describe("live checks", () => {

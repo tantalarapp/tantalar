@@ -47,6 +47,66 @@ describe("library search", () => {
     const found = searchLibrary(Array.from({ length: 50 }, (_, index) => film(`Star ${index}`)), "star");
     expect([found.items.length, found.total]).toEqual([SEARCH_TITLES, 50]);
   });
+
+  it("finds titles and people with typos, and keeps closer matches first", () => {
+    const cards = [
+      film("The Paper"),
+      film("The Paper Chase"),
+      film("A Day at the Paper Mill"),
+      film("The Matrix"),
+      film("Matrix Reloaded"),
+      film("Enter the Matrix"),
+      film("Interstellar"),
+      film("Spider-Man"),
+      film("WALL·E"),
+      film("Men in Black"),
+      film("Harry Potter and the Philosopher's Stone"),
+      film("Batman", { actors: ["Tom Hanks", "Scarlett Johansson", "Jason Bateman"], directors: ["Christopher Nolan"] }),
+      film("Heat"),
+      film("Heart"),
+    ];
+    expect(names(searchLibrary(cards, "thr paper"))).toEqual(["The Paper", "The Paper Chase", "A Day at the Paper Mill"]);
+    expect(names(searchLibrary(cards, "thr pap"))).toEqual(["The Paper", "The Paper Chase", "A Day at the Paper Mill"]);
+    expect(names(searchLibrary(cards, "thr papr"))).toEqual(["The Paper", "The Paper Chase", "A Day at the Paper Mill"]);
+    expect(names(searchLibrary(cards, "teh matrix"))).toEqual(["The Matrix", "Enter the Matrix"]);
+    expect(names(searchLibrary(cards, "matirx"))).toEqual(["The Matrix", "Matrix Reloaded", "Enter the Matrix"]);
+    expect(names(searchLibrary(cards, "interstelar"))).toEqual(["Interstellar"]);
+    expect(names(searchLibrary(cards, "interstela"))).toEqual(["Interstellar"]);
+    expect(names(searchLibrary(cards, "spiderman"))).toEqual(["Spider-Man"]);
+    expect(names(searchLibrary(cards, "walle"))).toEqual(["WALL·E"]);
+    expect(names(searchLibrary(cards, "bat man"))).toEqual(["Batman"]);
+    expect(names(searchLibrary(cards, "man in blck"))).toEqual(["Men in Black"]);
+    expect(names(searchLibrary(cards, "harry philsophers"))).toEqual(["Harry Potter and the Philosopher's Stone"]);
+
+    const hanks = searchLibrary(cards, "tom hnaks");
+    expect(hanks.people).toEqual([{ name: "Tom Hanks", fileId: "f-Batman", titles: 1 }]);
+    expect(hanks.peopleFirst).toBe(true);
+    expect(searchLibrary(cards, "scarlet johanson").people[0]?.name).toBe("Scarlett Johansson");
+    expect(searchLibrary(cards, "chistopher nolan").people[0]?.name).toBe("Christopher Nolan");
+
+    // Exact matches stay clean and do not pull in typo neighbors.
+    expect(names(searchLibrary(cards, "heat"))).toEqual(["Heat"]);
+    expect(searchLibrary(cards, "batman").people).toEqual([]);
+    expect(names(searchLibrary(cards, "bateman"))).toEqual([]);
+
+    // Short queries and unrelated junk do not trigger typo matches.
+    expect(names(searchLibrary(cards, "thr"))).toEqual([]);
+    expect(names(searchLibrary(cards, "the q"))).toEqual([]);
+    expect(searchLibrary(cards, "zzzzzz")).toEqual({ items: [], total: 0, people: [], peopleFirst: false });
+
+    // Digits (years, sequels, episode codes) never take typo edits, while pure space fixes still work.
+    const numbered = [film("Blade Runner 2049"), film("Heat 1996"), film("Heart 1999"), film("Rocky 2"), film("Rocky 3"), film("Severance S01E07"), film("Severance S02E07")];
+    expect(names(searchLibrary(numbered, "blade runner 2048"))).toEqual([]);
+    expect(names(searchLibrary(numbered, "heat 1995"))).toEqual([]);
+    expect(names(searchLibrary(numbered, "rocky2"))).toEqual(["Rocky 2"]);
+    expect(names(searchLibrary(numbered, "sevrance s02e07"))).toEqual(["Severance S02E07"]);
+    expect(names(searchLibrary(numbered, "severance s02e08"))).toEqual([]);
+  });
+
+  it("still surfaces a close typo title when exact matching only finds scattered words", () => {
+    const cards = [film("The Paper"), film("Three Papers")];
+    expect(names(searchLibrary(cards, "thr paper"))).toEqual(["Three Papers", "The Paper"]);
+  });
 });
 
 describe("library search route", () => {
@@ -81,6 +141,11 @@ describe("library search route", () => {
       const people = await app.inject("/api/v1/library?find=visible");
       expect(people.json().people).toEqual([{ name: "Visible Person", fileId: "f-Secret Garden", titles: 1 }]);
       expect(titles.body + people.body).not.toMatch(/Private|Hidden|Other/);
+      // Typo fallback keeps the same library access boundary.
+      const typo = await app.inject("/api/v1/library?find=secrt%20gardn");
+      expect(typo.statusCode).toBe(200);
+      expect(names(typo.json())).toEqual(["Secret Garden"]);
+      expect(typo.body).not.toMatch(/Private|Hidden|Other/);
       expect((await app.inject("/api/v1/library?find=%20")).statusCode).toBe(400);
     } finally { await app.close(); }
   });

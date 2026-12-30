@@ -64,7 +64,16 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       expect(await find("%")).toEqual(["100% Wolf"]);
       // A separator can be written in another way in the file name.
       expect((await find("snake_eyes")).sort()).toEqual(["Snake Eyes", "Snake_Eyes"]);
-      expect(await find("snake_yes")).toEqual([]);
+      expect(await find("b____")).toEqual([]);
+      expect(await find("snake_tail")).toEqual([]);
+    });
+
+    it("finds a file when the search has a typo, without matching parent folders or wrong numbers", async () => {
+      expect(await find("blad runner")).toEqual(["Blade Runner"]);
+      expect(await find("eliet squad")).toEqual(["Élite Squad"]);
+      // Parent folder "/films/" must not match a typo query.
+      expect(await find("flims")).toEqual([]);
+      expect(await find("1001 wolves")).toEqual([]);
     });
   });
 }

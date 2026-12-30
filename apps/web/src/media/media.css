@@ -56,7 +56,7 @@ html:root[data-surface="media"][data-mantine-color-scheme] {
 /* ---- Glass primitives ---------------------------------------------------- */
 
 .tantalar-media .tantalar-glass,
-.tantalar-media .tantalar-media-explorer .tantalar-dense-grid__toolbar .mantine-Button-root[data-variant="default"],
+.tantalar-media .tantalar-media-explorer .tantalar-dense-grid__toolbar .mantine-Button-root[data-variant="default"]:not(.tantalar-segmented-group__item),
 .tantalar-media-button--glass {
   background: color-mix(in srgb, var(--tantalar-color-surface, #191c27) var(--media-glass-fill), transparent);
   -webkit-backdrop-filter: var(--media-glass-filter, none);
@@ -387,19 +387,9 @@ html:root[data-surface="media"][data-mantine-color-scheme] {
 .tantalar-media-explorer .tantalar-dense-grid__toolbar { align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 2); margin-bottom: calc(var(--tantalar-space-unit, 4px) * 3); }
 .tantalar-media-explorer .tantalar-explorer__search { width: 18rem; }
 .tantalar-media-explorer .tantalar-dense-grid__toolbar .mantine-Input-input,
-.tantalar-media-explorer .tantalar-dense-grid__toolbar .mantine-Button-root { border-radius: calc(var(--tantalar-radius-md, 8px) * 1.25); }
-.tantalar-media-explorer .tantalar-dense-grid__toolbar .mantine-Button-root[data-variant="default"] { border-color: var(--tantalar-media-hairline); font-weight: 500; }
-.tantalar-media-explorer .tantalar-explorer__layouts {
-  width: fit-content; max-width: 100%; padding: calc(var(--tantalar-space-unit, 4px) * 0.75); gap: calc(var(--tantalar-space-unit, 4px) * 0.5); border-radius: calc(var(--tantalar-radius-md, 8px) * 1.25);
-  background: color-mix(in srgb, var(--tantalar-color-surface, #191c27) var(--media-glass-fill), transparent);
-  box-shadow: inset 0 0 0 1px var(--tantalar-media-hairline);
-}
-.tantalar-media-explorer .tantalar-explorer__layouts button { border: 0; border-radius: calc(var(--tantalar-radius-md, 8px) * 0.875); background: transparent; color: var(--tantalar-color-text-dimmed, #9aa0b4); }
-.tantalar-media-explorer .tantalar-explorer__layouts button:hover { color: var(--tantalar-color-text, #eef0f6); background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 6%, transparent); }
-.tantalar-media-explorer .tantalar-explorer__layouts button[aria-pressed="true"] {
-  background: var(--tantalar-color-surface-raised, #222634); color: var(--tantalar-color-text, #eef0f6);
-  box-shadow: 0 0 0 1px var(--tantalar-media-hairline), 0 1px 2px rgb(0 0 0 / 18%);
-}
+.tantalar-media-explorer .tantalar-dense-grid__toolbar .mantine-Button-root:not(.tantalar-segmented-group__item) { border-radius: calc(var(--tantalar-radius-md, 8px) * 1.25); }
+.tantalar-media-explorer .tantalar-dense-grid__toolbar .mantine-Button-root[data-variant="default"]:not(.tantalar-segmented-group__item) { border-color: var(--tantalar-media-hairline); font-weight: 500; }
+.tantalar-media-explorer .tantalar-explorer__layouts { width: fit-content; max-width: 100%; }
 .tantalar-media-explorer .tantalar-explorer__filter-panel { border: 0; border-radius: calc(var(--tantalar-radius-md, 8px) * 1.75); box-shadow: inset 0 0 0 1px var(--tantalar-media-hairline); background: color-mix(in srgb, var(--tantalar-color-surface, #191c27) var(--media-glass-fill), transparent); }
 .tantalar-media-explorer .tantalar-metadata-tag,
 .tantalar-media-explorer .tantalar-explorer__label-button {
@@ -538,10 +528,6 @@ html:root[data-surface="media"][data-mantine-color-scheme] {
 
 /* ---- Glass control --------------------------------------------------------------- */
 
-.tantalar-glass-control .mantine-SegmentedControl-root { background: var(--tantalar-color-bg); border: 1px solid var(--tantalar-color-border); }
-.tantalar-glass-control .mantine-SegmentedControl-indicator { background: var(--tantalar-color-primary); }
-.tantalar-glass-control .mantine-SegmentedControl-label { color: var(--tantalar-color-text); }
-.tantalar-glass-control .mantine-SegmentedControl-label[data-active] { color: var(--tantalar-color-primary-contrast); }
 .tantalar-glass-control[data-layout="stack"] { display: flex; flex-direction: column; gap: calc(var(--tantalar-space-unit, 4px) * 2.5); }
 .tantalar-glass-control__copy { display: flex; flex-direction: column; gap: calc(var(--tantalar-space-unit, 4px) * 0.5); }
 .tantalar-glass-control[data-layout="row"] .tantalar-glass-control__note { grid-column: 1 / -1; }
@@ -549,6 +535,10 @@ html:root[data-surface="media"][data-mantine-color-scheme] {
 /* ---- Favourites and playlists ------------------------------------------------------ */
 
 .tantalar-media-menu.mantine-Menu-dropdown { max-width: calc(100vw - 24px); max-height: min(24rem, 70vh); overflow-y: auto; }
+@media (hover: none), (pointer: coarse) {
+  .tantalar-media-card[data-shape="landscape"] .tantalar-media-card__menu.mantine-ActionIcon-root { min-width: 40px; min-height: 40px; }
+  .tantalar-media-menu[data-continue] .mantine-Menu-item { min-height: 40px; }
+}
 .tantalar-media-list-action__spacer { display: block; width: 14px; height: 14px; }
 .tantalar-media-list-action__name { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
@@ -607,22 +597,14 @@ html:root[data-surface="media"][data-mantine-color-scheme] {
   .tantalar-media-playlist__tools { gap: 0 !important; }
 }
 
-/* In Media the segmented controls use a raised neutral step, like the view switcher. */
-.tantalar-media .tantalar-glass-control .mantine-SegmentedControl-root {
-  padding: calc(var(--tantalar-space-unit, 4px) * 0.75);
+/* In Media, shared segmented switches use the glass hairline track while keeping the theme accent active pill. */
+.tantalar-media :is(.tantalar-segmented.mantine-SegmentedControl-root, .tantalar-segmented-group) {
+  --tantalar-segmented-pad: calc(var(--tantalar-space-unit, 4px) * 0.75);
+  --tantalar-segmented-inner-radius: max(0px, calc(var(--tantalar-segmented-outer-radius) - var(--tantalar-segmented-pad)));
+  --tantalar-segmented-track: var(--tantalar-media-tint);
   border: 0;
-  border-radius: calc(var(--tantalar-radius-md, 8px) * 1.25);
-  background: var(--tantalar-media-tint);
   box-shadow: inset 0 0 0 1px var(--tantalar-media-hairline);
 }
-.tantalar-media .tantalar-glass-control .mantine-SegmentedControl-indicator {
-  border-radius: calc(var(--tantalar-radius-md, 8px) * 0.875);
-  background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 16%, var(--tantalar-color-surface, #191c27));
-  box-shadow: 0 0 0 1px var(--tantalar-media-hairline), 0 1px 2px rgb(0 0 0 / 18%);
-}
-.tantalar-media .tantalar-glass-control .mantine-SegmentedControl-label { color: var(--tantalar-color-text-dimmed); font-weight: 500; }
-.tantalar-media .tantalar-glass-control .mantine-SegmentedControl-label[data-active] { color: var(--tantalar-color-text); }
-:root[data-mantine-color-scheme="light"] .tantalar-media .tantalar-glass-control .mantine-SegmentedControl-indicator { background: var(--tantalar-color-surface, #fff); box-shadow: 0 0 0 1px rgb(0 0 0 / 10%), 0 1px 3px rgb(0 0 0 / 14%); }
 
 /* Profile colour mode: a sun and moon track. The accent disc slides to the chosen mode. */
 .tantalar-colour-mode { position: relative; display: inline-flex; flex-direction: column; align-items: flex-end; }

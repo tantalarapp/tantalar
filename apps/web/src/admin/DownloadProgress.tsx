@@ -31,15 +31,57 @@ export function phasePercent(progress: ImportProgress): number {
   return Math.max(0, Math.min(100, Math.floor(progress.bytes * 100 / progress.totalBytes)));
 }
 
+const MAX_REMAINING_MS = 99 * 24 * 3_600_000;
+
+/** Estimated remaining time in ms from bytes left and a measured transfer rate. */
+export function remainingMsFromRate(doneBytes: number, totalBytes: number, bytesPerSecond: number | null): number | null {
+  if (bytesPerSecond === null || !Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return null;
+  if (!Number.isFinite(doneBytes) || !Number.isFinite(totalBytes) || totalBytes <= 0) return null;
+  const remaining = totalBytes - Math.max(0, doneBytes);
+  if (remaining <= 0) return null;
+  const ms = (remaining / bytesPerSecond) * 1_000;
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
+}
+
+/** Remaining time in ms for an active download, from the server's smoothed ETA. */
+export function downloadRemainingMs(
+  job: Pick<DownloadJob, "receivedBytes" | "sizeBytes" | "etaAt">,
+  now = Date.now(),
+): number | null {
+  if (Number.isFinite(job.sizeBytes) && job.sizeBytes > 0 && Number.isFinite(job.receivedBytes) && job.receivedBytes >= job.sizeBytes) {
+    return null;
+  }
+  const etaMs = job.etaAt ? Date.parse(job.etaAt) - now : NaN;
+  return Number.isFinite(etaMs) && etaMs > 0 ? etaMs : null;
+}
+
+/** Estimated time remaining as "45 s left", "5 min left", "1 h 5 min left" or "2 d 3 h left". */
+export function remainingTimeLabel(ms: number | null): string | null {
+  if (ms === null || !Number.isFinite(ms) || ms <= 0 || ms > MAX_REMAINING_MS) return null;
+  const seconds = Math.ceil(ms / 1_000);
+  if (seconds < 60) return `${seconds} s left`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min left`;
+  const hours = Math.floor(minutes / 60);
+  const restMinutes = minutes % 60;
+  if (hours < 24) return `${hours} h${restMinutes ? ` ${restMinutes} min` : ""} left`;
+  const days = Math.floor(hours / 24);
+  const restHours = hours % 24;
+  return `${days} d${restHours ? ` ${restHours} h` : ""} left`;
+}
+
 function ImportProgressView({ job, progress }: { job: DownloadJob; progress: ImportProgress }) {
   const percent = phasePercent(progress);
   const phase = PHASE_LABELS[progress.phase] ?? "Importing";
   const speed = Number.isFinite(progress.bytesPerSecond) && progress.bytesPerSecond > 0 ? `${formatBytes(progress.bytesPerSecond)}/s` : "Measuring…";
+  const remaining = remainingTimeLabel(remainingMsFromRate(progress.bytes, progress.totalBytes, progress.bytesPerSecond));
   return <div style={{ minWidth: 0, maxWidth: 280, width: "100%" }} data-testid={`import-progress-${job.jobId}`}>
     <Text size="xs" mb={4} style={{ fontVariantNumeric: "tabular-nums" }}>{phase} · {percent}%</Text>
-    <Progress value={percent} size={5} radius={0} color="var(--tantalar-color-secondary)" styles={TRACK} aria-label={`${job.media?.title ?? job.title} import progress, ${phase.toLowerCase()}`} />
+    <Progress value={percent} size={5} radius={0} color="var(--tantalar-color-secondary)" styles={TRACK}
+      aria-label={`${job.media?.title ?? job.title} import progress, ${phase.toLowerCase()}`} />
     {progress.totalBytes > 0 ? <Text size="xs" c="dimmed" mt={4} style={{ fontVariantNumeric: "tabular-nums" }}>{formatBytes(progress.bytes)} / {formatBytes(progress.totalBytes)}</Text> : null}
     <Text size="xs" c="dimmed" style={{ fontVariantNumeric: "tabular-nums" }}>{speed}</Text>
+    {remaining ? <Text size="xs" c="dimmed" style={{ fontVariantNumeric: "tabular-nums" }}>{remaining}</Text> : null}
   </div>;
 }
 
@@ -117,12 +159,15 @@ export function DownloadProgress({ job, bytesPerSecond }: { job: DownloadJob; by
   if (job.removeOnly && !job.sizeBytes && !job.receivedBytes) return <Text size="xs" c="dimmed">Unavailable</Text>;
   const percent = Math.max(0, Math.min(100, Number.isFinite(job.progressPercent) ? job.progressPercent : 0));
   const active = job.state === "downloading" && !job.removed;
+  const remaining = active ? remainingTimeLabel(downloadRemainingMs(job)) : null;
   // A space wait shows how long it has waited instead of a rate.
   const waiting = job.activity?.phase === "waiting" && !job.removed ? ` · waiting ${durationLabel(job.activity.elapsedMs)}` : "";
   return <div style={{ minWidth: 0, maxWidth: 280, width: "100%" }}>
     <Text size="xs" mb={4} style={{ fontVariantNumeric: "tabular-nums" }}>{percent}%{active ? ` · ${bytesPerSecond === null ? "Measuring…" : `${formatBytes(bytesPerSecond)}/s`}` : waiting}</Text>
-    <Progress value={percent} size={5} radius={0} color={progressColor(job.state)} styles={TRACK} aria-label={`${job.media?.title ?? job.title} download progress`} />
+    <Progress value={percent} size={5} radius={0} color={progressColor(job.state)} styles={TRACK}
+      aria-label={`${job.media?.title ?? job.title} download progress`} />
     {job.sizeBytes > 0 ? <Text size="xs" c="dimmed" mt={4} style={{ fontVariantNumeric: "tabular-nums" }}>{formatBytes(job.receivedBytes)} / {formatBytes(job.sizeBytes)}</Text> : null}
+    {remaining ? <Text size="xs" c="dimmed" mt={job.sizeBytes > 0 ? 0 : 4} style={{ fontVariantNumeric: "tabular-nums" }}>{remaining}</Text> : null}
     {job.articles && !job.removed ? <>
       <Text size="xs" c="dimmed" style={{ fontVariantNumeric: "tabular-nums" }}>{articlesChecked(job.articles)}</Text>
       <Text size="xs" c="dimmed" style={{ fontVariantNumeric: "tabular-nums" }}>{articles(job.articles.missing)} missing</Text>

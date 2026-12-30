@@ -7,7 +7,6 @@ import {
   Group,
   Menu,
   NumberInput,
-  SegmentedControl,
   Select,
   Skeleton,
   Stack,
@@ -39,6 +38,7 @@ import {
   type FlowStepType,
   type FlowValidationIssue,
 } from "@tantalar/contracts";
+import { SegmentedSwitch } from "../components/SegmentedSwitch";
 import {
   IconAppleTerminal,
   IconArrowClockwise,
@@ -641,7 +641,7 @@ function BlockSettings({ block, definition, catalog, onChange, onReplaceTrigger,
     case "trigger.schedule": {
       fields = (
         <Stack gap="sm">
-          <SegmentedControl
+          <SegmentedSwitch
             aria-label="Trigger type"
             fullWidth
             value={block.type}
@@ -716,7 +716,7 @@ function BlockSettings({ block, definition, catalog, onChange, onReplaceTrigger,
       fields = (
         <Stack gap={4}>
           <Text size="sm" fw={500} id={id("clients-label")}>Download clients</Text>
-          <SegmentedControl id={id("clients")} aria-labelledby={id("clients-label")} fullWidth value={block.params.clients} data={FLOW_DOWNLOAD_CLIENTS.map(value => ({ value, label: CLIENT_LABELS[value]! }))} onChange={clients => params({ clients })} />
+          <SegmentedSwitch id={id("clients")} aria-labelledby={id("clients-label")} fullWidth value={block.params.clients} data={FLOW_DOWNLOAD_CLIENTS.map(value => ({ value, label: CLIENT_LABELS[value]! }))} onChange={clients => params({ clients })} />
         </Stack>
       );
       break;
@@ -731,7 +731,7 @@ function BlockSettings({ block, definition, catalog, onChange, onReplaceTrigger,
         <TemplateField id={id("message")} label="Message" multiline value={block.params.message} onActivate={onActivate} onChange={message => params({ message })} />
         <Stack gap={4}>
           <Text size="sm" fw={500} id={id("severity-label")}>Severity</Text>
-          <SegmentedControl id={id("severity")} aria-labelledby={id("severity-label")} fullWidth value={block.params.severity} data={[{ value: "info", label: "Info" }, { value: "warning", label: "Warning" }]} onChange={severity => params({ severity: severity as "info" | "warning" })} />
+          <SegmentedSwitch id={id("severity")} aria-labelledby={id("severity-label")} fullWidth value={block.params.severity} data={[{ value: "info", label: "Info" }, { value: "warning", label: "Warning" }]} onChange={severity => params({ severity: severity as "info" | "warning" })} />
         </Stack>
       </Stack>;
       break;
@@ -740,7 +740,7 @@ function BlockSettings({ block, definition, catalog, onChange, onReplaceTrigger,
       fields = <Stack gap="sm">
         <Stack gap={4}>
           <Text size="sm" fw={500} id={id("method-label")}>Method</Text>
-          <SegmentedControl id={id("method")} aria-labelledby={id("method-label")} fullWidth value={p.method} data={[...FLOW_HTTP_METHODS]} onChange={method => {
+          <SegmentedSwitch id={id("method")} aria-labelledby={id("method-label")} fullWidth value={p.method} data={[...FLOW_HTTP_METHODS]} onChange={method => {
             // GET sends no body: drop the template so the server does not refuse it.
             const { bodyTemplate: _body, ...rest } = p;
             onChange({ ...block, params: method === "GET" ? { ...rest, method } : { ...p, method } } as FlowBlock);

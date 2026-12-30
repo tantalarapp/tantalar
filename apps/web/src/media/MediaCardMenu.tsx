@@ -28,7 +28,7 @@ const icon = (Icon: typeof IconPencil) => <Icon width={14} height={14} fill="cur
 export function MediaCardMenu({ item, children, details = true, className, seriesGroup, continueWatching }: {
   item: LibraryItem;
   /** On a Continue watching card: progress actions replace the movie watched toggle. */
-  continueWatching?: { durationMs: number };
+  continueWatching?: { durationMs: number; nextEpisode?: string };
   /** Correct match changes every file of the show, also when `item` is one file. */
   seriesGroup?: boolean;
   /** Extra `Menu.Item` actions shown after Play and Details. */
@@ -82,7 +82,7 @@ export function MediaCardMenu({ item, children, details = true, className, serie
             <IconPencil aria-hidden="true" />
           </ActionIcon>
         </Menu.Target>
-        <Menu.Dropdown className="tantalar-media-menu" aria-label={`Actions for ${item.title}`}>
+        <Menu.Dropdown className="tantalar-media-menu" data-continue={continueWatching ? true : undefined} aria-label={`Actions for ${item.title}`}>
           <Menu.Item component="a" href={`#/watch/${encodeURIComponent(item.fileId)}`} leftSection={icon(IconPlayFill)}>Play</Menu.Item>
           {details ? (
             <Menu.Item component="a" href={titleHref(item.fileId)} leftSection={icon(IconInfoCircle)}
@@ -91,7 +91,7 @@ export function MediaCardMenu({ item, children, details = true, className, serie
             </Menu.Item>
           ) : null}
           <MediaListActions item={item} />
-          {continueWatching ? <ContinueWatchingMenuItems actions={continueActions} /> : <WatchedMenuItem item={item} />}
+          {continueWatching ? <ContinueWatchingMenuItems actions={continueActions} next={Boolean(continueWatching.nextEpisode)} /> : <WatchedMenuItem item={item} />}
           {children}
           {canManage ? <>
             <Menu.Divider />

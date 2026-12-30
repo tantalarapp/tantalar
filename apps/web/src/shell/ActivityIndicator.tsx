@@ -14,7 +14,7 @@ import { api, type CatalogRematchStatus, type ActiveImport, type ActiveDownload,
 import { titleHref } from "../media/title-link";
 import { matchingLabel, useSeriesMatches, type SeriesMatchState } from "../media/series-match";
 import { useLibraryScans } from "../library-scans";
-import { activityLine, articlesChecked, durationLabel, phasePercent } from "../admin/DownloadProgress";
+import { activityLine, articlesChecked, durationLabel, phasePercent, remainingMsFromRate, remainingTimeLabel } from "../admin/DownloadProgress";
 import { formatBytes } from "../format-bytes";
 import { CollectionUserContext } from "../admin/DenseGrid";
 import { useNoticeFeed, type FeedEntry, type NoticeFeed } from "../notifications";
@@ -95,10 +95,7 @@ export function scanDetail(progress: ScanProgress | undefined): { text: string; 
 }
 
 function remainingLabel(etaAt: string | null, now: number): string | null {
-  const ms = etaAt ? Date.parse(etaAt) - now : NaN;
-  if (!Number.isFinite(ms) || ms <= 0) return null;
-  const minutes = Math.ceil(ms / 60_000);
-  return minutes < 60 ? `about ${minutes} min left` : `about ${Math.round(minutes / 60)} h left`;
+  return remainingTimeLabel(etaAt ? Date.parse(etaAt) - now : null);
 }
 
 const clampPercent = (value: number) => Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
@@ -345,7 +342,8 @@ export function importStatus(job: ActiveImport) {
   if (!progress) return { detail: "Waiting to import", percent: null };
   const percent = phasePercent(progress);
   const phase = { copying: "Copying", hashing: "Hashing", verifying: "Verifying", recycling: "Saving the old file" }[progress.phase];
-  return { detail: `${phase} · ${percent}%`, percent };
+  const remaining = remainingTimeLabel(remainingMsFromRate(progress.bytes, progress.totalBytes, progress.bytesPerSecond));
+  return { detail: remaining ? `${phase} · ${percent}% · ${remaining}` : `${phase} · ${percent}%`, percent };
 }
 
 /**

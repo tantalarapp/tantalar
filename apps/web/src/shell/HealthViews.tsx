@@ -12,6 +12,7 @@ import type { ControlArea, ControlChild } from "./ControlSurface";
 import { issueHref } from "./control-routes";
 import { UpdateLine } from "./UpdatesPage";
 import { releaseName } from "./overview-timeline-model";
+import { remainingTimeLabel } from "../admin/DownloadProgress";
 import { importStatus, runningJobs } from "./ActivityIndicator";
 import { useLibraryScans, type LibraryScanRow, type LibraryScanSummary } from "./overview-scans";
 import { incidentName, DismissAllIncidents, IncidentDismissalStatus, IncidentRows, useIncidentDismissals, useIncidentReview, type Incident, type IncidentDismissal } from "./IncidentReview";
@@ -102,8 +103,11 @@ function humanize(value: string): string {
 function overallTone(report: DiagnosticsReport): HealthTone {
   if (report.ready === null) return "unavailable";
   if (report.ready === false || report.missingCapabilities.length > 0) return "blocked";
+  const loadLevel = report.resources.host.load?.level;
   if (
-    report.unavailable.length > 0
+    loadLevel === "high"
+    || loadLevel === "critical"
+    || report.unavailable.length > 0
     || report.plugins.some((plugin) => !["healthy", "running"].includes(plugin.state))
     || (report.work.queue?.failed ?? 0) > 0
     || !report.transcoder.ffmpegAvailable
@@ -140,6 +144,18 @@ function requiredActions(report: DiagnosticsReport, incidents: IncidentView, vpn
       child: "health",
       label: "Open System Health",
       tone: report.ready === null ? "unavailable" : "blocked",
+    });
+  }
+  const hostLoad = report.resources.host.load;
+  if (hostLoad && hostLoad.level !== "normal") {
+    actions.push({
+      id: "system-load",
+      title: hostLoad.level === "critical" ? "Server is severely overloaded" : "Server is under heavy load",
+      detail: hostLoad.summary || "Playback and background tasks may slow down until host load drops.",
+      area: "system",
+      child: "health",
+      label: "Review resources",
+      tone: hostLoad.level === "critical" ? "blocked" : "degraded",
     });
   }
   // The VPN action below already explains these stopped downloaders.
@@ -469,10 +485,7 @@ function percentOf(value: number): number {
 }
 
 function etaText(etaAt: string | null): string | null {
-  const ms = etaAt ? Date.parse(etaAt) - Date.now() : NaN;
-  if (!Number.isFinite(ms) || ms <= 0) return null;
-  const minutes = Math.ceil(ms / 60_000);
-  return minutes < 60 ? `${minutes} min left` : `${Math.round(minutes / 60)} h left`;
+  return remainingTimeLabel(etaAt ? Date.parse(etaAt) - Date.now() : null);
 }
 
 function downloadFacts(job: ActiveDownload): string {
@@ -1127,7 +1140,12 @@ export function SystemHealthDashboard({ onNavigate }: { onNavigate: Navigate }) 
   const baseTone = storageResult?.status === "error" ? "blocked"
     : storageResult?.status === "warning" && reportTone === "healthy" ? "degraded" : reportTone;
   const recent = incidentView(report, dismissal, incidents.open, ["#health-problems-heading"]);
-  const actions = [...requiredActions(status, recent, vpnBlocked), ...issues.actions];
+  const actions = [
+    ...requiredActions(status, recent, vpnBlocked).map((action) => action.id === "system-load"
+      ? { ...action, run: () => document.getElementById("health-host-load")?.scrollIntoView?.({ block: "center" }) }
+      : action),
+    ...issues.actions,
+  ];
   if (storageResult && storageResult.status !== "ok") {
     actions.push({
       id: "database-storage",
@@ -1146,6 +1164,35 @@ export function SystemHealthDashboard({ onNavigate }: { onNavigate: Navigate }) 
   }
   const summary = summarizeHealth(baseTone, actions, recent.total);
   const volume = report.storage.dataVolume;
+  const hostLoad = report.resources.host.load;
+  const cpuPercent = hostLoad?.cpuUsagePercent ?? null;
+  const fallbackLoad = hostLoad ? hostLoad.load1m : report.resources.host.loadAverage[0] ?? null;
+  const cpuLabel = hostLoad ? `${hostLoad.cpuCount} ${hostLoad.cpuCount === 1 ? "CPU" : "CPUs"}` : "";
+  const cpuTone: HealthTone = hostLoad?.reasons.includes("cpu_load")
+    ? (hostLoad.level === "critical" ? "blocked" : "degraded")
+    : cpuPercent === null && fallbackLoad === null
+      ? "unavailable"
+      : "healthy";
+  const cpuValue = cpuPercent !== null
+    ? `${Math.round(cpuPercent)}%`
+    : fallbackLoad !== null
+      ? (hostLoad ? `Load ${fallbackLoad.toFixed(1)}` : fallbackLoad.toFixed(2))
+      : "Unavailable";
+  const cpuDetail = hostLoad
+    ? hostLoad.reasons.includes("cpu_load")
+      ? cpuPercent !== null && cpuPercent < 75
+        ? `${cpuLabel} · Heavy task queue`
+        : `${cpuLabel} · ${hostLoad.level === "critical" ? "Overloaded" : "Heavy load"}`
+      : cpuLabel
+    : "1 minute average";
+  const memoryTone: HealthTone = hostLoad?.reasons.includes("memory")
+    ? (hostLoad.level === "critical" ? "blocked" : "degraded")
+    : "healthy";
+  const ioWaitTone: HealthTone = hostLoad?.ioWaitPercent === null || hostLoad?.ioWaitPercent === undefined
+    ? "unavailable"
+    : hostLoad.reasons.includes("io_wait")
+      ? (hostLoad.level === "critical" ? "blocked" : "degraded")
+      : "healthy";
   const pluginTone = (state: string): HealthTone => ["healthy", "running"].includes(state) ? "healthy" : state === "failed" ? "blocked" : "degraded";
   return (
     <Stack gap="md" className="system-health-console" data-testid="system-health-dashboard">
@@ -1175,8 +1222,14 @@ export function SystemHealthDashboard({ onNavigate }: { onNavigate: Navigate }) 
         <HealthGroup title="Resources" summary="Current host and Tantalar process snapshot.">
           <HealthRow label="Server uptime" value={formatDuration(report.resources.uptimeSeconds)} detail={`Started ${formatDate(report.resources.startedAt)}`} />
           <HealthRow label="Process memory" value={formatBytes(report.resources.process.rssBytes)} detail={`${formatBytes(report.resources.process.heapUsedBytes)} heap`} />
-          <HealthRow label="Host memory" value={formatBytes(report.resources.host.usedMemoryBytes)} detail={`${formatBytes(report.resources.host.freeMemoryBytes)} available of ${formatBytes(report.resources.host.totalMemoryBytes)}`} />
-          <HealthRow label="Host load" value={report.resources.host.loadAverage[0]?.toFixed(2) ?? "Unavailable"} detail="1 minute average" tone={report.resources.host.loadAverage[0] === undefined ? "unavailable" : "healthy"} kind={report.resources.host.loadAverage[0] === undefined ? "status" : "value"} />
+          <HealthRow label="Host memory" value={formatBytes(report.resources.host.usedMemoryBytes)} detail={`${formatBytes(report.resources.host.freeMemoryBytes)} available of ${formatBytes(report.resources.host.totalMemoryBytes)}`} tone={memoryTone} kind="value" />
+          <HealthRow id="health-host-load" label={hostLoad ? "CPU usage" : "Host load"} value={cpuValue} detail={cpuDetail} tone={cpuTone} kind={cpuPercent === null && !hostLoad && fallbackLoad === null ? "status" : "value"} />
+          {hostLoad?.ioWaitPercent !== null && hostLoad?.ioWaitPercent !== undefined ? (
+            <HealthRow label="Disk wait" value={`${Math.round(hostLoad.ioWaitPercent)}%`} detail="Time spent waiting for busy drives" tone={ioWaitTone} kind="value" />
+          ) : null}
+          {hostLoad?.reasons.includes("event_loop") && hostLoad.eventLoopLagMs !== null && hostLoad.eventLoopLagMs >= 1_000 ? (
+            <HealthRow label="Server responsiveness" value={`${(hostLoad.eventLoopLagMs / 1000).toFixed(1)}s pause`} detail="Tantalar paused while waiting on the server" tone={hostLoad.level === "critical" ? "blocked" : "degraded"} kind="status" />
+          ) : null}
         </HealthGroup>
 
         <HealthGroup title="Storage and libraries" summary="Data-volume capacity and durable catalog counts.">

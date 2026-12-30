@@ -1,7 +1,9 @@
 /**
  * Dedicated MCP server plugin (ADR-0018, docs/mcp-server.md).
- * Generic surface: health, capability discovery, activity query,
- * operation-status query, redacted effective-config inspection.
+ * Generic + domain surfaces: health, capability discovery, activity query,
+ * operation-status query, redacted effective-config inspection, library
+ * browse/search/scan, managed acquisition read/write, download queue
+ * read/action, and viewer watch-state/upcoming/history.
  *
  * Boundary: out-of-process plugin; speaks the public plugin contract only
  * (auth introspection + capability invocation). Transports: MCP Streamable
@@ -12,7 +14,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import { runPlugin, definePlugin, type PluginContext, type PluginDefinition } from "@tantalar/plugin-sdk";
-import { PROTOCOL_VERSION, validateManifest, EventTypes, isReverseDns } from "@tantalar/contracts";
+import { CapabilityNames, PROTOCOL_VERSION, validateManifest, EventTypes, isReverseDns } from "@tantalar/contracts";
 
 interface McpConfig {
   http?: { enabled?: boolean; bind?: string; port?: number; tlsViaProxy?: boolean; clientEndpoint?: string };
@@ -81,10 +83,12 @@ function normalizeMcpConfig(value: unknown): McpConfig {
 
 // ---- Tool registry ----------------------------------------------------------
 
+type ToolResult = { content: Array<Record<string, unknown>>; isError?: boolean };
+
 type ToolHandler = (
   args: Record<string, unknown>,
   ctx: ToolCtx,
-) => Promise<{ content: Array<Record<string, unknown>>; isError?: boolean }> | { content: Array<Record<string, unknown>>; isError?: boolean };
+) => Promise<ToolResult> | ToolResult;
 
 interface ToolCtx {
   plugin: PluginContext;
@@ -92,18 +96,132 @@ interface ToolCtx {
   identity: string;
 }
 
+interface JsonSchemaProperty {
+  readonly type: "string" | "integer" | "number" | "boolean" | "array";
+  readonly enum?: readonly string[];
+  readonly minimum?: number;
+  readonly maximum?: number;
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly items?: { readonly type: "string"; readonly maxLength?: number };
+  readonly maxItems?: number;
+  readonly description?: string;
+}
+
+interface ToolInputSchema {
+  readonly type: "object";
+  readonly properties: Readonly<Record<string, JsonSchemaProperty>>;
+  readonly required?: readonly string[];
+  readonly additionalProperties: false;
+}
+
 interface ToolSpec {
   name: string;
   description: string;
-  inputSchema: Record<string, unknown>;
+  inputSchema: ToolInputSchema;
   requiredScope?: string;
   mutates: boolean;
   handler: ToolHandler;
 }
 
-const NO_ARGUMENTS_SCHEMA = { type: "object", properties: {}, additionalProperties: false } as const;
+const NO_ARGUMENTS_SCHEMA: ToolInputSchema = { type: "object", properties: {}, additionalProperties: false };
+
+interface BridgeEnvelope {
+  ok?: boolean;
+  status?: number;
+  data?: unknown;
+  error?: string;
+}
+
+async function callBridge(
+  capability: string,
+  operation: string,
+  args: Record<string, unknown>,
+  ctx: ToolCtx,
+): Promise<ToolResult> {
+  const result = (await invokeCore(capability, operation, {
+    ...args,
+    actorKeyId: ctx.identity,
+  })) as BridgeEnvelope | undefined;
+  if (result && typeof result === "object" && result.ok === false) {
+    return {
+      isError: true,
+      content: [{ type: "text", text: JSON.stringify({ error: result.error ?? "request rejected", status: result.status ?? 400 }) }],
+    };
+  }
+  const data = result && typeof result === "object" && "data" in result ? result.data : result ?? {};
+  return {
+    content: [{ type: "text", text: JSON.stringify(data) }],
+  };
+}
+
+function validateArgs(schema: ToolInputSchema, rawArgs: unknown): string | null {
+  if (rawArgs === undefined || rawArgs === null) {
+    if (schema.required && schema.required.length > 0) return `missing required argument: ${schema.required[0]}`;
+    return null;
+  }
+  if (typeof rawArgs !== "object" || Array.isArray(rawArgs)) return "arguments must be an object";
+  const args = rawArgs as Record<string, unknown>;
+  for (const key of schema.required ?? []) {
+    if (args[key] === undefined || args[key] === null) return `missing required argument: ${key}`;
+  }
+  for (const [key, value] of Object.entries(args)) {
+    const prop = schema.properties[key];
+    if (!prop) return `unknown argument: ${key}`;
+    if (value === undefined) continue;
+    switch (prop.type) {
+      case "string":
+        if (typeof value !== "string") return `${key} must be a string`;
+        if (prop.minLength !== undefined && value.length < prop.minLength) return `${key} is too short`;
+        if (prop.maxLength !== undefined && value.length > prop.maxLength) return `${key} is too long`;
+        if (prop.enum && !prop.enum.includes(value)) return `${key} must be one of: ${prop.enum.join(", ")}`;
+        break;
+      case "integer":
+        if (typeof value !== "number" || !Number.isInteger(value)) return `${key} must be an integer`;
+        if (prop.minimum !== undefined && value < prop.minimum) return `${key} is below minimum`;
+        if (prop.maximum !== undefined && value > prop.maximum) return `${key} exceeds maximum`;
+        break;
+      case "number":
+        if (typeof value !== "number" || !Number.isFinite(value)) return `${key} must be a number`;
+        if (prop.minimum !== undefined && value < prop.minimum) return `${key} is below minimum`;
+        if (prop.maximum !== undefined && value > prop.maximum) return `${key} exceeds maximum`;
+        break;
+      case "boolean":
+        if (typeof value !== "boolean") return `${key} must be a boolean`;
+        break;
+      case "array":
+        if (!Array.isArray(value)) return `${key} must be an array`;
+        if (prop.maxItems !== undefined && value.length > prop.maxItems) return `${key} has too many items`;
+        if (prop.items?.type === "string") {
+          for (const item of value) {
+            if (typeof item !== "string") return `${key} items must be strings`;
+            if (prop.items.maxLength !== undefined && item.length > prop.items.maxLength) return `${key} item is too long`;
+          }
+        }
+        break;
+    }
+  }
+  return null;
+}
+
+function validateToolSpecificArgs(toolName: string, args: Record<string, unknown>): string | null {
+  if (toolName === "dev.tantalar.mcp.queue.action" && args.action === "prioritize" && typeof args.priority !== "number") {
+    return "priority is required when action is prioritize";
+  }
+  if (toolName === "dev.tantalar.mcp.serving.watch-state" && args.watched === undefined && args.positionMs === undefined) {
+    return "watched or positionMs is required";
+  }
+  if (toolName === "dev.tantalar.mcp.acquisition.managed.update") {
+    const updatable = ["monitored", "qualityProfile", "destinationLibraryId", "monitorMode", "minimumAvailability", "languages"];
+    if (!updatable.some((key) => args[key] !== undefined)) {
+      return "at least one updatable field is required";
+    }
+  }
+  return null;
+}
 
 const TOOLS: ToolSpec[] = [
+  // ---- Generic read tools ---------------------------------------------------
   {
     name: "dev.tantalar.mcp.health",
     description: "Server health snapshot.",
@@ -111,7 +229,7 @@ const TOOLS: ToolSpec[] = [
     mutates: false,
     handler: async (_args, ctx) => {
       const result = await ctx.plugin.invoke(
-        "dev.tantalar.capability.mcp.operation.read",
+        CapabilityNames.McpOperationRead,
         "health",
         {},
       );
@@ -127,7 +245,7 @@ const TOOLS: ToolSpec[] = [
     description: "List capabilities this server may access through its grants.",
     inputSchema: NO_ARGUMENTS_SCHEMA,
     mutates: false,
-    handler: async (_args, ctx) => ({
+    handler: async () => ({
       content: [{ type: "text", text: JSON.stringify({ capabilities: [...MCP_ACCESSIBLE_CAPABILITIES] }) }],
     }),
   },
@@ -162,16 +280,371 @@ const TOOLS: ToolSpec[] = [
     mutates: false,
     handler: configInspect,
   },
+
+  // ---- Library tools --------------------------------------------------------
+  {
+    name: "dev.tantalar.mcp.library.list",
+    description: "List libraries and latest scan status without host folder paths.",
+    inputSchema: NO_ARGUMENTS_SCHEMA,
+    requiredScope: "library.read",
+    mutates: false,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpLibraryRead, "list", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.library.browse",
+    description: "Browse and search cataloged library items with pagination.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", maxLength: 200 },
+        libraryId: { type: "string", maxLength: 200 },
+        match: { type: "string", enum: ["matched", "unmatched"] },
+        quality: { type: "string", maxLength: 40 },
+        page: { type: "integer", minimum: 1, maximum: 10_000 },
+        pageSize: { type: "integer", minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+    requiredScope: "library.read",
+    mutates: false,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpLibraryRead, "browse", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.library.scan",
+    description: "Start a background scan of one library without removing missing titles.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        libraryId: { type: "string", minLength: 1, maxLength: 200 },
+      },
+      required: ["libraryId"],
+      additionalProperties: false,
+    },
+    requiredScope: "library.write",
+    mutates: true,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpLibraryWrite, "scan", args, ctx),
+  },
+
+  // ---- Acquisition & managed media tools ------------------------------------
+  {
+    name: "dev.tantalar.mcp.acquisition.search",
+    description: "Search metadata providers for movies or series to add.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", minLength: 1, maxLength: 200 },
+        kind: { type: "string", enum: ["movie", "series"] },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    requiredScope: "acquisition.read",
+    mutates: false,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpAcquisitionRead, "search", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.acquisition.discover",
+    description: "List popular and suggested movies and series not yet owned.",
+    inputSchema: NO_ARGUMENTS_SCHEMA,
+    requiredScope: "acquisition.read",
+    mutates: false,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpAcquisitionRead, "discover", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.acquisition.destinations",
+    description: "List writable destination libraries for movies or series.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["movie", "series"] },
+      },
+      required: ["kind"],
+      additionalProperties: false,
+    },
+    requiredScope: "acquisition.read",
+    mutates: false,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpAcquisitionRead, "destinations", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.acquisition.managed.list",
+    description: "List and filter managed movies and series.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", maxLength: 200 },
+        kind: { type: "string", enum: ["movie", "series"] },
+        state: { type: "string", maxLength: 40 },
+        page: { type: "integer", minimum: 1, maximum: 10_000 },
+        pageSize: { type: "integer", minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+    requiredScope: "acquisition.read",
+    mutates: false,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpAcquisitionRead, "managed-list", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.acquisition.managed.get",
+    description: "Get details, episodes, and catalog files for one managed movie or series.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["movie", "series"] },
+        id: { type: "string", minLength: 1, maxLength: 300 },
+      },
+      required: ["kind", "id"],
+      additionalProperties: false,
+    },
+    requiredScope: "acquisition.read",
+    mutates: false,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpAcquisitionRead, "managed-get", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.acquisition.wanted.list",
+    description: "List wanted and missing movies or episodes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", maxLength: 200 },
+        kind: { type: "string", enum: ["movie", "series"] },
+        state: { type: "string", maxLength: 40 },
+        page: { type: "integer", minimum: 1, maximum: 10_000 },
+        pageSize: { type: "integer", minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+    requiredScope: "acquisition.read",
+    mutates: false,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpAcquisitionRead, "wanted-list", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.acquisition.releases.search",
+    description: "Search indexers for releases of a managed movie or series episode.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["movie", "series"] },
+        id: { type: "string", minLength: 1, maxLength: 300 },
+        episodeKey: { type: "string", maxLength: 40 },
+        query: { type: "string", maxLength: 200 },
+        versionId: { type: "string", maxLength: 120 },
+      },
+      required: ["kind", "id"],
+      additionalProperties: false,
+    },
+    requiredScope: "acquisition.read",
+    mutates: false,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpAcquisitionRead, "releases-search", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.acquisition.managed.add",
+    description: "Add and monitor a movie or series for acquisition.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["movie", "series"] },
+        externalId: { type: "string", minLength: 1, maxLength: 200 },
+        provider: { type: "string", minLength: 1, maxLength: 80 },
+        title: { type: "string", minLength: 1, maxLength: 300 },
+        year: { type: "integer", minimum: 1888, maximum: 2200 },
+        qualityProfile: { type: "string", enum: ["any", "hd", "uhd"] },
+        destinationLibraryId: { type: "string", maxLength: 200 },
+        monitored: { type: "boolean" },
+        monitorMode: { type: "string", enum: ["all", "future", "missing", "none"] },
+        minimumAvailability: { type: "string", enum: ["announced", "in-cinemas", "released"] },
+        languages: { type: "array", items: { type: "string", maxLength: 20 }, maxItems: 10 },
+      },
+      required: ["kind", "externalId", "provider", "title"],
+      additionalProperties: false,
+    },
+    requiredScope: "acquisition.write",
+    mutates: true,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpAcquisitionWrite, "managed-add", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.acquisition.managed.update",
+    description: "Update monitoring, quality profile, or destination library for a managed title.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["movie", "series"] },
+        id: { type: "string", minLength: 1, maxLength: 300 },
+        monitored: { type: "boolean" },
+        qualityProfile: { type: "string", enum: ["any", "hd", "uhd"] },
+        destinationLibraryId: { type: "string", maxLength: 200 },
+        monitorMode: { type: "string", enum: ["all", "future", "missing", "none"] },
+        minimumAvailability: { type: "string", enum: ["announced", "in-cinemas", "released"] },
+        languages: { type: "array", items: { type: "string", maxLength: 20 }, maxItems: 10 },
+      },
+      required: ["kind", "id"],
+      additionalProperties: false,
+    },
+    requiredScope: "acquisition.write",
+    mutates: true,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpAcquisitionWrite, "managed-update", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.acquisition.releases.auto-search",
+    description: "Run an automatic release search and grab the best qualifying release.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["movie", "series"] },
+        id: { type: "string", minLength: 1, maxLength: 300 },
+        episodeKey: { type: "string", maxLength: 40 },
+        versionId: { type: "string", maxLength: 120 },
+      },
+      required: ["kind", "id"],
+      additionalProperties: false,
+    },
+    requiredScope: "acquisition.write",
+    mutates: true,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpAcquisitionWrite, "releases-auto-search", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.acquisition.releases.grab",
+    description: "Grab a qualifying release by releaseId for a managed movie or series episode.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["movie", "series"] },
+        id: { type: "string", minLength: 1, maxLength: 300 },
+        releaseId: { type: "string", minLength: 1, maxLength: 200 },
+        episodeKey: { type: "string", maxLength: 40 },
+        query: { type: "string", maxLength: 200 },
+        versionId: { type: "string", maxLength: 120 },
+      },
+      required: ["kind", "id", "releaseId"],
+      additionalProperties: false,
+    },
+    requiredScope: "acquisition.write",
+    mutates: true,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpAcquisitionWrite, "releases-grab", args, ctx),
+  },
+
+  // ---- Download queue tools -------------------------------------------------
+  {
+    name: "dev.tantalar.mcp.queue.list",
+    description: "List active and recent download queue jobs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        includeHistory: { type: "boolean" },
+        page: { type: "integer", minimum: 1, maximum: 10_000 },
+        pageSize: { type: "integer", minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+    requiredScope: "queue.read",
+    mutates: false,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpQueueRead, "list", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.queue.action",
+    description: "Pause, resume, retry, prioritize, or remove a download job without deleting data files.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        jobId: { type: "string", minLength: 1, maxLength: 200 },
+        action: { type: "string", enum: ["pause", "resume", "retry", "prioritize", "remove"] },
+        priority: { type: "integer", minimum: -100, maximum: 1000 },
+        expectedState: { type: "string", maxLength: 40 },
+        blockRelease: { type: "boolean" },
+      },
+      required: ["jobId", "action"],
+      additionalProperties: false,
+    },
+    requiredScope: "queue.write",
+    mutates: true,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpQueueWrite, "action", args, ctx),
+  },
+
+  // ---- Viewer watch state & upcoming tools (no stream URLs) -----------------
+  {
+    name: "dev.tantalar.mcp.serving.history",
+    description: "Read watch history for a named viewer.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        viewerId: { type: "string", minLength: 1, maxLength: 128 },
+      },
+      required: ["viewerId"],
+      additionalProperties: false,
+    },
+    requiredScope: "serving.read",
+    mutates: false,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpServingRead, "history", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.serving.upcoming",
+    description: "List upcoming releases visible to a named viewer.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        viewerId: { type: "string", minLength: 1, maxLength: 128 },
+        from: { type: "string", minLength: 10, maxLength: 10 },
+      },
+      required: ["viewerId"],
+      additionalProperties: false,
+    },
+    requiredScope: "serving.read",
+    mutates: false,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpServingRead, "upcoming", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.serving.resume.get",
+    description: "Read resume position and watched state for one file and viewer.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        viewerId: { type: "string", minLength: 1, maxLength: 128 },
+        fileId: { type: "string", minLength: 1, maxLength: 200 },
+      },
+      required: ["viewerId", "fileId"],
+      additionalProperties: false,
+    },
+    requiredScope: "serving.read",
+    mutates: false,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpServingRead, "resume-get", args, ctx),
+  },
+  {
+    name: "dev.tantalar.mcp.serving.watch-state",
+    description: "Mark an item watched or unwatched, or update resume position for a named viewer.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        viewerId: { type: "string", minLength: 1, maxLength: 128 },
+        fileId: { type: "string", minLength: 1, maxLength: 200 },
+        watched: { type: "boolean" },
+        positionMs: { type: "integer", minimum: 0, maximum: 86_400_000 },
+        durationMs: { type: "integer", minimum: 0, maximum: 86_400_000 },
+        allowRewind: { type: "boolean" },
+      },
+      required: ["viewerId", "fileId"],
+      additionalProperties: false,
+    },
+    requiredScope: "serving.write",
+    mutates: true,
+    handler: (args, ctx) => callBridge(CapabilityNames.McpServingWrite, "watch-state", args, ctx),
+  },
 ];
 
 /** Capabilities declared in the manifest — the only ones invocable. */
 const MCP_ACCESSIBLE_CAPABILITIES = [
-  "dev.tantalar.capability.mcp.activity.read",
-  "dev.tantalar.capability.mcp.operation.read",
-  "dev.tantalar.capability.mcp.config.read",
+  CapabilityNames.McpActivityRead,
+  CapabilityNames.McpOperationRead,
+  CapabilityNames.McpConfigRead,
+  CapabilityNames.McpLibraryRead,
+  CapabilityNames.McpLibraryWrite,
+  CapabilityNames.McpAcquisitionRead,
+  CapabilityNames.McpAcquisitionWrite,
+  CapabilityNames.McpQueueRead,
+  CapabilityNames.McpQueueWrite,
+  CapabilityNames.McpServingRead,
+  CapabilityNames.McpServingWrite,
 ] as const;
 
-async function activityQuery(args: Record<string, unknown>, ctx: ToolCtx): Promise<{ content: Array<Record<string, unknown>>; isError?: boolean }> {
+async function activityQuery(args: Record<string, unknown>, _ctx: ToolCtx): Promise<ToolResult> {
   // Activity reads flow through the event-log read scope gate enforced by core
   // HTTP surface; the MCP tool proxies with pagination + size limits.
   const limitRaw = Number(args.limit ?? 50);
@@ -179,7 +652,7 @@ async function activityQuery(args: Record<string, unknown>, ctx: ToolCtx): Promi
   const cursor = typeof args.cursor === "string" ? args.cursor : undefined;
   const payload: Record<string, unknown> = { limit };
   if (cursor) payload["afterEventId"] = cursor;
-  const result = (await invokeCore("dev.tantalar.capability.mcp.activity.read", "query", payload)) as
+  const result = (await invokeCore(CapabilityNames.McpActivityRead, "query", payload)) as
     | { events?: Array<Record<string, unknown>> }
     | undefined;
   const events = result?.events ?? [];
@@ -192,13 +665,13 @@ async function activityQuery(args: Record<string, unknown>, ctx: ToolCtx): Promi
   };
 }
 
-async function operationStatusQuery(_args: Record<string, unknown>, _ctx: ToolCtx): Promise<{ content: Array<Record<string, unknown>> }> {
-  const result = (await invokeCore("dev.tantalar.capability.mcp.operation.read", "status", {})) as unknown;
+async function operationStatusQuery(_args: Record<string, unknown>, _ctx: ToolCtx): Promise<ToolResult> {
+  const result = (await invokeCore(CapabilityNames.McpOperationRead, "status", {})) as unknown;
   return { content: [{ type: "text", text: JSON.stringify(result ?? { operations: [] }) }] };
 }
 
-async function configInspect(_args: Record<string, unknown>, _ctx: ToolCtx): Promise<{ content: Array<Record<string, unknown>> }> {
-  const result = (await invokeCore("dev.tantalar.capability.mcp.config.read", "inspect", {})) as unknown;
+async function configInspect(_args: Record<string, unknown>, _ctx: ToolCtx): Promise<ToolResult> {
+  const result = (await invokeCore(CapabilityNames.McpConfigRead, "inspect", {})) as unknown;
   return { content: [{ type: "text", text: JSON.stringify(result ?? {}) }] };
 }
 
@@ -220,11 +693,9 @@ const manifest = validateManifest({
   protocolVersion: PROTOCOL_VERSION,
   provides: ["dev.tantalar.capability.mcp.status"],
   requires: [
-    "dev.tantalar.capability.auth.introspection",
-    "dev.tantalar.capability.event.emit",
-    "dev.tantalar.capability.mcp.activity.read",
-    "dev.tantalar.capability.mcp.operation.read",
-    "dev.tantalar.capability.mcp.config.read",
+    CapabilityNames.AuthIntrospection,
+    CapabilityNames.EventEmit,
+    ...MCP_ACCESSIBLE_CAPABILITIES,
   ],
   subscriptions: [],
   entry: { command: "mcp-plugin" },
@@ -352,7 +823,8 @@ export function createMcpHttpHandler(deps: {
 
     const method = String(rpc.method ?? "");
     const toolName = String(rpc.params?.name ?? "");
-    const toolArgs = rpc.params?.arguments ?? {};
+    const rawToolArgs = rpc.params?.arguments;
+    const toolArgs = rawToolArgs && typeof rawToolArgs === "object" && !Array.isArray(rawToolArgs) ? rawToolArgs : {};
 
     // Authentication: scoped Tantalar API keys via auth introspection only.
     const presented = String(req.headers["x-tantalar-key"] ?? "");
@@ -393,7 +865,14 @@ export function createMcpHttpHandler(deps: {
             jsonrpc: "2.0",
             id: rpc.id,
             result: {
-              tools: TOOLS.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
+              tools: TOOLS
+                .filter((t) => !t.mutates || mutationsEnabled)
+                .map((t) => ({
+                  name: t.name,
+                  description: t.description,
+                  inputSchema: t.inputSchema,
+                  annotations: { readOnlyHint: !t.mutates, destructiveHint: false },
+                })),
             },
           });
           return;
@@ -430,6 +909,18 @@ export function createMcpHttpHandler(deps: {
         respond({ jsonrpc: "2.0", id: rpc.id ?? null, error: { code: -32001, message: "insufficient scope" } });
         return;
       }
+      const paramError = validateArgs(spec.inputSchema, rawToolArgs);
+      if (paramError) {
+        await started(authz.identity, toolName, "invalid-params", toolArgs);
+        respond({ jsonrpc: "2.0", id: rpc.id ?? null, error: { code: ERROR_CODES.invalidParams, message: paramError } });
+        return;
+      }
+      const extraParamError = validateToolSpecificArgs(toolName, toolArgs);
+      if (extraParamError) {
+        await started(authz.identity, toolName, "invalid-params", toolArgs);
+        respond({ jsonrpc: "2.0", id: rpc.id ?? null, error: { code: ERROR_CODES.invalidParams, message: extraParamError } });
+        return;
+      }
       if (!isReverseDns(toolName.replace(/\.mcp\./, ".capability."))) {
         // naming sanity only; never leaks internals
         void toolName;
@@ -438,7 +929,7 @@ export function createMcpHttpHandler(deps: {
         spec.handler(toolArgs, { plugin: makeToolPlugin(), scopes: authz.scopes, identity: authz.identity }),
         new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), timeoutMs)),
       ]);
-      await started(authz.identity, toolName, "ok", toolArgs);
+      await started(authz.identity, toolName, result.isError ? "tool-rejected" : "ok", toolArgs);
       respond({ jsonrpc: "2.0", id: rpc.id, result });
     } catch (err) {
       const msg = (err as Error).message === "timeout" ? "timeout" : "tool-error";

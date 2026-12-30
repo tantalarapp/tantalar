@@ -301,6 +301,7 @@ describe("QueueView", () => {
     expect(screen.getByText("Copying · 60%")).toBeTruthy();
     expect(screen.getByText("600 B / 1000 B")).toBeTruthy();
     expect(screen.getByText("2.0 KB/s")).toBeTruthy();
+    expect(screen.getByText("1 s left")).toBeTruthy();
     for (const action of ["pause", "resume", "retry", "remove"]) expect(screen.queryByTestId(`${action}-job-import`)).toBeNull();
     // Earlier states keep their labels and actions.
     expect(screen.getByText("Awaiting import")).toBeTruthy();

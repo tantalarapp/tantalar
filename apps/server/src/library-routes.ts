@@ -23,11 +23,17 @@ export interface LibraryDeps {
   requireUser: (
     request: unknown,
     reply: unknown,
-  ) => Promise<{ userId: string; role: string } | null>;
+  ) => Promise<{ userId: string; role: string; isApiKey?: boolean } | null>;
   requireAdmin: (
     request: unknown,
     reply: unknown,
   ) => Promise<{ userId: string; role: string } | null>;
+  /** Admin session, or an API key holding the named library scope. */
+  requireLibraryScope?: (
+    request: unknown,
+    reply: unknown,
+    scope: "library.read" | "library.write",
+  ) => Promise<{ userId: string; role: string; isApiKey: boolean } | null>;
   /** Library IDs that an administrator granted to this user. */
   grantedLibraries: (userId: string) => Promise<readonly string[]>;
   csrfOk: (request: { method?: string; headers?: Record<string, unknown> }) => boolean;
@@ -72,15 +78,21 @@ export function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): 
   const scanRunning = async (libraryId: string): Promise<boolean> =>
     deps.scans ? deps.scans.isRunning(libraryId) : deps.service.isBusy(libraryId);
 
-  /** An administrator sees each library. A viewer sees the granted, enabled ones without their folder paths. */
-  const visibleLibraries = async (auth: { userId: string; role: string }) => {
+  const requireScope = (request: unknown, reply: unknown, scope: "library.read" | "library.write") =>
+    deps.requireLibraryScope
+      ? deps.requireLibraryScope(request, reply, scope)
+      : deps.requireAdmin(request, reply).then((auth) => (auth ? { ...auth, isApiKey: false } : null));
+
+  /** An administrator sees each library. An API key with library.read sees all libraries without folder paths. A viewer sees granted, enabled ones without folder paths. */
+  const visibleLibraries = async (auth: { userId: string; role: string; isApiKey?: boolean }) => {
     const libraries = await deps.service.list();
     if (auth.role === "admin") return libraries;
+    if (auth.isApiKey) return libraries.map(({ rootPath: _rootPath, ...library }) => library);
     const granted = new Set(await deps.grantedLibraries(auth.userId));
     return libraries.filter(library => library.enabled && granted.has(library.id)).map(({ rootPath: _rootPath, ...library }) => library);
   };
   /** A library that the user may not see answers like one that does not exist. */
-  const visibleLibrary = async (auth: { userId: string; role: string }, libraryId: string) => {
+  const visibleLibrary = async (auth: { userId: string; role: string; isApiKey?: boolean }, libraryId: string) => {
     const library = (await visibleLibraries(auth)).find(entry => entry.id === libraryId);
     if (!library) throw Object.assign(new Error("unknown library"), { statusCode: 404 });
     return library;
@@ -227,29 +239,40 @@ export function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): 
   // Background scan: returns after the run record exists, never after the scan.
   // `removeMissingTitles` is the `list` of missing files that the administrator saw and confirmed as deleted.
   app.post("/api/v1/libraries/:id/scan", async (request: any, reply: any) => {
-    const auth = await deps.requireAdmin(request, reply);
+    const auth = await requireScope(request, reply, "library.write");
     if (!auth) return;
-    if (!deps.csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
+    if (!auth.isApiKey && !deps.csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
     if (!deps.scans) return reply.code(503).send({ error: "Background scans are not available on this server." });
     const list: unknown = request.body?.removeMissingTitles;
+    if (auth.isApiKey && list !== undefined) {
+      return reply.code(403).send({ error: "administrator access required to remove missing titles" });
+    }
     if (list !== undefined && (typeof list !== "string" || !list)) return reply.code(400).send({ error: "removeMissingTitles must be the list of a scan." });
     try {
       const last = list === undefined ? undefined : await deps.scans.status(id(request));
       if (last && last.state !== "running" && last.missing?.list !== list) return reply.code(409).send({ error: "The list of missing titles changed. Look at the new list." });
       const result = await deps.scans.start(id(request), list);
       if (last && result.started) await deps.audit?.(auth.userId, "library.missing-titles.removed", id(request), { titles: last.missing?.titles });
+      else if (auth.isApiKey && result.started) await deps.audit?.(auth.userId, "library.scan.started", id(request), {});
       return reply.code(202).send(result);
     } catch (err) {
       return reply.code(statusOf(err)).send({ error: (err as Error).message });
     }
   });
 
-  /** Latest scan of each library. Admin only: outcomes and errors can name paths. */
+  /** Latest scan of each library. Admin or library.read key; error details are omitted for API keys. */
   app.get("/api/v1/libraries/scans", async (request: any, reply: any) => {
-    const auth = await deps.requireAdmin(request, reply);
+    const auth = await requireScope(request, reply, "library.read");
     if (!auth) return;
     if (!deps.scans) return { scans: [] };
-    return { scans: await deps.scans.list() };
+    const scans = await deps.scans.list();
+    if (!auth.isApiKey) return { scans };
+    return {
+      scans: scans.map(({ error: _error, ...scan }) => ({
+        ...scan,
+        error: _error ? "Scan failed. Check Library settings for details." : null,
+      })),
+    };
   });
 
   app.get("/api/v1/libraries/:id/free-space", async (request: any, reply: any) => {
@@ -282,14 +305,15 @@ export function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): 
     return reply.code(started ? 202 : 200).send(progress(status));
   });
 
-  // One catalog file, so a file issue can open the same match pane as the file grid. Administrators only.
+  // One catalog file, so a file issue can open the same match pane as the file grid.
+  // API keys with library.read receive metadata without raw host file paths.
   app.get("/api/v1/catalog/items/:fileId", async (request: any, reply: any) => {
-    const auth = await deps.requireAdmin(request, reply);
+    const auth = await requireScope(request, reply, "library.read");
     if (!auth) return;
     try {
       const record = await deps.service.catalogFile((request.params as { fileId: string }).fileId);
-      const { sourceHash: _sourceHash, ...item } = record;
-      return { item: { ...item, matched: !record.itemKey.startsWith("existing:") } };
+      const { sourceHash: _sourceHash, path: rawPath, ...rest } = record;
+      return { item: { ...rest, ...(auth.isApiKey ? {} : { path: rawPath }), matched: !record.itemKey.startsWith("existing:") } };
     } catch (err) {
       return reply.code(statusOf(err)).send({ error: (err as Error).message });
     }

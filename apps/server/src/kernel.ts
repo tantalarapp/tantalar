@@ -37,6 +37,7 @@ import { PluginInstallationManager, installedPluginEntry } from "./plugin-instal
 import type { PluginPackageOptions } from "./plugin-package.js";
 import { firstPartyPluginEnvironment } from "./plugin-environment.js";
 import { buildServer } from "./http.js";
+import { registerMcpBridge } from "./mcp-bridge.js";
 import { configuredFfmpegCommand, verifyHardwareEncoders } from "./ffmpeg-command.js";
 import { catalogPath, catalogProbes } from "./catalog-probes.js";
 import { CatalogRematch, rematchFile, rematchFinish, rematchSettle, scanBatchFull, showOf, type RematchFileDeps } from "./catalog-rematch.js";
@@ -64,6 +65,7 @@ import { SecretStore } from "./secret-store.js";
 import { watchSyncCredentials } from "./watch-sync/providers.js";
 import { DownloadVpn, lastSentTunnelHealth, VPN_CONTROL, VPN_PLUGIN } from "./download-vpn.js";
 import { DownloadUsageRecorder } from "./download-usage.js";
+import { SystemLoadMonitor } from "./system-load.js";
 import { primaryDownloadDisk, readDownloadDisk } from "./ops-routes.js";
 import { FAILED_RECHECK_MS, hasDownloadSyncWork, QueueJobOwners, reportLostDownload, syncDownloadJobs, type ImportHandoff } from "./download-manager.js";
 import { getStrictVerification } from "./import-verification.js";
@@ -182,6 +184,7 @@ export interface Kernel {
   scheduler: Scheduler;
   updates: Updates;
   supervisor: Supervisor;
+  systemLoad: SystemLoadMonitor;
   /** One owner for each queue job across sync, background imports and queue controls. */
   queueOwners: QueueJobOwners;
   auth: AuthService;
@@ -864,6 +867,13 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
   const getMcpDesiredConfig = (): Record<string, unknown> =>
     structuredClone(desiredPlugins[MCP_PLUGIN_ID]?.config ?? MCP_DEFAULT_CONFIG);
 
+  registerMcpBridge({
+    container,
+    auth,
+    getApp: () => serverApp,
+    isMutatingEnabled: () => getMcpDesiredConfig().mutatingToolsEnabled === true,
+  });
+
   const applyMcpDesiredConfig = async (config: Record<string, unknown>) => {
     const previousEntry = desiredPlugins[MCP_PLUGIN_ID];
     const wasMounted = Boolean(supervisor.get(MCP_PLUGIN_ID));
@@ -958,6 +968,10 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     : undefined;
   const downloadDisk = primaryDownloadDisk(desiredPlugins, storedTorrentRoots);
   const downloadUsage = new DownloadUsageRecorder({ db, container, log: (message) => log.warn(message), disk: () => readDownloadDisk(downloadDisk) });
+  const systemLoad = new SystemLoadMonitor({
+    publish: (payload) => bus.publish({ type: EventTypes.SystemLoadChanged, producer: "core", payload: { ...payload } }),
+    log: (message) => log.warn(message),
+  });
   const kernel: Kernel = {
     config: loaded,
     db,
@@ -966,6 +980,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     scheduler,
     updates,
     supervisor,
+    systemLoad,
     queueOwners,
     pluginInstallations,
     auth,
@@ -982,6 +997,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
       const app = await buildServer({
         remote: remoteAccess,
         storageCheck: () => checkStorage(sqlitePath),
+        systemLoad,
         auth,
         db,
         bus,
@@ -1315,6 +1331,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
       await queueOwners.drain();
       // Save the last minute of transfer usage while the clients still answer.
       await downloadUsage.stop();
+      await systemLoad.stop();
       await pluginInstallations.close();
       // The positions that arrived after the first request.
       await flushWatch();
@@ -1579,6 +1596,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
   downloadVpn.watchHealth(TUNNEL_CHECK_MS, await lastSentTunnelHealth(db));
   scheduler.start((err) => log.error({ err }, "scheduler tick failed"));
   downloadUsage.start();
+  systemLoad.start();
   return kernel;
 }
 

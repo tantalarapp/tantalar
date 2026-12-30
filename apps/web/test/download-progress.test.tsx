@@ -2,7 +2,7 @@ import React from "react";
 import { it, expect, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
-import { DownloadProgress, activityStatus, articlesChecked, downloadRate, durationLabel, phasePercent } from "../src/admin/DownloadProgress";
+import { DownloadProgress, activityStatus, articlesChecked, downloadRate, downloadRemainingMs, durationLabel, phasePercent, remainingMsFromRate, remainingTimeLabel } from "../src/admin/DownloadProgress";
 import { importStatus } from "../src/shell/ActivityIndicator";
 import type { DownloadJob } from "../src/api";
 
@@ -18,7 +18,40 @@ it("shows measured byte speed and rejects stale, restarted, or reversed samples"
   expect(downloadRate(job, { ...next, state: "paused" })).toBe(0);
   render(<MantineProvider><DownloadProgress job={next} bytesPerSecond={downloadRate(job, next)} /></MantineProvider>);
   expect(screen.getByText(/50% · 488 KB\/s/)).toBeTruthy();
+  // Without a server etaAt, no remaining time is fabricated from a single-poll jump.
+  expect(screen.queryByText(/left$/)).toBeNull();
   expect(screen.getByRole("progressbar", { name: "Movie download progress" }).getAttribute("aria-valuenow")).toBe("50");
+  cleanup();
+
+  // Server etaAt shows remaining time for active downloads, and paused jobs never show one.
+  const withEta = { ...next, etaAt: new Date(Date.now() + 5 * 60_000).toISOString() };
+  render(<MantineProvider><DownloadProgress job={withEta} bytesPerSecond={null} /></MantineProvider>);
+  expect(screen.getByText("5 min left")).toBeTruthy();
+  cleanup();
+
+  render(<MantineProvider><DownloadProgress job={{ ...withEta, state: "paused" }} bytesPerSecond={500_000} /></MantineProvider>);
+  expect(screen.queryByText(/left$/)).toBeNull();
+});
+
+it("formats remaining time smoothly across seconds, minutes, hours and days", () => {
+  expect(remainingTimeLabel(null)).toBeNull();
+  expect(remainingTimeLabel(0)).toBeNull();
+  expect(remainingTimeLabel(-500)).toBeNull();
+  expect(remainingTimeLabel(Number.NaN)).toBeNull();
+  expect(remainingTimeLabel(400)).toBe("1 s left");
+  expect(remainingTimeLabel(59_000)).toBe("59 s left");
+  expect(remainingTimeLabel(59_500)).toBe("1 min left");
+  expect(remainingTimeLabel(89_000)).toBe("1 min left");
+  expect(remainingTimeLabel(90_000)).toBe("2 min left");
+  expect(remainingTimeLabel(59 * 60_000 + 30_000)).toBe("1 h left");
+  expect(remainingTimeLabel(65 * 60_000)).toBe("1 h 5 min left");
+  expect(remainingTimeLabel(24 * 3_600_000)).toBe("1 d left");
+  expect(remainingTimeLabel(26 * 3_600_000)).toBe("1 d 2 h left");
+  expect(remainingTimeLabel(100 * 24 * 3_600_000)).toBeNull();
+  expect(remainingMsFromRate(500, 500, 100)).toBeNull();
+  expect(remainingMsFromRate(100, 500, 0)).toBeNull();
+  expect(downloadRemainingMs({ receivedBytes: 1_000, sizeBytes: 1_000, etaAt: "2099-01-01T00:00:00Z" }, 0)).toBeNull();
+  expect(downloadRemainingMs({ receivedBytes: 500, sizeBytes: 1_000, etaAt: null }, 0)).toBeNull();
 });
 
 it("shows the import phase, bytes and server speed instead of a finished download", () => {
@@ -32,6 +65,7 @@ it("shows the import phase, bytes and server speed instead of a finished downloa
   expect(screen.getByText("Copying · 99%")).toBeTruthy();
   expect(screen.getByText("46 GB / 46 GB")).toBeTruthy();
   expect(screen.getByText("110 MB/s")).toBeTruthy();
+  expect(screen.getByText("1 s left")).toBeTruthy();
   expect(screen.getByRole("progressbar", { name: "The Odyssey import progress, copying" }).getAttribute("aria-valuenow")).toBe("99");
   expect(screen.queryByText(/^100%/)).toBeNull();
   expect(phasePercent({ phase: "hashing", bytes: 5, totalBytes: 0, bytesPerSecond: 0 })).toBe(0);
@@ -45,7 +79,9 @@ it("names the copy of the replaced file to a recycle folder on another disk", ()
   } as DownloadJob;
   render(<MantineProvider><DownloadProgress job={job} bytesPerSecond={0} /></MantineProvider>);
   expect(screen.getByText("Saving the old file · 50%")).toBeTruthy();
-  expect(importStatus({ importProgress: job.importProgress } as Parameters<typeof importStatus>[0]).detail).toBe("Saving the old file · 50%");
+  expect(screen.getByText("20 s left")).toBeTruthy();
+  expect(importStatus({ importProgress: job.importProgress } as Parameters<typeof importStatus>[0]).detail).toBe("Saving the old file · 50% · 20 s left");
+  expect(importStatus({ importProgress: { ...job.importProgress!, bytesPerSecond: 0 } } as Parameters<typeof importStatus>[0]).detail).toBe("Saving the old file · 50%");
   cleanup();
 });
 
@@ -57,6 +93,7 @@ it("says the speed is still being measured at the start of a phase", () => {
   render(<MantineProvider><DownloadProgress job={job} bytesPerSecond={0} /></MantineProvider>);
   expect(screen.getByText("Verifying · 0%")).toBeTruthy();
   expect(screen.getByText("Measuring…")).toBeTruthy();
+  expect(screen.queryByText(/left$/)).toBeNull();
   cleanup();
   render(<MantineProvider><DownloadProgress job={{ ...job, importProgress: { ...job.importProgress!, bytesPerSecond: Number.POSITIVE_INFINITY } }} bytesPerSecond={0} /></MantineProvider>);
   expect(screen.getByText("Measuring…")).toBeTruthy();

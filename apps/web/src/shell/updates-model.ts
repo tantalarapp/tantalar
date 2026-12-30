@@ -377,4 +377,5 @@ export const NO_ANSWER: Record<InstallKind, string> = {
 };
 
 export const GUIDE_HREF = "https://github.com/tantalarapp/tantalar/blob/main/docs/deploy.md";
+export const RELEASES_HREF = "https://github.com/tantalarapp/tantalar/releases";
 export const GO_BACK_HREF = `${GUIDE_HREF}#go-back-to-the-version-before`;

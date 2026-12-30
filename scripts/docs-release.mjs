@@ -281,17 +281,47 @@ export function prepare({ appRoot, docsRoot, outDir, target, appCommit, now = ne
   return identity;
 }
 
-/** Checks the built site: the identity file, no stale release text, no analytics. */
-export function verifyDist(distDir, releasePath) {
+/** Checks the built site: the identity file, no stale release text, and analytics policy. */
+export function verifyDist(distDir, releasePath, { analyticsHost } = {}) {
   const expected = readJson(releasePath);
   const builtPath = join(distDir, "release.json");
   if (!existsSync(builtPath)) fail("The built site has no release.json");
   if (JSON.stringify(readJson(builtPath)) !== JSON.stringify(expected)) fail("The built release.json differs from the prepared identity");
   const problems = staleText(distDir, ["."], expected);
-  for (const file of walkText(distDir)) {
-    if (/phc_[A-Za-z0-9]+|i\.posthog\.com/.test(readFileSync(file, "utf8"))) problems.push(`${posixRelative(distDir, file)} contains analytics code`);
+  const expectedHost = analyticsHost ? httpsUrl("/", analyticsHost).origin : null;
+  if (expectedHost && expected.target !== "production") {
+    problems.push(`analytics host is only allowed for production builds, not ${expected.target ?? "unknown"}`);
   }
-  if (!existsSync(join(distDir, "index.html")) || !existsSync(join(distDir, "404.html"))) problems.push("index.html or 404.html is missing");
+  for (const file of walkText(distDir)) {
+    const text = readFileSync(file, "utf8");
+    const name = posixRelative(distDir, file);
+    if (!expectedHost) {
+      if (/phc_[A-Za-z0-9]+|i\.posthog\.com/.test(text)) problems.push(`${name} contains analytics code`);
+      continue;
+    }
+    if (/phc_test_fixture/.test(text)) problems.push(`${name} contains a test analytics fixture key`);
+    if (name.endsWith(".html")) {
+      for (const match of text.matchAll(/<meta\s+name="tantalar-analytics"\s+content="([^"]+)"/gi)) {
+        try {
+          const config = JSON.parse(match[1].replaceAll("&quot;", '"').replaceAll("&#34;", '"'));
+          if (config.host !== expectedHost) problems.push(`${name} analytics host is ${config.host ?? "none"}, not ${expectedHost}`);
+          if (typeof config.key !== "string" || !/^phc_[A-Za-z0-9]+$/.test(config.key) || config.key === "phc_test_fixture") {
+            problems.push(`${name} analytics key is missing or invalid`);
+          }
+        } catch {
+          problems.push(`${name} tantalar-analytics meta tag is not valid JSON`);
+        }
+      }
+    }
+  }
+  if (!existsSync(join(distDir, "index.html")) || !existsSync(join(distDir, "404.html"))) {
+    problems.push("index.html or 404.html is missing");
+  } else if (expectedHost) {
+    const html = readFileSync(join(distDir, "index.html"), "utf8");
+    if (!/<meta\s+name="tantalar-analytics"\s+content="([^"]+)"/i.test(html)) {
+      problems.push("index.html is missing the tantalar-analytics meta tag");
+    }
+  }
   if (problems.length) fail(`The built site is not releasable:\n  - ${problems.join("\n  - ")}`);
   return expected;
 }
@@ -443,7 +473,8 @@ async function main(argv) {
     case "verify-dist": {
       const dist = option(args, "--dist"), release = option(args, "--release");
       if (!dist || !release) fail("verify-dist needs --dist and --release");
-      const identity = verifyDist(resolve(dist), resolve(release));
+      const analyticsHost = option(args, "--analytics-host");
+      const identity = verifyDist(resolve(dist), resolve(release), { analyticsHost });
       console.log(`Built docs carry ${identity.version}, app ${identity.appCommit}, docs ${identity.docsCommit}`);
       break;
     }

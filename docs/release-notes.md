@@ -5,6 +5,17 @@ Control → System → Updates shows these notes to people who have an older ver
 - One section for each version, newest first. `pnpm version:set` gives the section "Unreleased" its version.
 - One list in each section: "Changes". At most 6 points, only what a person notices. Each point is one short line of plain text and starts with its topic and a colon.
 
+## 0.1.0-alpha.20261230.1424 · 0.1.0 alpha.20261230.1424
+
+### Changes
+
+- Watching: Continue watching offers the next episode, and the player has buttons for the previous and next video.
+- Finding titles: search accepts small typing mistakes, and Discover has an Undo button after you add a title.
+- Downloads: each download shows the time left, the pause button is in front of the title, and daily use is a bar chart.
+- Your account: change your own username, and choose a profile picture from one clear album.
+- Server: a warning when it is too busy, a cleanup that waits for sleeping disks, and a history of versions and updates.
+- API keys and AI agents: a key can do more, but it can no longer delete downloaded files. Agents change nothing until you allow it.
+
 ## 0.1.0-alpha.20261229.1385 · 0.1.0 alpha.20261229.1385
 
 ### Changes

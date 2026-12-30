@@ -6,7 +6,7 @@ import { MantineProvider } from "@mantine/core";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api, type DownloadSpeed, type DownloadSpeedSample, type DownloadUsage as Usage } from "../src/api";
 import { dailyPoints, DownloadUsage, liveTicks, mergeSpeedSamples, speedLabel, speedPoints, usageDayLabel, usedPercent } from "../src/admin/DownloadUsage";
-import { byteTicks, monotonePath, segments } from "../src/admin/DownloadUsageChart";
+import { barPath, byteTicks, monotonePath, segments } from "../src/admin/DownloadUsageChart";
 
 const GB = 1_073_741_824;
 const usage: Usage = {
@@ -125,6 +125,11 @@ it("joins only neighbouring measurements, and the curve stays inside the measure
   expect(Math.max(...ys)).toBeLessThanOrEqual(100);
 });
 
+it("draws flat-bottom bars with top corners that never exceed the bar height or width", () => {
+  expect(barPath(10, 20, 24, 80)).toBe("M10,100V23Q10,20 13,20H31Q34,20 34,23V100Z");
+  expect(barPath(10, 99.6, 24, 0.4)).toBe("M10,100V99.6H34V100Z");
+});
+
 it("uses round 1024-based axis steps that cover the largest value", () => {
   const scale = byteTicks(14 * GB);
   expect(scale.unitLabel).toBe("GB");
@@ -165,18 +170,27 @@ it("inspects days with the pointer, a tap, a drag and the keyboard, and shows ea
   // The newest day is shown first. Today has no row, so it is a gap, not 0 B.
   expect(chart.getAttribute("aria-valuetext")).toBe(`${usageDayLabel("2026-12-16")}: No transfers recorded`);
   expect(chart.getAttribute("aria-valuenow")).toBe("6");
-  expect(screen.queryAllByTestId("usage-chart-run")).toHaveLength(0); // two single days: dots, no line
+  // Daily usage draws one bar per recorded day instead of disconnected dots, and leaves unrecorded days empty.
+  expect(chart.getAttribute("data-variant")).toBe("bar");
+  expect(screen.getAllByTestId("usage-chart-bar")).toHaveLength(2);
+  expect(screen.queryAllByTestId("usage-chart-run")).toHaveLength(0);
 
   chart.focus();
   await userEvent.keyboard("{Home}");
   expect(chart.getAttribute("aria-valuetext")).toBe(`${usageDayLabel("2026-12-10")}: No transfers recorded`);
+  expect(screen.getByTestId("usage-chart-slot")).toBeTruthy();
+  expect(screen.getAllByTestId("usage-chart-bar").every(bar => bar.hasAttribute("data-dimmed"))).toBe(true);
   await userEvent.keyboard("{ArrowRight}{ArrowRight}");
   expect(chart.getAttribute("aria-valuetext")).toBe(`${usageDayLabel("2026-12-12")}: 3.0 GB`);
   expect(readout.textContent).toContain("3.0 GB");
+  expect(screen.getAllByTestId("usage-chart-bar")[0]!.hasAttribute("data-active")).toBe(true);
+  expect(screen.getAllByTestId("usage-chart-bar")[1]!.hasAttribute("data-dimmed")).toBe(true);
   await userEvent.keyboard("{End}{ArrowLeft}");
   expect(chart.getAttribute("aria-valuetext")).toBe(`${usageDayLabel("2026-12-15")}: 14 GB`);
+  expect(screen.getAllByTestId("usage-chart-bar")[1]!.hasAttribute("data-active")).toBe(true);
   await userEvent.keyboard("{Escape}");
   expect(readout.hasAttribute("data-active")).toBe(false);
+  expect(screen.queryByTestId("usage-chart-slot")).toBeNull();
 
   // jsdom has no layout: the plot is 640 px wide by default; 7 days span the area after the axis labels.
   chart.getBoundingClientRect = () => ({ left: 0, top: 0, right: 640, bottom: 136, width: 640, height: 136, x: 0, y: 0, toJSON() {} });
@@ -210,8 +224,11 @@ it("inspects days with the pointer, a tap, a drag and the keyboard, and shows ea
   await userEvent.click(screen.getByRole("radio", { name: "30 days" }));
   const month = await screen.findByRole("slider", { name: "Received per day, Torrent peers, last 30 days" });
   expect(month.getAttribute("aria-valuemax")).toBe("29");
+  expect(month.getAttribute("data-variant")).toBe("bar");
+  expect(screen.getAllByTestId("usage-chart-bar")).toHaveLength(1);
   await userEvent.selectOptions(screen.getByRole("combobox", { name: "Provider" }), "all");
   const all = screen.getByRole("slider", { name: "Received per day, all providers, last 30 days" });
+  expect(screen.getAllByTestId("usage-chart-bar")).toHaveLength(3);
   all.focus();
   await userEvent.keyboard("{Home}{PageUp}");
   expect(all.getAttribute("aria-valuetext")).toBe(`${usageDayLabel("2026-11-24")}: No transfers recorded`);
@@ -221,6 +238,8 @@ it("inspects days with the pointer, a tap, a drag and the keyboard, and shows ea
   // Live: the speed poll answered once, so there is one measured point and no provider choice.
   await userEvent.click(screen.getByRole("radio", { name: "Live" }));
   const live = screen.getByRole("slider", { name: "Download speed and download disk used, last 5 minutes" });
+  expect(live.getAttribute("data-variant")).toBe("line");
+  expect(screen.queryAllByTestId("usage-chart-bar")).toHaveLength(0);
   expect(live.getAttribute("aria-valuetext")).toMatch(/: 3\.0 MB\/s, download disk used unavailable$/);
   expect(screen.queryByRole("combobox", { name: "Provider" })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Show table" }));

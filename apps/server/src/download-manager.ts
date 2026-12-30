@@ -1,7 +1,7 @@
 import { dirname } from "node:path";
 import { EventTypes, extractionFailureReason, isDownloadClientError, spaceWaitWarning, validateDownloadStatus } from "@tantalar/contracts";
 import { DownloadJobStore, importFailure, type Db } from "@tantalar/db";
-import type { DownloadActivity, DownloadArticles, DownloadAvailability, DownloadJobRecord } from "@tantalar/contracts";
+import type { DownloadActivity, DownloadArticles, DownloadAvailability, DownloadJobRecord, DownloadState } from "@tantalar/contracts";
 import type { Kysely } from "kysely";
 import type { CapabilityProvider, ServiceContainer } from "./container.js";
 import type { EventBus } from "./events.js";
@@ -168,6 +168,92 @@ export class DownloadActivities {
   }
 }
 
+const ETA_WINDOW_MS = 10_000;
+const ETA_STALE_MS = 15_000;
+const ETA_STALL_MS = 4_000;
+const ETA_MIN_SPAN_MS = 500;
+const ETA_MAX_MS = 99 * 24 * 3_600_000;
+
+interface EtaSample {
+  readonly at: number;
+  readonly bytes: number;
+  readonly retryCount: number;
+}
+
+/**
+ * Rolling download rate window per active job, in memory only. Computes a
+ * smoothed completion timestamp across sync ticks and drops stale or stalled
+ * windows automatically.
+ */
+export class DownloadEtaTracker {
+  readonly #windows = new Map<string, EtaSample[]>();
+  readonly #now: () => number;
+  readonly #wallNow: () => number;
+  constructor(now: () => number = () => performance.now(), wallNow: () => number = () => Date.now()) {
+    this.#now = now;
+    this.#wallNow = wallNow;
+  }
+
+  sample(
+    jobId: string,
+    input: {
+      readonly state: DownloadState;
+      readonly receivedBytes: number;
+      readonly sizeBytes: number;
+      readonly retryCount: number;
+      readonly hasActivity: boolean;
+    },
+  ): string | null {
+    if (
+      input.state !== "downloading"
+      || input.hasActivity
+      || !Number.isFinite(input.sizeBytes)
+      || !Number.isFinite(input.receivedBytes)
+      || input.sizeBytes <= 0
+      || input.receivedBytes >= input.sizeBytes
+    ) {
+      this.#windows.delete(jobId);
+      return null;
+    }
+    const now = this.#now();
+    const bytes = Math.max(0, input.receivedBytes);
+    const existing = this.#windows.get(jobId);
+    const last = existing?.[existing.length - 1];
+    const reset = !last
+      || last.retryCount !== input.retryCount
+      || bytes < last.bytes
+      || now - last.at > ETA_STALE_MS
+      || now < last.at;
+    let window = reset ? [] : existing!.filter((entry) => now - entry.at <= ETA_WINDOW_MS);
+    if (!reset && window.length === 0 && last) window = [last];
+    if (!window.length || now > window[window.length - 1]!.at) {
+      window.push({ at: now, bytes, retryCount: input.retryCount });
+    }
+    this.#windows.set(jobId, window);
+    const first = window[0]!;
+    const newest = window[window.length - 1]!;
+    const firstAtCurrent = window.find((entry) => entry.bytes === newest.bytes)!;
+    if (newest.at - firstAtCurrent.at >= ETA_STALL_MS) return null;
+    const elapsedMs = newest.at - first.at;
+    const deltaBytes = newest.bytes - first.bytes;
+    if (elapsedMs < ETA_MIN_SPAN_MS || deltaBytes <= 0) return null;
+    const remainingBytes = input.sizeBytes - bytes;
+    const remainingMs = (remainingBytes / deltaBytes) * elapsedMs;
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0 || remainingMs > ETA_MAX_MS) return null;
+    return new Date(this.#wallNow() + Math.round(remainingMs)).toISOString();
+  }
+
+  clear(jobId: string): void {
+    this.#windows.delete(jobId);
+  }
+
+  /** Forget jobs that left the active queue. */
+  keep(jobIds: Iterable<string>): void {
+    const active = new Set(jobIds);
+    for (const jobId of this.#windows.keys()) if (!active.has(jobId)) this.#windows.delete(jobId);
+  }
+}
+
 type QueueJobOwner = { kind: "sync" | "import" | "control"; released: Promise<void>; release: () => void };
 
 /**
@@ -179,7 +265,13 @@ type QueueJobOwner = { kind: "sync" | "import" | "control"; released: Promise<vo
  */
 export class QueueJobOwners {
   /** What each provider job does now, for Downloads. */
-  readonly activities = new DownloadActivities();
+  readonly activities: DownloadActivities;
+  /** Rolling ETA samples for active downloads. */
+  readonly eta: DownloadEtaTracker;
+  constructor(now?: () => number, wallNow?: () => number) {
+    this.activities = new DownloadActivities(now);
+    this.eta = new DownloadEtaTracker(now, wallNow);
+  }
   readonly #owners = new Map<string, QueueJobOwner>();
   #import: Promise<void> | null = null;
   /** Start order of the last import attempt per job, so a deferred job cannot starve the others. */
@@ -357,6 +449,7 @@ export async function syncDownloadJobs(
   // With shared owners, start at most one and let later ticks start the rest.
   claims.keepAttempts(active.map(job => job.jobId));
   claims.activities.keep(active.map(job => job.jobId));
+  claims.eta.keep(active.map(job => job.jobId));
   while (ready.size > 0 && !claims.importing) {
     const jobId = claims.nextImport([...ready.keys()])!;
     const provider = ready.get(jobId)!;
@@ -384,7 +477,8 @@ export async function syncDownloadJobs(
       return null;
     }
     if (!job.providerJobId) {
-      await jobs.updateProgress(job.jobId, { warning: "Legacy job has no provider identity." });
+      claims.eta.clear(job.jobId);
+      await jobs.updateProgress(job.jobId, { etaAt: null, warning: "Legacy job has no provider identity." });
       return null;
     }
     try {
@@ -396,13 +490,25 @@ export async function syncDownloadJobs(
       // An unbound client has no counters. Its zeros must not erase the last
       // progress the queue recorded before a restart.
       const unavailable = status.state === "failed" && !status.sizeBytes && !status.receivedBytes && !status.progressPercent;
+      const receivedBytes = status.receivedBytes ?? Math.round(status.sizeBytes * (status.progressPercent / 100));
+      // Only measure ETA from real transferred bytes; coarse whole-percent jumps produce wild estimates.
+      const etaAt = unavailable || status.receivedBytes === undefined
+        ? (claims.eta.clear(job.jobId), null)
+        : claims.eta.sample(job.jobId, {
+          state: status.state,
+          receivedBytes: status.receivedBytes,
+          sizeBytes: status.sizeBytes,
+          retryCount: job.retryCount,
+          hasActivity: Boolean(status.activity),
+        });
       const updated = await jobs.updateProgress(job.jobId, {
         state: status.state,
         ...(!unavailable ? {
           progressPercent: status.progressPercent,
           sizeBytes: status.sizeBytes,
-          receivedBytes: status.receivedBytes ?? Math.round(status.sizeBytes * (status.progressPercent / 100)),
+          receivedBytes,
         } : {}),
+        etaAt,
         ...(status.error ? { warning: "Download provider reported a failure." } : {}),
         // Core writes its own text from the checked numbers, never provider text.
         spaceWait: status.state === "queued" && status.spaceWait ? spaceWaitWarning(status.spaceWait) : null,
@@ -466,10 +572,11 @@ export async function syncDownloadJobs(
       return status.state === "completed" && !updated.importHandoffPath && onCompleted ? provider : null;
     } catch (error) {
       claims.activities.set(job.jobId, undefined);
+      claims.eta.clear(job.jobId);
       if (isUnknownDownload(error)) {
         // Keep the entry visible: a silent removal hid lost downloads from the user.
         if (job.state === "completed") {
-          await jobs.updateProgress(job.jobId, { warning: addedByHand(job)
+          await jobs.updateProgress(job.jobId, { etaAt: null, warning: addedByHand(job)
             ? `${NOT_IMPORTED_PREFIX} This download was added by hand, and the download client no longer reports it.`
             : LOST_COMPLETED_WARNING });
         } else {
@@ -484,7 +591,7 @@ export async function syncDownloadJobs(
         synced++;
         return null;
       }
-      await jobs.updateProgress(job.jobId, { warning: "Download provider status unavailable." });
+      await jobs.updateProgress(job.jobId, { etaAt: null, warning: "Download provider status unavailable." });
       return null;
     }
   }

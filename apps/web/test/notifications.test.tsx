@@ -483,4 +483,57 @@ describe("notification system", () => {
     await act(async () => finish({ saved: true }));
     expect(apiMock.saveNotification).toHaveBeenCalledTimes(1);
   });
+
+  it("maps system load transitions with safe allowlisted copy and respects the system toggle", () => {
+    const high = noticeForLiveEvent({
+      eventId: "event-load-high",
+      type: "dev.tantalar.event.system.load.changed",
+      occurredAt: "2026-01-01T00:00:00.000Z",
+      producer: "core",
+      payload: { level: "high", previous: "normal", reasons: ["cpu_load", "io_wait", "unknown_raw"], summary: "never leaked" },
+    }, DEFAULT_NOTIFICATION_PREFERENCES);
+    expect(high).toMatchObject({
+      severity: "warning",
+      title: "High system load",
+      message: "High CPU load and disk wait. Playback and downloads may slow down.",
+      route: { name: "admin", area: "system", child: "health" },
+      actionLabel: "Open Diagnostics",
+    });
+    expect(JSON.stringify(high)).not.toContain("never leaked");
+
+    const critical = noticeForLiveEvent({
+      eventId: "event-load-critical",
+      type: "dev.tantalar.event.system.load.changed",
+      occurredAt: "2026-01-01T00:01:00.000Z",
+      producer: "core",
+      payload: { level: "critical", previous: "high", reasons: ["event_loop"] },
+    }, DEFAULT_NOTIFICATION_PREFERENCES);
+    expect(critical).toMatchObject({
+      severity: "error",
+      title: "Server overloaded",
+      message: "Severe server pause. Playback may stall until load drops.",
+    });
+
+    const recovered = noticeForLiveEvent({
+      eventId: "event-load-normal",
+      type: "dev.tantalar.event.system.load.changed",
+      occurredAt: "2026-01-01T00:05:00.000Z",
+      producer: "core",
+      payload: { level: "normal", previous: "critical", reasons: [] },
+    }, DEFAULT_NOTIFICATION_PREFERENCES);
+    expect(recovered).toMatchObject({
+      severity: "success",
+      title: "System load recovered",
+      message: "Server load is back to normal.",
+    });
+
+    const disabled = noticeForLiveEvent({
+      eventId: "event-load-off",
+      type: "dev.tantalar.event.system.load.changed",
+      occurredAt: "2026-01-01T00:06:00.000Z",
+      producer: "core",
+      payload: { level: "high", previous: "normal", reasons: ["cpu_load"] },
+    }, { ...DEFAULT_NOTIFICATION_PREFERENCES, events: { ...DEFAULT_NOTIFICATION_PREFERENCES.events, system: false } });
+    expect(disabled).toBeNull();
+  });
 });

@@ -140,6 +140,7 @@ const NotificationsPreferences = Type.Object({
     plugins: Type.Optional(Type.Boolean()),
     vpn: Type.Optional(Type.Boolean()),
     indexers: Type.Optional(Type.Boolean()),
+    system: Type.Optional(Type.Boolean()),
   }, { additionalProperties: false })),
 }, { additionalProperties: false });
 const PreferencesBody = Type.Object({
@@ -350,8 +351,6 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
     const admin = await requireAdmin(request, reply);
     if (!admin) return;
     const body = request.body as { username: string; password: string; role: Role };
-    const [existing] = await deps.db.selectFrom("users").select("id").where("username", "=", body.username).execute();
-    if (existing) return reply.code(409).send({ error: "username already exists" });
     const id = await deps.auth.createUser(body.username, body.password, body.role);
     const actor = await deps.db.selectFrom("users").select("username").where("id", "=", admin.userId).executeTakeFirst();
     await deps.db.insertInto("audit_log").values({

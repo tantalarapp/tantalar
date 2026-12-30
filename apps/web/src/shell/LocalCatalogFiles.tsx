@@ -4,8 +4,9 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, useContext, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "@mantine/hooks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Group, Loader, Progress, SegmentedControl, Stack, Text } from "@mantine/core";
+import { Alert, Button, Group, Loader, Progress, Stack, Text } from "@mantine/core";
 import { api, type CatalogItem, type CatalogRematchStatus, type ManagedMatchSummary } from "../api";
+import { SegmentedSwitch } from "../components/SegmentedSwitch";
 import { VersionBadge } from "../components/VersionBadge";
 import { describeCatalogPath, IdentifyFileForm, identifyTargetFromPath } from "./IdentifyFile";
 import { SeriesGroupScope, unmatchedGroupBlock, useSeriesGroup } from "../media/SeriesGroupMatch";
@@ -139,7 +140,7 @@ export function LocalCatalogFiles({ summary, view = "unmatched", onViewChange, a
       <Group gap="sm">{files.error.message}<Button size="xs" variant="default" loading={files.isFetching} onClick={() => void files.refetch()}>Retry</Button></Group>
     </Alert> : null}
     {/* Its own row, so the grid toolbar keeps one row on a desktop. */}
-    <SegmentedControl aria-label="Files to show" className="local-files__views" fullWidth={narrow} value={view} data={VIEWS} onChange={value => { if (isMatchingView(value)) onViewChange?.(value); }} />
+    <SegmentedSwitch aria-label="Files to show" className="local-files__views" fullWidth={narrow} value={view} data={VIEWS} onChange={value => { if (isMatchingView(value)) onViewChange?.(value); }} />
     <MatchActionContext.Provider value={action}>
     <DenseGrid testId="local-files-grid" ariaLabel="local files" data={files.data?.items ?? []} total={files.data?.total ?? 0} onQueryChange={setExplorer} loading={files.isFetching} defaultView="list"
       paginationResetKey={view}
@@ -284,7 +285,7 @@ export function MatchFile({ file, initialSingle, onClose, onMatched }: { file: C
       <Text size="sm" c="dimmed" role="status">Looking for other unmatched episodes of this show…</Text>
       <Button size="xs" variant="default" onClick={() => setChoice("only")}>Match only this file</Button>
     </Group> : null}
-    {canChoose ? <SegmentedControl fullWidth value={mode} onChange={value => { setChoice(value as "show" | "file"); setError(""); }}
+    {canChoose ? <SegmentedSwitch fullWidth value={mode} onChange={value => { setChoice(value as "show" | "file"); setError(""); }}
       aria-label="What to match"
       data={[{ value: "show", label: `All ${list.length} files` }, { value: "file", label: "This file only" }]} /> : null}
     {mode === "file" && offerShow && blocked ? <Text size="sm" c="dimmed">{blocked.replace("Match the files one at a time.", "Only this file can be matched here.")}</Text> : null}

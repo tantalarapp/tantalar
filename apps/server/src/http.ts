@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { Type } from "@sinclair/typebox";
 import { userAvatar } from "./user-avatar.js";
 import { AuthService, API_KEY_PREFIX } from "./auth.js";
+import { getInternalApiKey, installInternalApiKeyBridge } from "./internal-api-key.js";
 import { compressAnswers } from "./compress-answers.js";
 import type { EventBus } from "./events.js";
 import type { Supervisor } from "./supervisor.js";
@@ -28,6 +29,7 @@ import { registerAdminRoutes, runStorageCheck, type AdminDeps, type StorageCheck
 import { registerLibraryRoutes, type LibraryDeps } from "./library-routes.js";
 import { registerIndexerRoutes, type IndexerDeps } from "./indexer-routes.js";
 import { getLibraryAccess, registerOpsRoutes, type OpsDeps } from "./ops-routes.js";
+import type { SystemLoadMonitor } from "./system-load.js";
 import { catalogQuality, createMovieMetadataService } from "./movie-metadata.js";
 import { VersionProfiles } from "./version-profiles.js";
 import { registerNamingRoutes, type NamingDeps } from "./naming-routes.js";
@@ -82,6 +84,8 @@ export interface ServerDeps {
   storageCheck?: StorageCheck;
   /** Private remote access gate. Control refuses every registered proxy before any other handler. */
   remote?: RemoteAccess;
+  /** Host system load monitor for diagnostics, player status and live alerts. */
+  systemLoad?: Pick<SystemLoadMonitor, "snapshot" | "publicStatus">;
 }
 
 /** Fixed text: the setup draft never stores the storage check's own words. */
@@ -100,6 +104,10 @@ const LoginBody = Type.Object({
   username: Type.String(),
   password: Type.String(),
   rememberMe: Type.Optional(Type.Boolean()),
+});
+const ChangeUsernameBody = Type.Object({
+  currentUsername: Type.String(),
+  newUsername: Type.String({ minLength: 1, maxLength: 64 }),
 });
 const ChangePasswordBody = Type.Object({
   currentPassword: Type.String({ minLength: 1 }),
@@ -124,6 +132,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // First hook on the root instance: it runs before static files, bootstrap,
   // onboarding, authentication, every route module and WebSocket upgrades.
   deps.remote?.install(app, "control");
+  installInternalApiKeyBridge(app, new Set(deps.remote?.policy.proxies.map((proxy) => proxy.address) ?? []));
   compressAnswers(app);
   const version = getVersionMetadata();
   const movieMetadata = createMovieMetadataService(deps.container, deps.db);
@@ -138,13 +147,20 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     request: any,
     requiredScope?: string,
   ): Promise<AuthContext | "forbidden" | null> => {
+    if (!request.cookies?.["tantalar_session"]) {
+      const internalKey = getInternalApiKey(request);
+      if (internalKey) {
+        if (requiredScope && !internalKey.scopes.includes(requiredScope)) return "forbidden";
+        return { kind: "apiKey", scopes: internalKey.scopes, userId: internalKey.id };
+      }
+    }
     const token = bearerToken(request.headers?.authorization);
     if (token && token.startsWith(API_KEY_PREFIX)) {
       const key = await deps.auth.verifyApiKey(token);
       if (!key) return null;
       // Valid key but missing the route's required scope → explicit 403.
       if (requiredScope && !key.scopes.includes(requiredScope)) return "forbidden";
-      return { kind: "apiKey", scopes: key.scopes };
+      return { kind: "apiKey", scopes: key.scopes, userId: key.id };
     }
     const sessionToken: string | undefined = token ?? request.cookies?.["tantalar_session"];
     if (!sessionToken) return null;
@@ -196,6 +212,20 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   app.get("/healthz", async () => ({ ok: true, version }));
+  app.get("/api/v1/system/load", async (request: any, reply: any) => {
+    const auth = await requireAuth(reply, request);
+    if (!auth) return;
+    if (auth.kind === "apiKey" && !auth.scopes.includes("operations.read") && !auth.scopes.includes("serving.read")) {
+      return reply.code(403).send({ error: "insufficient scope" });
+    }
+    return deps.systemLoad?.publicStatus() ?? {
+      level: "normal",
+      overloaded: false,
+      reasons: [],
+      summary: "System load is normal.",
+      updatedAt: new Date().toISOString(),
+    };
+  });
   app.get("/readyz", async (_req: any, reply: any) => {
     if (deps.ready()) return { ok: true, version };
     const detail = deps.readiness?.();
@@ -480,7 +510,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return { ok: true };
   });
 
-  // Self-service account security. Both routes act only on the account of the
+  // Self-service account security. These routes act only on the account of the
   // browser session, so there is no user ID to pass and no administrator bypass.
   const ownSession = async (request: any, reply: any): Promise<{ token: string; userId: string; username: string } | null> => {
     const token: string | undefined = request.cookies?.["tantalar_session"];
@@ -494,6 +524,25 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const user = await deps.db!.selectFrom("users").select("username").where("id", "=", session.userId).executeTakeFirstOrThrow();
     return { token, userId: session.userId, username: user.username };
   };
+
+  app.post("/api/v1/auth/username", async (request, reply) => {
+    const own = await ownSession(request, reply);
+    if (!own) return;
+    // Check the raw values before any schema coercion can turn a non-string into a login name.
+    const body = request.body as { currentUsername?: unknown; newUsername?: unknown } | null;
+    const username = typeof body?.newUsername === "string" ? body.newUsername.trim() : "";
+    if (typeof body?.currentUsername !== "string" || !username || username.length > 64
+      || /[\p{Cc}\p{Cs}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}]/u.test(username)) {
+      return reply.code(400).send({ error: "Enter a username with 1 to 64 visible characters." });
+    }
+    if (username.normalize("NFKC").toLowerCase() === "system") return reply.code(400).send({ error: "That username is reserved." });
+    if (body.currentUsername !== own.username) return reply.code(409).send({ error: "Your username changed. Reload the page and try again." });
+    if (username === own.username) return reply.code(400).send({ error: "Choose a different username." });
+    const result = await deps.auth.changeUsername(own, username, request.ip);
+    if (result === "taken") return reply.code(409).send({ error: "That username is already in use.", code: "username_taken" });
+    if (result === "conflict") return reply.code(409).send({ error: "Your account changed. Reload the page and try again." });
+    return { username };
+  });
 
   app.post("/api/v1/auth/password", { schema: { body: ChangePasswordBody } }, async (request: any, reply: any) => {
     const own = await ownSession(request, reply);
@@ -622,6 +671,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const shared = servingDeps();
     registerServingRoutes(app, {
       ...shared,
+      ...(deps.systemLoad ? { systemLoad: () => deps.systemLoad!.publicStatus() } : {}),
       browserSession: key => deps.auth.sessionByKey(key),
       versionNames: async () => deps.db
         ? Object.fromEntries((await new VersionProfiles(deps.db).list()).map(profile => [profile.id, profile.name]))
@@ -657,15 +707,28 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     if (!csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
     const capability: string = request.params?.["capability"] ?? "";
     const pluginId: string = request.params?.["id"] ?? "";
+    // Core-internal bridge and credential capabilities are never invocable via the generic HTTP route.
+    if (
+      capability.startsWith("dev.tantalar.capability.mcp.")
+      || capability === "dev.tantalar.capability.auth.introspection"
+      || capability === "dev.tantalar.capability.secret.resolve"
+      || capability === "dev.tantalar.capability.vpn.network-control"
+    ) {
+      return reply.code(403).send({ error: "capability cannot be invoked directly" });
+    }
     let provider;
     try {
       provider = deps.container.resolveProvider(capability, pluginId);
     } catch (err) {
       return reply.code(503).send({ error: (err as Error).message });
     }
+    const rawBody = (request.body && typeof request.body === "object" && !Array.isArray(request.body))
+      ? { ...(request.body as Record<string, unknown>) }
+      : {};
+    delete rawBody.requesterPluginId;
     const result = await provider.invoke(
       request.params?.["operation"] ?? "",
-      (request.body as Record<string, unknown>) ?? {},
+      rawBody,
     );
     return { result };
   });
@@ -701,18 +764,80 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // Same guard chain as admin: authenticated, admin-only for mutations,
   // CSRF on cookie mutations. A viewer reads only the granted libraries.
   if (deps.library) {
-    registerLibraryRoutes(app, {
-      service: deps.library,
-      // Reads: any signed-in user; no API key scope covers libraries. Mutations: admin + CSRF.
-      requireUser: async (request: any, reply: any) => {
-        const auth = await requireAuth(reply, request);
-        if (!auth) return null;
-        if (auth.kind !== "session") {
+    const requireLibraryScope = async (
+      request: any,
+      reply: any,
+      scope: "library.read" | "library.write",
+    ): Promise<{ userId: string; role: string; isApiKey: boolean } | null> => {
+      // A browser session cookie decides first: a viewer cookie cannot escalate with an API key,
+      // and cookie-authenticated mutations always require a valid CSRF token even if an Authorization header is sent.
+      if (request.cookies?.["tantalar_session"]) {
+        const session = await deps.auth.getSession(request.cookies["tantalar_session"]);
+        if (!session) {
+          await reply.code(401).send({ error: "unauthorized" });
+          return null;
+        }
+        if (session.role !== "admin") {
+          await reply.code(403).send({ error: "administrator access required" });
+          return null;
+        }
+        if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method ?? "")) {
+          const rawCsrf = request.headers?.["x-csrf-token"];
+          const headerToken = Array.isArray(rawCsrf) ? String(rawCsrf[0]) : typeof rawCsrf === "string" ? rawCsrf : undefined;
+          if (!AuthService.verifyCsrf(request.cookies?.["tantalar_csrf"], headerToken)) {
+            await reply.code(403).send({ error: "csrf required" });
+            return null;
+          }
+        }
+        return { userId: session.userId, role: "admin", isApiKey: false };
+      }
+      const internalKey = getInternalApiKey(request);
+      if (internalKey) {
+        if (!internalKey.scopes.includes(scope)) {
           await reply.code(403).send({ error: "insufficient scope" });
           return null;
         }
-        return { userId: auth.userId ?? "", role: auth.role ?? "viewer" };
+        return { userId: internalKey.id, role: "apiKey", isApiKey: true };
+      }
+      const token = bearerToken(request.headers?.authorization);
+      if (token && token.startsWith(API_KEY_PREFIX)) {
+        const key = await deps.auth.verifyApiKey(token);
+        if (!key) {
+          await reply.code(401).send({ error: "unauthorized" });
+          return null;
+        }
+        if (!key.scopes.includes(scope)) {
+          await reply.code(403).send({ error: "insufficient scope" });
+          return null;
+        }
+        return { userId: key.id, role: "apiKey", isApiKey: true };
+      }
+      const auth = await requireAuth(reply, request);
+      if (!auth) return null;
+      if (auth.kind !== "session" || auth.role !== "admin") {
+        await reply.code(403).send({ error: "administrator access required" });
+        return null;
+      }
+      return { userId: auth.userId ?? "", role: "admin", isApiKey: false };
+    };
+    registerLibraryRoutes(app, {
+      service: deps.library,
+      // Reads: signed-in users, or an API key with library.read (no folder paths).
+      requireUser: async (request: any, reply: any) => {
+        if (request.cookies?.["tantalar_session"]) {
+          const session = await deps.auth.getSession(request.cookies["tantalar_session"]);
+          if (!session) {
+            await reply.code(401).send({ error: "unauthorized" });
+            return null;
+          }
+          return { userId: session.userId, role: session.role };
+        }
+        const auth = await requireAuth(reply, request, "library.read");
+        if (!auth) return null;
+        if (auth.kind === "apiKey") return { userId: auth.userId ?? "", role: "apiKey", isApiKey: true };
+        return { userId: auth.userId ?? "", role: auth.role ?? "viewer", isApiKey: false };
       },
+      requireLibraryScope,
       grantedLibraries: async userId => deps.db ? getLibraryAccess(deps.db, userId) : [],
       requireAdmin: async (request: any, reply: any) => {
         const auth = await requireAuth(reply, request);
@@ -728,8 +853,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       audit: async (userId, action, libraryId, detail) => {
         if (!deps.db) return;
         const user = await deps.db.selectFrom("users").select("username").where("id", "=", userId).executeTakeFirst();
+        const key = user ? null : await deps.db.selectFrom("api_keys").select("name").where("id", "=", userId).executeTakeFirst();
         await deps.db.insertInto("audit_log").values({
-          id: uuidv7(), actorUserId: userId, actorUsername: user?.username ?? null, action,
+          id: uuidv7(), actorUserId: userId, actorUsername: user?.username ?? (key ? `API key: ${key.name}` : null), action,
           targetType: "library", targetId: libraryId, detail: JSON.stringify(detail), occurredAt: new Date().toISOString(),
         }).execute();
       },
@@ -794,7 +920,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // ---- Operations surface ----
   // Same guard chain as admin: authenticated, admin-only mutations with CSRF.
   if (deps.ops) {
-    registerOpsRoutes(app, { ...deps.ops, ...(deps.library ? { library: deps.library } : {}) }, movieMetadata);
+    registerOpsRoutes(app, {
+      ...deps.ops,
+      ...(deps.library ? { library: deps.library } : {}),
+      ...(deps.systemLoad && !deps.ops.systemLoad ? { systemLoad: deps.systemLoad } : {}),
+    }, movieMetadata);
   }
 
   // Web UI (architecture §4): in production the built SPA under apps/web/dist
@@ -850,6 +980,18 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         },
       },
       "/api/v1/auth/logout": { post: { responses: { "200": { description: "logged out" }, "403": { description: "csrf required" } } } },
+      "/api/v1/auth/username": {
+        post: {
+          requestBody: { content: { "application/json": { schema: ChangeUsernameBody } } },
+          responses: {
+            "200": { description: "own username changed; existing sessions stay signed in" },
+            "400": { description: "invalid or unchanged username" },
+            "401": { description: "unauthorized" },
+            "403": { description: "csrf required" },
+            "409": { description: "username taken or account changed" },
+          },
+        },
+      },
       "/api/v1/auth/password": {
         post: {
           requestBody: { content: { "application/json": { schema: ChangePasswordBody } } },

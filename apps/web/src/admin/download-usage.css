@@ -272,7 +272,7 @@
   overflow: hidden;
   border-radius: calc(var(--tantalar-radius-md, 8px) - 4px);
   cursor: crosshair;
-  /* Vertical swipes still scroll the page; horizontal drags inspect the line. */
+  /* Vertical swipes still scroll the page; horizontal drags inspect the chart. */
   touch-action: pan-y;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
@@ -280,6 +280,10 @@
 
 @media (max-width: 35em) {
   .tantalar-usage-chart__plot { height: 7.5rem; }
+}
+
+.tantalar-usage-chart__plot[data-variant="bar"] {
+  cursor: pointer;
 }
 
 .tantalar-usage-chart__plot:focus-visible {
@@ -308,6 +312,35 @@
   fill: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+}
+
+.tantalar-usage-chart__x[data-active] {
+  fill: var(--tantalar-color-text, #eef0f6);
+  font-weight: 500;
+}
+
+.tantalar-usage-chart__slot {
+  fill: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 9%, transparent);
+}
+
+.tantalar-usage-chart__column {
+  fill: var(--tantalar-color-primary, #7aa2f7);
+  fill-opacity: 0.85;
+  transition: fill-opacity 120ms ease;
+}
+
+.tantalar-usage-chart__column[data-active] {
+  fill-opacity: 1;
+}
+
+.tantalar-usage-chart__column[data-dimmed] {
+  fill-opacity: 0.35;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-usage-chart__column {
+    transition: none;
+  }
 }
 
 .tantalar-usage-chart__fill-top {

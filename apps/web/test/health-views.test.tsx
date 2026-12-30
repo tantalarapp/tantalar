@@ -140,7 +140,7 @@ describe("Control overview", () => {
       { jobId: "copy", title: "Elf.Me.2023", status: "importing", importProgress: { phase: "copying", bytes: 42, totalBytes: 100, bytesPerSecond: 50 } },
     ] } });
     mount(<OverviewDashboard onNavigate={vi.fn()} />);
-    expect((await screen.findByTestId("overview-import-copy")).textContent).toContain("Copying · 42%");
+    expect((await screen.findByTestId("overview-import-copy")).textContent).toContain("Copying · 42% · 2 s left");
     expect(await screen.findByText(/Nightly backup/)).toBeTruthy();
     expect(within(screen.getByTestId("overview-recent-activity")).getByText("Imported")).toBeTruthy();
   });
@@ -800,5 +800,82 @@ describe("Database storage in System health", () => {
     fireEvent.click(screen.getByRole("button", { name: "Refresh checks" }));
     await waitFor(() => expect(apiMock.diagnostics).toHaveBeenCalledTimes(2));
     expect(apiMock.storageCheck).not.toHaveBeenCalled();
+  });
+
+  it("highlights sustained high system load, disk wait and server stalls in Diagnostics", async () => {
+    apiMock.diagnostics.mockResolvedValue({
+      ...healthyReport,
+      resources: {
+        ...healthyReport.resources,
+        host: {
+          ...healthyReport.resources.host,
+          loadAverage: [24.5, 20.1, 15.0],
+          load: {
+            level: "critical",
+            reasons: ["cpu_load", "io_wait", "event_loop"],
+            cpuUsagePercent: 95,
+            load1m: 24.5,
+            load5m: 20.1,
+            load15m: 15.0,
+            cpuCount: 8,
+            loadPerCpu: 3.06,
+            ioWaitPercent: 54,
+            memoryUsedPercent: 72,
+            memoryAvailableBytes: 4_294_967_296,
+            memoryTotalBytes: 16_000_000_000,
+            eventLoopLagMs: 12_000,
+            summary: "CPU at 95%, disk wait at 54% and server paused for 12.0s.",
+            since: "2026-08-25T00:00:00.000Z",
+            updatedAt: "2026-08-25T00:01:00.000Z",
+          },
+        },
+      },
+    });
+    mount(<SystemHealthDashboard onNavigate={vi.fn()} />);
+    await screen.findByTestId("system-health-dashboard");
+    expect(within(screen.getByTestId("health-toolbar")).getByText("Needs attention")).toBeTruthy();
+    expect(within(screen.getAllByTestId("health-problem-row")[0]!).getByText("Server is severely overloaded")).toBeTruthy();
+    expect(screen.getByText("CPU usage")).toBeTruthy();
+    expect(screen.getByText("95%")).toBeTruthy();
+    expect(screen.getByText("8 CPUs · Overloaded")).toBeTruthy();
+    expect(screen.getByText("Disk wait")).toBeTruthy();
+    expect(screen.getByText("54%")).toBeTruthy();
+    expect(screen.getByText("Server responsiveness")).toBeTruthy();
+    expect(screen.getByText("12.0s pause")).toBeTruthy();
+  });
+
+  it("keeps Disk wait healthy on a transient sample while server load level is normal", async () => {
+    apiMock.diagnostics.mockResolvedValue({
+      ...healthyReport,
+      resources: {
+        ...healthyReport.resources,
+        host: {
+          ...healthyReport.resources.host,
+          load: {
+            level: "normal",
+            reasons: [],
+            load1m: 1.5,
+            load5m: 1.2,
+            load15m: 1.0,
+            cpuCount: 8,
+            loadPerCpu: 0.19,
+            ioWaitPercent: 52,
+            memoryUsedPercent: 55,
+            memoryAvailableBytes: 7_200_000_000,
+            memoryTotalBytes: 16_000_000_000,
+            eventLoopLagMs: 12,
+            summary: "System load is normal.",
+            since: null,
+            updatedAt: "2026-08-25T00:01:00.000Z",
+          },
+        },
+      },
+    });
+    mount(<SystemHealthDashboard onNavigate={vi.fn()} />);
+    await screen.findByTestId("system-health-dashboard");
+    const diskWaitValue = screen.getByText("52%");
+    expect(diskWaitValue.className).not.toContain("health-status--blocked");
+    expect(diskWaitValue.className).not.toContain("health-status--degraded");
+    expect(within(screen.getByTestId("health-toolbar")).getByText("Healthy")).toBeTruthy();
   });
 });

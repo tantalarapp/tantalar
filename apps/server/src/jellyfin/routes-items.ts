@@ -1,7 +1,8 @@
 /** Jellyfin browse, detail, search and home-row routes. */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { CatalogNode, EpisodeNode, MovieNode } from "./catalog.js";
-import { searchMatcher } from "../collection-page.js";
+import { foldText, searchMatcher } from "../collection-page.js";
+import { fuzzyMatch, prepareFuzzy } from "../fuzzy-search.js";
 import { registerEmbyItemRoutes } from "./emby.js";
 import { baseItemDto, imageTags, itemName, mediaSources, queryResult, sortName, titleSortKey, type DtoContext } from "./dto.js";
 import { normalizeJellyfinId } from "./ids.js";
@@ -466,10 +467,22 @@ export function registerItemRoutes(app: FastifyInstance, context: JellyfinRouteC
       .filter((node) => node.type === "Movie" || node.type === "Series" || node.type === "Episode")
       .filter((node) => include.size === 0 || include.has(node.type.toLowerCase()));
     await ctx.catalog.ensureEnriched(candidates, { includeEpisodes: candidates.some((node) => node.type === "Episode") });
-    const matches = candidates
+    let matches = candidates
       .filter((node) => found(itemName(ctx, node)))
-      .map((node) => ({ node, sort: titleSortKey(itemName(ctx, node)) }))
+      .map((node) => ({ node, sort: titleSortKey(itemName(ctx, node)), rank: 0 }))
       .sort((a, b) => a.sort.localeCompare(b.sort));
+    if (matches.length === 0) {
+      const fuzzy = prepareFuzzy(term);
+      if (fuzzy) {
+        matches = candidates
+          .flatMap((node) => {
+            const name = itemName(ctx, node);
+            const hit = fuzzyMatch(fuzzy, foldText(name.toLocaleLowerCase()));
+            return hit ? [{ node, sort: titleSortKey(name), rank: hit.distance * 4 + hit.position }] : [];
+          })
+          .sort((a, b) => a.rank - b.rank || a.sort.localeCompare(b.sort));
+      }
+    }
     const start = int(queryParam(request, "startIndex"), 0, Number.MAX_SAFE_INTEGER);
     const limit = int(queryParam(request, "limit"), 20, 200);
     const hints = matches.slice(start, start + limit).map(({ node }) => {

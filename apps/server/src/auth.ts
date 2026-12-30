@@ -59,14 +59,27 @@ export class AuthService {
     this.#rememberMeTtlSeconds = rememberMeTtlSeconds;
   }
 
+  /** Use the same account write lock as bootstrap. Two requests must not claim
+   * different spellings of the same name between the check and the write. */
+  async #usernameTaken(trx: Kysely<Db>, username: string, exceptId?: string): Promise<boolean> {
+    await trx.updateTable("bootstrap_lock").set({ touchedAt: new Date().toISOString() }).where("id", "=", "global").execute();
+    // Remote sign-in groups trimmed, lower-case names. SQLite lower() is ASCII-only.
+    const key = (name: string) => name.trim().toLowerCase().normalize("NFKC");
+    const requested = key(username);
+    const users = await trx.selectFrom("users").select(["id", "username"]).execute();
+    return users.some(user => user.id !== exceptId && key(user.username) === requested);
+  }
+
   async createUser(username: string, password: string, role: Role): Promise<string> {
     if (password.length < 8) throw new Error("password must be at least 8 characters");
     const id = uuidv7();
     const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
-    await this.#db
-      .insertInto("users")
-      .values({ id, username, passwordHash, role, active: 1, createdAt: new Date().toISOString() })
-      .execute();
+    await this.#db.transaction().execute(async trx => {
+      if (await this.#usernameTaken(trx, username)) throw Object.assign(new Error("That username is already in use."), { statusCode: 409 });
+      await trx.insertInto("users")
+        .values({ id, username, passwordHash, role, active: 1, createdAt: new Date().toISOString() })
+        .execute();
+    });
     return id;
   }
 
@@ -155,12 +168,12 @@ export class AuthService {
 
   /**
    * Create a session for a verified password. Locks the user row and proves
-   * that the verified hash and active flag still match, so an in-flight sign-in
-   * cannot outlive a concurrent password change, reset or deactivation. Same
+   * that the username, hash and active flag still match, so an in-flight sign-in
+   * cannot outlive a concurrent rename, password change, reset or deactivation. Same
    * guard as DeviceTokenService.authenticateByName. Null when they changed.
    */
   async createVerifiedSession(
-    verified: { userId: string; passwordHash: string },
+    verified: { userId: string; username: string; passwordHash: string },
     options?: { rememberMe?: boolean },
   ): Promise<NewSession | null> {
     return this.#db.transaction().execute(async (trx) => {
@@ -168,6 +181,7 @@ export class AuthService {
         .updateTable("users")
         .set({ active: 1 })
         .where("id", "=", verified.userId)
+        .where("username", "=", verified.username)
         .where("active", "=", 1)
         .where("passwordHash", "=", verified.passwordHash)
         .executeTakeFirst();
@@ -288,6 +302,34 @@ export class AuthService {
     return { id: row.id, name: row.name, scopes };
   }
 
+  /**
+   * Look up an active, unrevoked, unexpired API key by ID. Used by core
+   * capability bridges to re-verify scopes without passing raw secrets.
+   */
+  async getApiKeyById(
+    id: string,
+    requiredScope?: string,
+  ): Promise<ApiKeyRecord | null> {
+    if (!id) return null;
+    const [row] = await this.#db
+      .selectFrom("api_keys")
+      .selectAll()
+      .where("id", "=", id)
+      .execute();
+    if (!row || row.revokedAt !== null) return null;
+    if (row.expiresAt !== null && row.expiresAt !== undefined && new Date(row.expiresAt).getTime() < Date.now()) {
+      return null;
+    }
+    let scopes: string[];
+    try {
+      scopes = JSON.parse(row.scopes) as string[];
+    } catch {
+      return null;
+    }
+    if (requiredScope && !scopes.includes(requiredScope)) return null;
+    return { id: row.id, name: row.name, scopes };
+  }
+
   /** False when no active key has this ID. */
   async revokeApiKey(id: string): Promise<boolean> {
     const result = await this.#db
@@ -300,6 +342,32 @@ export class AuthService {
   }
 
   // ---- User management -------------------------------------------------
+
+  /** Rename the signed-in user and keep sessions and device tokens tied to their ID. */
+  async changeUsername(
+    own: { userId: string; username: string; token: string },
+    username: string,
+    ip: string,
+  ): Promise<"changed" | "taken" | "conflict"> {
+    return this.#db.transaction().execute(async trx => {
+      if (await this.#usernameTaken(trx, username, own.userId)) return "taken";
+      const now = new Date().toISOString();
+      const result = await trx.updateTable("users").set({ username })
+        .where("id", "=", own.userId)
+        .where("username", "=", own.username)
+        .where("active", "=", 1)
+        .where("id", "in", trx.selectFrom("sessions").select("userId")
+          .where("tokenHash", "=", sha256(own.token)).where("expiresAt", ">", now))
+        .executeTakeFirst();
+      if (result.numUpdatedRows === 0n) return "conflict";
+      await trx.insertInto("audit_log").values({
+        id: uuidv7(), actorUserId: own.userId, actorUsername: own.username,
+        action: "auth.username.changed", targetType: "user", targetId: own.userId,
+        detail: JSON.stringify({ username, ip }), occurredAt: now,
+      }).execute();
+      return "changed";
+    });
+  }
 
   /** Count of active administrators — the last-admin safeguard input. */
   async countActiveAdmins(): Promise<number> {

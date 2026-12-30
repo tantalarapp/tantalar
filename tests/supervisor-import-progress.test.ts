@@ -223,13 +223,21 @@ describe("importer progress and idle timeout", () => {
     expect(result.error?.message).toMatch(/without progress/);
 
     // Other importer operations keep their 10 second bound and ignore progress.
-    const configure = track(invoke("configure-roots", {}));
-    const configureCall = await waitForCall(proc, 2);
+    const other = track(invoke("list-schemes", {}));
+    const otherCall = await waitForCall(proc, 2);
     await vi.advanceTimersByTimeAsync(9_000);
-    proc.progress(configureCall.id, "copying", 1, 10);
+    proc.progress(otherCall.id, "copying", 1, 10);
     await flush();
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(configure.error?.message).toMatch(/timed out/);
+    expect(other.error?.message).toMatch(/timed out/);
+
+    // The folders of the libraries can be on sleeping disks.
+    const roots = track(invoke("configure-roots", {}));
+    await waitForCall(proc, 3);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(roots.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(roots.error?.message).toMatch(/timed out/);
   });
 
   it("gives the copy of a duplicate to a recycle folder on another disk the time of an import", async () => {
@@ -245,6 +253,17 @@ describe("importer progress and idle timeout", () => {
     proc.reply(call.id, { value: { recycled: true } });
     await flush();
     expect(result.value).toEqual({ recycled: true });
+  });
+
+  it.each(["recycle-preview", "recycle-cleanup"])("waits for sleeping disks in %s", async (operation) => {
+    const proc = await mountLibrary();
+    const result = track(invoke(operation, { root: "/media", days: 7 }));
+    const call = await waitForCall(proc, 1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(result.settled).toBe(false);
+    proc.reply(call.id, { value: { removed: 0, bytes: 0 } });
+    await flush();
+    expect(result.value).toEqual({ removed: 0, bytes: 0 });
   });
 
   it("starts no duplicate work after a timeout: joins an identical retry and refuses a different one", async () => {

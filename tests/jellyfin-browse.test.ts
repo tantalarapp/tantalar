@@ -362,6 +362,8 @@ describe("browse DTOs", () => {
     // Accents and separators do not matter, as in the web app.
     const folded = (await get("/Search/Hints?searchTerm=s%C3%A9cond-feature", viewerToken)).json;
     expect(folded.SearchHints.map((hint: Json) => hint.Name)).toEqual(["Second Feature"]);
+    const typo = (await get("/Search/Hints?searchTerm=secnod%20featur", viewerToken)).json;
+    expect(typo.SearchHints.map((hint: Json) => hint.Name)).toEqual(["Second Feature"]);
     expect((await get("/search/hints?SEARCHTERM=secret", viewerToken)).json.SearchHints).toEqual([]);
     const upper = (await get(`/USERS/${viewerId.replace(/-/g, "").toUpperCase()}/ITEMS?RECURSIVE=true&INCLUDEITEMTYPES=movie&STARTINDEX=1&LIMIT=1`, viewerToken)).json;
     expect(upper).toMatchObject({ TotalRecordCount: 2, StartIndex: 1 });

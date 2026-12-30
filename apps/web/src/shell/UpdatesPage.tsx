@@ -4,10 +4,10 @@
  * progress while an update runs.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, CopyButton, Skeleton, Switch, Text } from "@mantine/core";
 import { IconCheckmarkCircle, IconExclamationmarkTriangle, IconXmark, IconXmarkCircle } from "symbols-react";
-import type { AvailableUpdate, ReleaseNotes, UpdateStatus } from "@tantalar/contracts";
+import type { AvailableUpdate, InstallHistoryEntry, ReleaseHistoryEntry, ReleaseNotes, UpdateHistory, UpdateStatus } from "@tantalar/contracts";
 import { api } from "../api";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -18,6 +18,7 @@ import {
   GO_BACK_HREF,
   GUIDE_HREF,
   NO_ANSWER,
+  RELEASES_HREF,
   UPDATE_COMMANDS,
   UPDATES_HREF,
   UPDATES_KEY,
@@ -43,6 +44,15 @@ export function UpdatesPage({ onUpdated = () => window.location.reload() }: { on
   const [notice, setNotice, severity, revision] = useActionFeedback();
   const [completed, setCompleted] = useState<CompletedUpdateNotice | null>(() => consumeCompletedUpdate());
   const { late, reconnecting } = useUpdateWatch(status, { onUpdated, primary: true });
+
+  // A new version, a check and a failed update each add to the history.
+  const history = useQuery({
+    queryKey: [...UPDATES_KEY, "history", status?.current.version, status?.check.lastCheckedAt, status?.lastResult?.at],
+    queryFn: ({ signal }) => api.updateHistory({ signal }),
+    enabled: Boolean(status && !status.progress),
+    retry: false,
+    placeholderData: (previous: UpdateHistory | undefined) => previous,
+  });
 
   const { refetch } = query;
   // Streams, downloads and the last result change while the cached status is still fresh.
@@ -127,6 +137,15 @@ export function UpdatesPage({ onUpdated = () => window.location.reload() }: { on
             onCheck={() => void check()}
           />
           {available ? <Changes notes={available.notes} heading="What changes" /> : null}
+          {nightly ? null : (
+            <ReleaseHistory
+              releases={history.data?.releases}
+              installed={status.current.version}
+              checked={status.check.lastCheckedAt !== null}
+              error={history.error}
+              onRetry={() => void history.refetch()}
+            />
+          )}
         </div>
 
         <aside className="updates-aside" aria-label="Update details and settings">
@@ -153,6 +172,7 @@ export function UpdatesPage({ onUpdated = () => window.location.reload() }: { on
               </div>
             </section>
           )}
+          {history.data?.installs.length ? <InstallHistory installs={history.data.installs} /> : null}
         </aside>
       </div>
     </div>
@@ -293,11 +313,7 @@ function LastFailureBanner({
 }
 
 function EnvironmentPanel({ status, nightly }: { status: UpdateStatus; nightly: boolean }) {
-  const { current, available, check, lastResult } = status;
-  const lastLabel = lastResult
-    ? available?.notes.find((notes) => notes.version === lastResult.version)?.label
-      ?? (lastResult.version === current.version ? current.label : lastResult.version)
-    : null;
+  const { available, check } = status;
   const dockerManaged = available?.dockerManaged ?? (status.install === "docker" && available?.installBlocked === null);
 
   return (
@@ -314,18 +330,6 @@ function EnvironmentPanel({ status, nightly }: { status: UpdateStatus; nightly: 
           <div className="updates-fact">
             <dt>{check.error ? "Last complete check" : "Last check"}</dt>
             <dd className="updates-number">{formatDateTime(check.lastCheckedAt)}</dd>
-          </div>
-        ) : null}
-        {lastResult ? (
-          <div className="updates-fact">
-            <dt>Last update</dt>
-            <dd>
-              {lastResult.installed ? (
-                <span className="updates-number">{lastLabel} installed, {formatDateTime(lastResult.at)}</span>
-              ) : (
-                <span className="updates-failed">{lastLabel} did not install</span>
-              )}
-            </dd>
           </div>
         ) : null}
       </dl>
@@ -723,6 +727,96 @@ function Changes({
               </div>
             ))}
           </Disclosure>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+/** Versions with their changes on the page. The older ones are behind one button. */
+const OPEN_RELEASES = 3;
+const OPEN_INSTALLS = 5;
+
+function ReleaseHistory({
+  releases,
+  installed,
+  checked,
+  error,
+  onRetry,
+}: {
+  releases: readonly ReleaseHistoryEntry[] | undefined;
+  installed: string;
+  checked: boolean;
+  error: Error | null;
+  onRetry: () => void;
+}) {
+  const older = releases?.slice(OPEN_RELEASES) ?? [];
+  const list = (entries: readonly ReleaseHistoryEntry[]) => (
+    <ol className="updates-releases">
+      {entries.map((release) => (
+        <li key={release.version}>
+          <div className="updates-release__head">
+            <h3><Link href={release.url}>{release.label}</Link></h3>
+            <span className="updates-release__meta">
+              {release.version === installed ? <strong>Installed</strong> : null}
+              {release.day ? <time dateTime={release.day}>{formatShortDate(`${release.day}T12:00`)}</time> : null}
+            </span>
+          </div>
+          {release.changes.length > 0 ? <Points points={release.changes} /> : null}
+        </li>
+      ))}
+    </ol>
+  );
+  return (
+    <section className="updates-card" aria-labelledby="updates-releases-heading">
+      <div className="updates-card__head">
+        <h2 id="updates-releases-heading">Release history</h2>
+        <span className="updates-meta-line"><Link href={RELEASES_HREF}>All releases on GitHub</Link></span>
+      </div>
+      {error && !releases ? (
+        <div className="updates-history__state">
+          <Text size="sm" role="alert">{error.message}</Text>
+          <Button variant="default" size="xs" onClick={onRetry}>Try again</Button>
+        </div>
+      ) : !releases ? (
+        <div className="updates-history__state" role="status" aria-label="Loading the release history"><Skeleton height={14} width="65%" /></div>
+      ) : releases.length === 0 ? (
+        <p className="updates-help updates-history__state">
+          {checked ? "The list has no changes for this version or older ones." : "Select Check now to load the changes of this version and older ones."}
+        </p>
+      ) : list(releases.slice(0, OPEN_RELEASES))}
+      {older.length > 0 ? (
+        <div className="updates-older">
+          <Disclosure label={older.length === 1 ? "1 older version" : `${older.length} older versions`}>{list(older)}</Disclosure>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function InstallHistory({ installs }: { installs: readonly InstallHistoryEntry[] }) {
+  const older = installs.slice(OPEN_INSTALLS);
+  const list = (entries: readonly InstallHistoryEntry[]) => (
+    <ol className="updates-installs">
+      {entries.map((install) => (
+        <li key={`${install.at} ${install.version}`} className="updates-fact">
+          <strong className={install.error ? "updates-failed" : undefined}>
+            {install.label}{install.error ? " did not install" : null}
+          </strong>
+          {install.error ? <span>{install.error}</span>
+            : install.from ? <span className="updates-quiet">Replaced {install.from.label}</span> : null}
+          <time className="updates-quiet updates-number" dateTime={install.at}>{formatDateTime(install.at)}</time>
+        </li>
+      ))}
+    </ol>
+  );
+  return (
+    <section className="updates-card" aria-labelledby="updates-installs-heading">
+      <div className="updates-card__head"><h2 id="updates-installs-heading">Install history</h2></div>
+      {list(installs.slice(0, OPEN_INSTALLS))}
+      {older.length > 0 ? (
+        <div className="updates-older">
+          <Disclosure label={older.length === 1 ? "1 older entry" : `${older.length} older entries`}>{list(older)}</Disclosure>
         </div>
       ) : null}
     </section>

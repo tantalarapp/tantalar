@@ -94,8 +94,8 @@ export interface ImportProgress {
 }
 
 const IMPORTER_CAPABILITY = "dev.tantalar.capability.importer";
-/** Importer calls that hash or copy whole files and can report progress. */
-const LONG_IMPORTER_OPERATIONS = ["import", "review-import", "register-existing", "recycle-file"];
+/** Importer calls that hash or copy whole files, or that wait for several sleeping disks. */
+const LONG_IMPORTER_OPERATIONS = ["import", "review-import", "register-existing", "recycle-file", "recycle-preview", "recycle-cleanup"];
 /** An importer call fails after this long without real progress. */
 export const IMPORT_IDLE_TIMEOUT_MS = 30 * 60_000;
 const IMPORT_PHASES: readonly ImportPhase[] = ["hashing", "copying", "verifying", "recycling"];
@@ -567,7 +567,9 @@ export class Supervisor {
         const long = capability === IMPORTER_CAPABILITY && LONG_IMPORTER_OPERATIONS.includes(operation);
         const timeout = capability === "dev.tantalar.capability.vpn-binding" && ["configure", "protect", "disconnect", "reconnect"].includes(operation) ? 120_000
           // The client reads the release and gives it to another program. Without its answer, nobody knows the download.
-          : capability === "dev.tantalar.capability.download-client" && operation === "add" ? 60_000 : 10_000;
+          : capability === "dev.tantalar.capability.download-client" && operation === "add" ? 60_000
+          // It resolves the folder of each library, and each one can be on a sleeping disk.
+          : capability === IMPORTER_CAPABILITY && operation === "configure-roots" ? 60_000 : 10_000;
         const result = (long
           ? await this.#importRequest(plugin, capability, operation, payload)
           : await this.#request(plugin, "call", { capability, operation, payload }, timeout)) as {
@@ -684,7 +686,9 @@ export class Supervisor {
         }
         const value = await provider.invoke(
           String(p.operation ?? ""),
-          capability === "dev.tantalar.capability.secret.resolve" || capability === "dev.tantalar.capability.vpn.network-control"
+          capability === "dev.tantalar.capability.secret.resolve"
+            || capability === "dev.tantalar.capability.vpn.network-control"
+            || capability.startsWith("dev.tantalar.capability.mcp.")
             ? { ...payload, requesterPluginId: plugin.manifest.id }
             : payload,
         );

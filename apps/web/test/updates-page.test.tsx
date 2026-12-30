@@ -9,7 +9,7 @@ import { interruptions, splitPoint } from "../src/shell/updates-model";
 import { matchingPages, matchingSettings } from "../src/shell/control-search";
 import { api } from "../src/api";
 
-vi.mock("../src/api", () => ({ api: { updates: vi.fn(), checkForUpdates: vi.fn(), setUpdateCheck: vi.fn(), installUpdate: vi.fn(), version: vi.fn() } }));
+vi.mock("../src/api", () => ({ api: { updates: vi.fn(), updateHistory: vi.fn(), checkForUpdates: vi.fn(), setUpdateCheck: vi.fn(), installUpdate: vi.fn(), version: vi.fn() } }));
 const mock = vi.mocked(api);
 
 const available = (over: Partial<AvailableUpdate> = {}): AvailableUpdate => ({
@@ -34,6 +34,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   window.matchMedia = vi.fn().mockImplementation((query) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
   mock.updates.mockResolvedValue(status());
+  mock.updateHistory.mockResolvedValue({ releases: [], installs: [] });
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -135,6 +136,7 @@ describe("the notes", () => {
     expect(screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent)).toEqual([
       "Tantalar 0.0.2 Alpha is available",
       "What changes",
+      "Release history",
       "This installation",
       "Check for updates every day",
     ]);
@@ -155,6 +157,50 @@ describe("the notes", () => {
     expect(splitPoint("Webhooks: a saved webhook")).toEqual({ topic: "Webhooks", text: "A saved webhook" });
     expect(splitPoint("See https://example.test/a")).toEqual({ topic: null, text: "See https://example.test/a" });
     expect(splitPoint(`${"x".repeat(70)}: text`).topic).toBeNull();
+  });
+});
+
+describe("the history", () => {
+  const entry = (n: number) => ({ version: `0.0.${n}`, label: `0.0.${n} Alpha`, changes: [`Topic ${n}: change ${n}.`], day: n === 1 ? "2026-12-26" : null, url: `https://example.test/v0.0.${n}` });
+
+  it("shows the changelog with the installed version marked, and folds the older versions", async () => {
+    mock.updates.mockResolvedValue(status({ current: { version: "0.0.9", label: "0.0.9 Alpha", channel: "alpha" } }));
+    mock.updateHistory.mockResolvedValue({ releases: [9, 8, 7, 6, 5].map(entry), installs: [] });
+    mount();
+    const card = (await heading("Release history")).closest("section")!;
+    expect((await within(card).findByRole("link", { name: "0.0.9 Alpha" })).getAttribute("href")).toBe("https://example.test/v0.0.9");
+    expect(within(card).getAllByText("Installed")).toHaveLength(1);
+    expect(within(card).queryByRole("link", { name: "0.0.6 Alpha" })).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Show 2 older versions" }));
+    within(card).getByRole("link", { name: "0.0.6 Alpha" });
+    expect(screen.queryByRole("heading", { name: "Install history" })).toBeNull();
+  });
+
+  it("shows what was installed and what failed", async () => {
+    mock.updateHistory.mockResolvedValue({ releases: [entry(1)], installs: [
+      { at: "2026-12-27T10:00:00Z", version: "0.0.2", label: "0.0.2 Alpha", from: { version: "0.0.1", label: "0.0.1 Alpha" }, error: "The disk is full." },
+      { at: "2026-12-26T10:00:00Z", version: "0.0.1", label: "0.0.1 Alpha", from: { version: "0.0.0", label: "0.0.0 Alpha" }, error: null },
+    ] });
+    mount();
+    const card = (await heading("Install history")).closest("section")!;
+    within(card).getByText("0.0.2 Alpha did not install");
+    within(card).getByText("The disk is full.");
+    within(card).getByText("Replaced 0.0.0 Alpha");
+  });
+
+  it("says how to load an empty changelog, and offers a new try after an error", async () => {
+    mount();
+    await screen.findByText(/The list has no changes/);
+    cleanup();
+    mock.updates.mockResolvedValue(status({ check: { enabled: true, lastCheckedAt: null, error: null } }));
+    mount();
+    await screen.findByText(/Select Check now to load/);
+    cleanup();
+    mock.updateHistory.mockRejectedValueOnce(new Error("No answer."));
+    mount();
+    await screen.findByText("No answer.");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText(/Select Check now to load/);
   });
 });
 

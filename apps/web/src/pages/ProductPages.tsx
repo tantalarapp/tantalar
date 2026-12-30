@@ -95,24 +95,26 @@ function ContinueCard({ entry, item, onOpen }: {
 }) {
   const title = item?.title ?? entry.fileId;
   const art = landscapeArt(item);
+  const next = entry.nextEpisode;
   const { pct, minutesLeft } = progressOf(entry);
   const highlight = useCardHighlight();
   return (
     <article className="tantalar-media-card" data-shape="landscape" {...highlight}>
-      <button type="button" data-testid={`continue-${entry.fileId}`} data-watch={entry.fileId} onClick={onOpen} aria-label={`Play ${title}`} className="tantalar-media-card__open">
+      <button type="button" data-testid={`continue-${entry.fileId}`} data-watch={entry.fileId} onClick={onOpen}
+        aria-label={next ? `Play next episode of ${title}, ${next}` : `Play ${title}`} className="tantalar-media-card__open">
         <span className="tantalar-media-card__art" data-from-poster={art.fromPoster || undefined}>
           <MediaArtwork src={art.src} title={title} variant="backdrop" />
           <span className="tantalar-media-card__play" aria-hidden="true"><IconPlayFill /><span>Play</span></span>
-          <span className="tantalar-media-card__progress" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
+          {next ? null : <span className="tantalar-media-card__progress" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>}
         </span>
         <span className="tantalar-media-card__title">{title}</span>
-        <span className="tantalar-media-card__meta">{subtitleFor(item)}</span>
+        <span className="tantalar-media-card__meta">{next && !item?.episode ? next : subtitleFor(item)}</span>
         <span className="tantalar-media-card__meta tantalar-tabular">
-          {Math.round(pct)}% watched{minutesLeft ? ` · ${minutesLeft} min left` : ""}
+          {next ? "Next episode" : `${Math.round(pct)}% watched${minutesLeft ? ` · ${minutesLeft} min left` : ""}`}
         </span>
       </button>
       {item ? <PosterActions item={item} shape="landscape" /> : null}
-      {item ? <MediaCardMenu item={item} continueWatching={{ durationMs: entry.durationMs }} className="tantalar-media-card__menu" /> : null}
+      {item ? <MediaCardMenu item={item} continueWatching={entry} className="tantalar-media-card__menu" /> : null}
     </article>
   );
 }
@@ -263,9 +265,9 @@ function FeaturedHero({ item, resume, onWatch, slides, active = 0, onSelect }: {
   const backdrop = item.backdropUrl !== failedBackdrop ? item.backdropUrl : undefined;
   const poster = item.artworkUrl !== failedPoster ? item.artworkUrl : undefined;
   const art = backdrop ? "backdrop" : poster ? "poster" : "none";
-  const progress = resume ? progressOf(resume) : null;
+  const progress = resume && !resume.nextEpisode ? progressOf(resume) : null;
   const overview = item.episode?.overview ?? item.overview ?? item.metadataSnapshot?.overview;
-  const meta = [kindLabel(item), item.episode ? item.episode.episodeKey : item.kind === "movie" ? movieSummary(item) : null, item.metadataSnapshot?.certification]
+  const meta = [kindLabel(item), item.kind === "movie" ? movieSummary(item) : item.episode?.episodeKey ?? resume?.nextEpisode, item.metadataSnapshot?.certification]
     .filter(Boolean).join(" · ");
   // Touch swipes move the carousel. Mouse, pen and keyboard use the dashes.
   const onPointerDown = (event: PointerEvent) => {
@@ -306,7 +308,7 @@ function FeaturedHero({ item, resume, onWatch, slides, active = 0, onSelect }: {
           {overview ? <p className="tantalar-media-hero__overview">{overview}</p> : null}
           <div className="tantalar-media-hero__actions">
             <Button size="md" className="tantalar-media-button--light" leftSection={<IconPlayFill fill="currentColor" width={14} height={14} aria-hidden="true" />}
-              data-watch={item.fileId} aria-label={`${progress ? "Resume" : "Play"} ${item.title}`} onClick={() => progress ? onWatch(item.fileId) : onWatch(item.fileId, true)}>
+              data-watch={item.fileId} aria-label={`${progress ? "Resume" : "Play"} ${item.title}`} onClick={() => resume ? onWatch(item.fileId) : onWatch(item.fileId, true)}>
               {progress ? "Resume" : "Play"}
             </Button>
             <Button size="md" variant="default" className="tantalar-media-button--glass" leftSection={<IconInfoCircle fill="currentColor" width={16} height={16} aria-hidden="true" />}

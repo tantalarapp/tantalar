@@ -1,7 +1,9 @@
 /**
- * Line chart for the download usage strip: live speed samples or received
- * bytes per day. A missing value is a gap in the line, never a zero, because
- * a missing day or sample can mean "not measured" as well as "nothing sent".
+ * Charts for the download usage strip: a line chart for live speed and disk
+ * samples, and a bar chart for received bytes per day. A missing value stays
+ * empty (a gap in the line, or no bar for that day), never a fabricated zero,
+ * because a missing day or sample can mean "not measured" as well as "nothing
+ * sent".
  */
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 
@@ -45,6 +47,8 @@ interface Props {
   /** Controls shown at the end of the readout row. */
   readonly actions?: ReactNode;
   readonly secondary?: SecondarySeries;
+  /** "line" for continuous live samples, "bar" for discrete daily totals. */
+  readonly variant?: "line" | "bar";
 }
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
@@ -93,6 +97,16 @@ export function monotonePath(points: ReadonlyArray<readonly [number, number]>): 
   return path;
 }
 
+/** Flat bottom on the baseline, subtle top corners so bars stay crisp at both 7-day and 30-day widths. */
+export function barPath(x: number, y: number, width: number, height: number): string {
+  const f = (value: number) => Math.round(value * 100) / 100;
+  const r = Math.min(3, width / 3, height / 2);
+  const right = x + width;
+  const bottom = y + height;
+  if (r <= 0.25) return `M${f(x)},${f(bottom)}V${f(y)}H${f(right)}V${f(bottom)}Z`;
+  return `M${f(x)},${f(bottom)}V${f(y + r)}Q${f(x)},${f(y)} ${f(x + r)},${f(y)}H${f(right - r)}Q${f(right)},${f(y)} ${f(right)},${f(y + r)}V${f(bottom)}Z`;
+}
+
 /** Splits the points into runs of measured values. A missing value or a long pause starts a new run. */
 export function segments(points: readonly ChartPoint[], maxStep: number): ChartPoint[][] {
   const runs: ChartPoint[][] = [];
@@ -139,11 +153,12 @@ function useSize() {
   return [ref, size] as const;
 }
 
-export function UsageChart({ points, domain, xTicks, maxStep, unitSuffix, missingText, label, actions, secondary }: Props) {
+export function UsageChart({ points, domain, xTicks, maxStep, unitSuffix, missingText, label, actions, secondary, variant = "line" }: Props) {
   const [box, { width, height }] = useSize();
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [pinned, setPinned] = useState(false);
   const gradientId = `usage-fill-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
+  const bars = variant === "bar";
 
   const values = points.flatMap(point => point.value === null ? [] : [point.value]);
   const { ticks, unit, unitLabel } = byteTicks(Math.max(0, ...values));
@@ -153,8 +168,14 @@ export function UsageChart({ points, domain, xTicks, maxStep, unitSuffix, missin
   const rightLabels = secondary ? [secondary.format(0), secondary.format(secondary.max)] : [];
   const right = width - PAD.right - (secondary ? Math.max(...rightLabels.map(text => text.length)) * 6.2 + 8 : 0);
   const bottom = height - PAD.bottom;
+  const plotWidth = Math.max(1, right - left);
+  const bandCount = Math.max(1, domain[1] - domain[0] + 1);
+  const slotWidth = plotWidth / bandCount;
+  const barWidth = Math.max(3, Math.min(36, slotWidth * 0.64));
   const span = domain[1] - domain[0] || 1;
-  const xOf = (x: number) => left + (x - domain[0]) / span * (right - left);
+  const xOf = (x: number) => bars
+    ? left + (x - domain[0] + 0.5) * slotWidth
+    : left + (x - domain[0]) / span * plotWidth;
   const yOf = (value: number) => bottom - value / top * (bottom - PAD.top);
   const y2Of = (value: number) => bottom - Math.min(1, Math.max(0, value / secondary!.max)) * (bottom - PAD.top);
 
@@ -213,11 +234,12 @@ export function UsageChart({ points, domain, xTicks, maxStep, unitSuffix, missin
     setActiveKey(points[Math.min(points.length - 1, Math.max(0, next))]!.key);
   };
 
-  const runs = segments(points, maxStep);
-  const runs2 = secondary ? segments(points.map(point => ({ ...point, value: point.secondary ?? null })), maxStep) : [];
+  const runs = bars ? [] : segments(points, maxStep);
+  const runs2 = !bars && secondary ? segments(points.map(point => ({ ...point, value: point.secondary ?? null })), maxStep) : [];
   // Thin the axis labels from the newest end, so the latest day or minute always has one.
   const tickGap = xTicks.length > 1 ? Math.abs(xOf(xTicks[1]!.x) - xOf(xTicks[0]!.x)) : Infinity;
-  const labelWidth = Math.max(0, ...xTicks.map(tick => tick.label.length)) * 6.2 + 20;
+  const maxLabelChars = Math.max(0, ...xTicks.map(tick => tick.label.length));
+  const labelWidth = maxLabelChars * 6.2 + (bars && maxLabelChars <= 4 ? 10 : 20);
   const stride = Math.max(1, Math.ceil(labelWidth / tickGap));
   const shownTicks = xTicks.filter((_, index) => (xTicks.length - 1 - index) % stride === 0);
 
@@ -244,18 +266,18 @@ export function UsageChart({ points, domain, xTicks, maxStep, unitSuffix, missin
     <div ref={box} className="tantalar-usage-chart__plot" role="slider" tabIndex={0} aria-label={label}
       aria-valuemin={0} aria-valuemax={Math.max(0, points.length - 1)} aria-valuenow={Math.max(0, shownIndex)}
       aria-valuetext={shown ? spoken(shown) : undefined}
-      data-testid="usage-chart" data-pinned={pinned || undefined}
+      data-testid="usage-chart" data-variant={variant} data-pinned={pinned || undefined}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove}
       onPointerUp={event => event.currentTarget.releasePointerCapture?.(event.pointerId)}
       onPointerLeave={() => { if (!pinned) setActiveKey(null); }}
       onKeyDown={onKeyDown}>
       <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true" focusable="false">
-        <defs>
+        {!bars && <defs>
           <linearGradient id={gradientId} x1="0" y1={PAD.top} x2="0" y2={bottom} gradientUnits="userSpaceOnUse">
             <stop offset="0" className="tantalar-usage-chart__fill-top" />
             <stop offset="1" className="tantalar-usage-chart__fill-bottom" />
           </linearGradient>
-        </defs>
+        </defs>}
         {ticks.map((tick, index) => <g key={tick} className="tantalar-usage-chart__grid" data-base={index === 0 || undefined}>
           <line x1={left} x2={right} y1={yOf(tick)} y2={yOf(tick)} />
           <text x={left - 8} y={yOf(tick)} dy="0.32em" textAnchor="end">{labels[index]}</text>
@@ -264,8 +286,31 @@ export function UsageChart({ points, domain, xTicks, maxStep, unitSuffix, missin
           x={right + 8} y={y2Of(value)} dy="0.32em" textAnchor="start">{rightLabels[index]}</text>)}
         {shownTicks.map(tick => {
           const x = xOf(tick.x);
-          const anchor = x - left < 20 ? "start" : right - x < 20 ? "end" : "middle";
-          return <text key={tick.x} className="tantalar-usage-chart__x" x={x} y={height - 6} textAnchor={anchor}>{tick.label}</text>;
+          const half = tick.label.length * 3.2;
+          const anchor = bars
+            ? (x - left < half ? "start" : right - x < half ? "end" : "middle")
+            : (x - left < 20 ? "start" : right - x < 20 ? "end" : "middle");
+          const textX = !bars ? x
+            : anchor === "end" ? Math.min(right, x + barWidth / 2)
+              : anchor === "start" ? Math.max(left, x - barWidth / 2)
+                : x;
+          const isTickActive = bars && active?.x === tick.x;
+          return <text key={tick.x} className="tantalar-usage-chart__x" data-active={isTickActive || undefined} x={textX} y={height - 6} textAnchor={anchor}>{tick.label}</text>;
+        })}
+        {bars && active && <rect className="tantalar-usage-chart__slot" data-testid="usage-chart-slot"
+          x={left + (active.x - domain[0]) * slotWidth} y={PAD.top}
+          width={slotWidth} height={bottom - PAD.top} />}
+        {bars && points.map(point => {
+          if (point.value === null || point.value <= 0) return null;
+          const cx = xOf(point.x);
+          const barHeight = Math.max(2, bottom - yOf(point.value));
+          const isSelected = active?.key === point.key;
+          const isDimmed = Boolean(active && !isSelected);
+          return <path key={point.key} className="tantalar-usage-chart__column"
+            data-testid="usage-chart-bar"
+            data-active={isSelected || undefined}
+            data-dimmed={isDimmed || undefined}
+            d={barPath(cx - barWidth / 2, bottom - barHeight, barWidth, barHeight)} />;
         })}
         {/* Under the speed line, so the accent stays on top. */}
         {runs2.map(run => {
@@ -285,7 +330,7 @@ export function UsageChart({ points, domain, xTicks, maxStep, unitSuffix, missin
             <path d={line} className="tantalar-usage-chart__line" />
           </g>;
         })}
-        {active && <g className="tantalar-usage-chart__cursor">
+        {!bars && active && <g className="tantalar-usage-chart__cursor">
           <line x1={xOf(active.x)} x2={xOf(active.x)} y1={PAD.top} y2={bottom} />
           {secondary && typeof active.secondary === "number" && <circle data-secondary="" cx={xOf(active.x)} cy={y2Of(active.secondary)} r={3.5} />}
           {active.value !== null && <circle cx={xOf(active.x)} cy={yOf(active.value)} r={4} />}

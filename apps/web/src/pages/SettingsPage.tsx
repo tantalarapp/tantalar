@@ -1082,17 +1082,48 @@ function UsersSection() {
 
 // ---- Integrations: API keys, webhooks, MCP ------------------------------------
 
-const KNOWN_KEY_SCOPES = [
+const READ_KEY_SCOPES = [
   "events.read",
   "operations.read",
   "config.read",
   "plugins.read",
-  "plugins.invoke",
+  "library.read",
+  "acquisition.read",
   "queue.read",
-  "queue.write",
+  "serving.read",
 ] as const;
-const MCP_READ_SCOPES = ["events.read", "operations.read", "config.read"] as const;
+const WRITE_KEY_SCOPES = [
+  "library.write",
+  "acquisition.write",
+  "queue.write",
+  "serving.write",
+  "plugins.invoke",
+] as const;
+const MCP_DEFAULT_READ_SCOPES = ["events.read", "operations.read", "config.read"] as const;
+const MCP_READ_SCOPES = [
+  "events.read",
+  "operations.read",
+  "config.read",
+  "library.read",
+  "acquisition.read",
+  "queue.read",
+  "serving.read",
+] as const;
+const MCP_WRITE_SCOPES = [
+  "library.write",
+  "acquisition.write",
+  "queue.write",
+  "serving.write",
+] as const;
 const MCP_TEST_METHODS = ["initialize", "ping", "tools/list"] as const;
+
+function updateScopeGroup(
+  current: readonly string[],
+  group: readonly string[],
+  nextGroup: readonly string[],
+): string[] {
+  return [...current.filter((scope) => !group.includes(scope)), ...nextGroup];
+}
 
 function ApiKeyRows({
   keys,
@@ -1226,17 +1257,30 @@ export function IntegrationsSection({
             onChange={(e) => setKeyExpiry(e.currentTarget.value)}
             style={{ width: 160 }}
           />
-          <NativeSelect
-            label="Scope"
-            aria-label="API key scope"
-            value={scopes[0]}
-            onChange={(e) => setScopes([e.currentTarget.value])}
-            data={KNOWN_KEY_SCOPES.map((s) => ({ value: s, label: s }))}
-          />
-          <Button data-testid="create-apikey" onClick={() => void createKey()} disabled={!keyName.trim()}>
-            Create key
-          </Button>
         </Group>
+        <Stack gap="xs" maw={720}>
+          <Checkbox.Group
+            label="Read scopes"
+            value={scopes.filter((scope) => (READ_KEY_SCOPES as readonly string[]).includes(scope))}
+            onChange={(next) => setScopes((current) => updateScopeGroup(current, READ_KEY_SCOPES, next))}
+          >
+            <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs" mt="xs">
+              {READ_KEY_SCOPES.map((scope) => <Checkbox key={scope} value={scope} label={scope} />)}
+            </SimpleGrid>
+          </Checkbox.Group>
+          <Checkbox.Group
+            label="Write scopes"
+            value={scopes.filter((scope) => (WRITE_KEY_SCOPES as readonly string[]).includes(scope))}
+            onChange={(next) => setScopes((current) => updateScopeGroup(current, WRITE_KEY_SCOPES, next))}
+          >
+            <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs" mt="xs">
+              {WRITE_KEY_SCOPES.map((scope) => <Checkbox key={scope} value={scope} label={scope} />)}
+            </SimpleGrid>
+          </Checkbox.Group>
+        </Stack>
+        <Button w="fit-content" data-testid="create-apikey" onClick={() => void createKey()} disabled={!keyName.trim() || scopes.length === 0}>
+          Create key
+        </Button>
         {secretOnce ? (
           <SecretOnce
             secret={secretOnce}
@@ -1390,7 +1434,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
   const [configFailure, setConfigFailure] = useState<string | null>(null);
   const [keyName, setKeyName] = useState("MCP client");
   const [keyExpiry, setKeyExpiry] = useState("");
-  const [keyScopes, setKeyScopes] = useState<string[]>([...MCP_READ_SCOPES]);
+  const [keyScopes, setKeyScopes] = useState<string[]>([...MCP_DEFAULT_READ_SCOPES]);
   const [secretOnce, setSecretOnce] = useState<string | null>(null);
   const [testKey, setTestKey] = useState("");
   const [testResult, setTestResult] = useState<McpConnectionTestResult | null>(null);
@@ -1398,6 +1442,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
   const clientConfig = genericMcpClientConfig(status);
   // The mutation gate acts on tools that change data. Without such a tool it has no effect, so the page leaves it out.
   const hasWriteTools = status.tools.some((tool) => tool.mutates);
+  const hasWriteScopeSelected = keyScopes.some((scope) => (MCP_WRITE_SCOPES as readonly string[]).includes(scope));
   // A saved "on" would let a later write tool start enabled, so a person can always switch it off.
   const showGate = hasWriteTools || status.configuration.mutatingToolsEnabled;
   const loopback = isLoopbackBind(configuration.http.bind.trim());
@@ -1471,7 +1516,11 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
         <Group justify="space-between" align="flex-start" wrap="wrap">
           <div>
             <Title order={2} id="mcp-status-heading">MCP setup</Title>
-            <Text size="sm" c="dimmed">Create a read-only connection for your MCP client.</Text>
+            <Text size="sm" c="dimmed">
+              {hasWriteTools
+                ? "Create a scoped connection for your MCP client."
+                : "Create a read-only connection for your MCP client."}
+            </Text>
           </div>
           <Group gap="xs">
             <Button variant="default" onClick={() => void qc.invalidateQueries({ queryKey: ["settings", "mcp"] })}>Refresh</Button>
@@ -1651,13 +1700,37 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
             />
           </SimpleGrid>
           <Disclosure label="Connection permissions">
-          <Checkbox.Group label="Read scopes" value={keyScopes} onChange={setKeyScopes}>
-            <Group mt="xs">
-              {MCP_READ_SCOPES.map((scope) => <Checkbox key={scope} value={scope} label={scope} />)}
-            </Group>
-          </Checkbox.Group>
+            <Stack gap="sm">
+              <Checkbox.Group
+                label="Read scopes"
+                value={keyScopes.filter((scope) => (MCP_READ_SCOPES as readonly string[]).includes(scope))}
+                onChange={(next) => setKeyScopes((current) => updateScopeGroup(current, MCP_READ_SCOPES, next))}
+              >
+                <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs" mt="xs">
+                  {MCP_READ_SCOPES.map((scope) => <Checkbox key={scope} value={scope} label={scope} />)}
+                </SimpleGrid>
+              </Checkbox.Group>
+              {hasWriteTools ? (
+                <Checkbox.Group
+                  label="Write scopes"
+                  value={keyScopes.filter((scope) => (MCP_WRITE_SCOPES as readonly string[]).includes(scope))}
+                  onChange={(next) => setKeyScopes((current) => updateScopeGroup(current, MCP_WRITE_SCOPES, next))}
+                >
+                  <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs" mt="xs">
+                    {MCP_WRITE_SCOPES.map((scope) => <Checkbox key={scope} value={scope} label={scope} />)}
+                  </SimpleGrid>
+                </Checkbox.Group>
+              ) : null}
+              {hasWriteScopeSelected && !status.mutatingToolsEnabled ? (
+                <Alert color="yellow">
+                  MCP write tools stay disabled until you enable the global mutation gate in Server settings. Write scopes still apply to REST API calls.
+                </Alert>
+              ) : null}
+            </Stack>
           </Disclosure>
-          <Button w="fit-content" loading={creatingKey} disabled={!keyName.trim() || !status.healthy || !status.endpoint} onClick={() => void createMcpKey()}>Create read-only key</Button>
+          <Button w="fit-content" loading={creatingKey} disabled={!keyName.trim() || !status.healthy || !status.endpoint} onClick={() => void createMcpKey()}>
+            {hasWriteScopeSelected ? "Create key with write scopes" : "Create read-only key"}
+          </Button>
           {secretOnce ? (
             <SecretOnce
               secret={secretOnce}

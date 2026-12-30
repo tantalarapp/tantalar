@@ -1,3 +1,7 @@
+import { foldText, fuzzyMatcher, NUMBER_OR_DATE } from "./fuzzy-search.js";
+
+export { foldText };
+
 const numericCollator = new Intl.Collator(undefined, { numeric: true });
 
 /** Where each title initial first appears in a sorted result. */
@@ -12,7 +16,7 @@ export interface CollectionIndex {
  * names the offset of each initial, so a client can jump inside the full
  * result without filtering it.
  */
-export function collectionPage<T>(items: readonly T[], query: Record<string, unknown>, fields: Record<string, (item: T) => unknown>, options: { index?: boolean; filterOnly?: readonly string[] } = {}): OrderedCollection<T> {
+export function collectionPage<T>(items: readonly T[], query: Record<string, unknown>, fields: Record<string, (item: T) => unknown>, options: { index?: boolean; filterOnly?: readonly string[]; fuzzy?: boolean } = {}): OrderedCollection<T> {
   return pageOf(orderCollection(items, query, fields, options), query);
 }
 
@@ -29,18 +33,6 @@ export function pageOf<R extends OrderedCollection<unknown>>(ordered: R, query: 
   const page = integer(query.page, 1, 1_000_000);
   return { ...ordered, items: ordered.items.slice((page - 1) * pageSize, page * pageSize) };
 }
-
-/** Words without accents, apostrophes and separators: "léon: the professional" gives "leon the professional". */
-export function foldText(lowercase: string): string {
-  if (!/[^a-z0-9 ]/.test(lowercase)) return lowercase;
-  // Only the accents of European scripts go. The marks of other scripts, such as Japanese, make a different letter.
-  return lowercase.replace(/[^\x00-\x7f]+/g, part => part.normalize("NFKD").replace(/[\u0300-\u036f’‘ʼ´]/g, "").normalize("NFC").toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " "))
-    .replace(/['`]+/g, "").replace(/[^a-z0-9\x80-\uffff]+/g, " ").trim();
-}
-
-/** A number or a date. It has no other form to find. */
-const NUMBER_OR_DATE = /^\d+(\.\d+)?$|^\d{4}-\d\d-\d\d/;
 
 /**
  * True when a text contains the search text, or when its folded form has the
@@ -64,7 +56,7 @@ export function searchMatcher(search: unknown): (value: unknown) => boolean {
 }
 
 /** The complete filtered and sorted result, before paging. A search does not match the fields of `filterOnly`. */
-export function orderCollection<T>(items: readonly T[], query: Record<string, unknown>, fields: Record<string, (item: T) => unknown>, options: { index?: boolean; filterOnly?: readonly string[] } = {}): OrderedCollection<T> {
+export function orderCollection<T>(items: readonly T[], query: Record<string, unknown>, fields: Record<string, (item: T) => unknown>, options: { index?: boolean; filterOnly?: readonly string[]; fuzzy?: boolean } = {}): OrderedCollection<T> {
   const text = (value: unknown) => value == null ? "" : String(value).toLocaleLowerCase();
   const search = text(query.search).trim();
   const matches = searchMatcher(search);
@@ -78,30 +70,38 @@ export function orderCollection<T>(items: readonly T[], query: Record<string, un
   if (activeFilters.length === 0 && !search) {
     filtered = [...items];
   } else {
-    filtered = [];
-    outer: for (let i = 0; i < items.length; i++) {
-      const item = items[i]!;
-      for (let f = 0; f < activeFilters.length; f++) {
-        const [get, want] = activeFilters[f]!;
-        const value = get(item);
-        if (Array.isArray(value)) {
+    const keepFiltered = (matcher: ((value: unknown) => boolean) | null): T[] => {
+      const out: T[] = [];
+      outer: for (let i = 0; i < items.length; i++) {
+        const item = items[i]!;
+        for (let f = 0; f < activeFilters.length; f++) {
+          const [get, want] = activeFilters[f]!;
+          const value = get(item);
+          if (Array.isArray(value)) {
+            let matched = false;
+            for (let j = 0; j < value.length; j++) {
+              if (text(value[j]) === want) { matched = true; break; }
+            }
+            if (!matched) continue outer;
+          } else if (text(value) !== want) {
+            continue outer;
+          }
+        }
+        if (matcher) {
           let matched = false;
-          for (let j = 0; j < value.length; j++) {
-            if (text(value[j]) === want) { matched = true; break; }
+          for (let g = 0; g < getters.length; g++) {
+            if (matcher(getters[g]!(item))) { matched = true; break; }
           }
           if (!matched) continue outer;
-        } else if (text(value) !== want) {
-          continue outer;
         }
+        out.push(item);
       }
-      if (search) {
-        let matched = false;
-        for (let g = 0; g < getters.length; g++) {
-          if (matches(getters[g]!(item))) { matched = true; break; }
-        }
-        if (!matched) continue outer;
-      }
-      filtered.push(item);
+      return out;
+    };
+    filtered = keepFiltered(search ? matches : null);
+    if (search && options.fuzzy && filtered.length === 0) {
+      const fuzzy = fuzzyMatcher(search);
+      if (fuzzy) filtered = keepFiltered(fuzzy);
     }
   }
   const sortId = typeof query.sort === "string" && Object.hasOwn(fields, query.sort) ? query.sort : options.index && fields.title ? "title" : undefined;

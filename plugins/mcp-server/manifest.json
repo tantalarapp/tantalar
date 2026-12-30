@@ -8,8 +8,18 @@
     "dev.tantalar.capability.event.emit",
     "dev.tantalar.capability.mcp.activity.read",
     "dev.tantalar.capability.mcp.operation.read",
-    "dev.tantalar.capability.mcp.config.read"
+    "dev.tantalar.capability.mcp.config.read",
+    "dev.tantalar.capability.mcp.library.read",
+    "dev.tantalar.capability.mcp.library.write",
+    "dev.tantalar.capability.mcp.acquisition.read",
+    "dev.tantalar.capability.mcp.acquisition.write",
+    "dev.tantalar.capability.mcp.queue.read",
+    "dev.tantalar.capability.mcp.queue.write",
+    "dev.tantalar.capability.mcp.serving.read",
+    "dev.tantalar.capability.mcp.serving.write"
   ],
   "subscriptions": [],
-  "entry": { "command": "node dist/plugin.js" }
+  "entry": {
+    "command": "node dist/plugin.js"
+  }
 }

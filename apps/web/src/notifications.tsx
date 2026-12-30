@@ -89,6 +89,7 @@ export interface NotificationPreferences {
     readonly plugins: boolean;
     readonly vpn: boolean;
     readonly indexers: boolean;
+    readonly system: boolean;
   };
 }
 
@@ -103,7 +104,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   maxVisible: 3,
   minimumSeverity: "success",
   durations: { success: 5_000, warning: 8_000, error: 12_000 },
-  events: { downloads: true, imports: true, plugins: true, vpn: true, indexers: true },
+  events: { downloads: true, imports: true, plugins: true, vpn: true, indexers: true, system: true },
 };
 
 const CORNERS = new Set<NotificationCorner>(["top-left", "top-right", "bottom-left", "bottom-right"]);
@@ -147,6 +148,7 @@ export function normalizeNotificationPreferences(value: unknown): NotificationPr
       plugins: typeof events.plugins === "boolean" ? events.plugins : true,
       vpn: typeof events.vpn === "boolean" ? events.vpn : true,
       indexers: typeof events.indexers === "boolean" ? events.indexers : true,
+      system: typeof events.system === "boolean" ? events.system : true,
     },
   };
 }
@@ -164,7 +166,28 @@ const EVENT_TYPES = {
   tunnelHealthChanged: "dev.tantalar.event.tunnel.health.changed",
   indexerProviderError: "dev.tantalar.event.indexer.provider.error",
   indexerCapsRefreshed: "dev.tantalar.event.indexer.caps.refreshed",
+  systemLoadChanged: "dev.tantalar.event.system.load.changed",
 } as const;
+
+const SYSTEM_LOAD_REASON_LABELS: Record<string, string> = {
+  cpu_load: "CPU load",
+  io_wait: "disk wait",
+  memory: "memory usage",
+  event_loop: "server pause",
+};
+
+function formatSystemLoadReasons(value: unknown): string | null {
+  if (!Array.isArray(value)) return null;
+  const labels = [...new Set(
+    value
+      .filter((entry): entry is string => typeof entry === "string" && entry in SYSTEM_LOAD_REASON_LABELS)
+      .map((entry) => SYSTEM_LOAD_REASON_LABELS[entry]!),
+  )];
+  if (labels.length === 0) return null;
+  return labels.length === 1
+    ? labels[0]!
+    : `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
+}
 
 function eventNotice(event: TrajectoryEvent, notice: Omit<Notice, "key" | "correlationId">): Notice {
   return {
@@ -268,6 +291,34 @@ export function noticeForLiveEvent(
         route: { name: "admin", area: "acquisition", child: "indexers" },
         actionLabel: "Open Indexers",
       }) : null;
+    case EVENT_TYPES.systemLoadChanged: {
+      if (!preferences.events.system) return null;
+      const payload = record(event.payload);
+      const level = payload.level;
+      if (level !== "normal" && level !== "high" && level !== "critical") return null;
+      if (level === "normal") {
+        return eventNotice(event, {
+          severity: "success",
+          title: "System load recovered",
+          message: "Server load is back to normal.",
+          route: { name: "admin", area: "system", child: "health" },
+          actionLabel: "Open Diagnostics",
+        });
+      }
+      const causes = formatSystemLoadReasons(payload.reasons);
+      const critical = level === "critical";
+      return eventNotice(event, {
+        severity: critical ? "error" : "warning",
+        title: critical ? "Server overloaded" : "High system load",
+        message: causes
+          ? `${critical ? "Severe" : "High"} ${causes}. ${critical ? "Playback may stall until load drops." : "Playback and downloads may slow down."}`
+          : critical
+            ? "The server is severely overloaded and may stall playback."
+            : "The server is under heavy load. Playback and downloads may slow down.",
+        route: { name: "admin", area: "system", child: "health" },
+        actionLabel: "Open Diagnostics",
+      });
+    }
     default:
       return null;
   }
@@ -874,6 +925,7 @@ export function NotificationPreferencesPage({ isAdmin }: { readonly isAdmin: boo
                     ["plugins", "Plugins"],
                     ["vpn", "VPN"],
                     ["indexers", "Indexers"],
+                    ["system", "System load"],
                   ] as const).map(([key, label]) => (
                     <Switch
                       key={key}

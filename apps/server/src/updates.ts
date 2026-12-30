@@ -7,8 +7,8 @@
 import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import type { Kysely } from "kysely";
-import type { InstallKind, UpdateStatus } from "@tantalar/contracts";
-import { PluginDocumentStore, type Db } from "@tantalar/db";
+import type { InstallKind, UpdateHistory, UpdateStatus } from "@tantalar/contracts";
+import { jsonText, PluginDocumentStore, type Db } from "@tantalar/db";
 import { API_KEY_PREFIX } from "./auth.js";
 import type { ServiceContainer } from "./container.js";
 import type { Scheduler } from "./scheduler.js";
@@ -17,6 +17,8 @@ import { installKind, type UpdateInstaller } from "./update-installer.js";
 import { TANTALAR_RELEASE } from "./version.js";
 
 const OWNER = "core.updates";
+/** One document for each install or failed update. A key names its event, so a failure is one entry. */
+const HISTORY = "core.updates.history";
 const JOB = "core::update-check";
 const NIGHTLY = "This is a nightly build. Pull the nightly image again to update it.";
 /** Why "Update now" does not work in a copy without an installer. */
@@ -30,6 +32,14 @@ const NO_INSTALLER: Readonly<Record<InstallKind, string>> = {
 
 /** The last release that a check read, and how the newest check ended. A failed check keeps the release. */
 interface Saved { readonly release: Release | null; readonly lastCheckedAt: string | null; readonly error: string | null }
+
+interface Install { readonly at: string; readonly version: string; readonly label?: string; readonly from: string | null; readonly error: string | null }
+
+/** The day in "0.1.0-alpha.20261229.1385". */
+function versionDay(version: string): string | null {
+  const [, year, month, day] = /[-.](20\d\d)([01]\d)([0-3]\d)(?:\.|$)/.exec(version) ?? [];
+  return year ? `${year}-${month}-${day}` : null;
+}
 
 export interface UpdatesOptions {
   /** Null when no part of Tantalar can replace this copy. */
@@ -55,6 +65,8 @@ export class Updates {
   get #nightly(): boolean { return this.#current.channel === "nightly"; }
 
   async register(): Promise<void> {
+    await this.#recordFailure();
+    await this.#recordStart();
     await this.scheduler.declareJob("core", "update-check", "every 24h", async () => {
       if (this.#nightly) return { state: "skipped", outcome: "Nightly builds do not check for updates." };
       // A home without internet is normal, so a failed check is not a failed job.
@@ -75,6 +87,8 @@ export class Updates {
     const install = installKind(this.options.env);
     const release = this.#nightly ? null : this.#newer(saved.release);
     const last = installer?.lastResult() ?? null;
+    // The installer can forget it, for example when the update service of Docker starts again.
+    await this.#recordFailure();
     return {
       current: { version: this.#current.version, label: this.#current.label, channel: this.#current.channel },
       install,
@@ -92,6 +106,21 @@ export class Updates {
       progress: installer?.progress() ?? null,
       // A failed update is history when this version, or a later one, arrived in another way.
       lastResult: last && !last.installed && compareVersions(this.#current.version, last.version) >= 0 ? null : last,
+    };
+  }
+
+  /** The changelog of this version and the ones before it, and what was installed here. */
+  async history(): Promise<UpdateHistory> {
+    await this.#recordFailure();
+    const [{ release }, installs] = await Promise.all([this.#saved(), this.#installs()]);
+    const notes = release?.notes ?? [];
+    const labels = new Map([...notes, ...installs, this.#current].flatMap(({ version, label }) => label ? [[version, label] as const] : []));
+    const named = (version: string) => ({ version, label: labels.get(version) ?? version });
+    return {
+      releases: this.#nightly ? [] : notes.filter(entry => compareVersions(entry.version, this.#current.version) <= 0)
+        .sort((a, b) => compareVersions(b.version, a.version))
+        .map(entry => ({ ...entry, day: versionDay(entry.version), url: releasePage(entry.version) })),
+      installs: installs.reverse().map(({ at, version, from, error }) => ({ at, ...named(version), from: from === null ? null : named(from), error })),
     };
   }
 
@@ -119,6 +148,8 @@ export class Updates {
     // The person gets exactly the version whose notes the page showed.
     if (release.version !== version) throw new UpdateError(`The newest version is now ${release.label}. Read its notes, then start the update again.`);
     if (!this.#newer(release)) throw new UpdateError(`Tantalar ${release.label} is not newer than the installed version.`);
+    // The installer forgets the last result when a new update starts.
+    await this.#recordFailure();
     await installer.start(release);
   }
 
@@ -126,6 +157,50 @@ export class Updates {
 
   #newer(release: Release | null): Release | null {
     return release && compareVersions(release.version, this.#current.version) > 0 ? release : null;
+  }
+
+  /** Oldest first. */
+  async #installs(): Promise<Install[]> {
+    const rows = await this.db.selectFrom("plugin_documents").select(jsonText("doc")).where("pluginId", "=", HISTORY).execute();
+    return rows.map(row => JSON.parse(row.doc) as Install).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  }
+
+  async #add(key: string, install: Install): Promise<void> { await this.#store.put(HISTORY, key, install); }
+
+  /** Each way to install ends with a start of the new version, so the start is what this records. */
+  async #recordStart(): Promise<void> {
+    let last = (await this.#installs()).filter(install => !install.error).at(-1);
+    if (!last) last = await this.#recordOlder();
+    if (last?.version === this.#current.version) return;
+    const at = new Date().toISOString();
+    await this.#add(`installed:${at}`, { at, version: this.#current.version, label: this.#current.label, from: last?.version ?? null, error: null });
+  }
+
+  /**
+   * Versions from before this history. The audit log names each started update and the version that
+   * started it, so an update was installed when the next one started from it.
+   */
+  async #recordOlder(): Promise<Install | undefined> {
+    const rows = await this.db.selectFrom("audit_log").select(["targetId", "occurredAt", jsonText("detail")])
+      .where("action", "=", "system.update.started").orderBy("occurredAt").execute();
+    const started = rows.map(row => ({ at: row.occurredAt, version: row.targetId, from: (JSON.parse(row.detail) as { from?: string }).from ?? null }));
+    let last: Install | undefined;
+    for (const [index, { at, version, from }] of started.entries()) {
+      if ((started[index + 1]?.from ?? this.#current.version) !== version) continue;
+      last = { at, version, from, error: null };
+      await this.#add(`installed:${at}`, last);
+    }
+    return last;
+  }
+
+  async #recordFailure(): Promise<void> {
+    const last = this.options.installer?.lastResult();
+    if (!last || last.installed || !Number.isFinite(Date.parse(last.at))) return;
+    const key = `failed:${last.at}`;
+    // The installer still names it after a later version arrived in another way. The first record is right.
+    if (await this.#store.get(HISTORY, key)) return;
+    const from = compareVersions(this.#current.version, last.version) < 0 ? this.#current.version : null;
+    await this.#add(key, { at: last.at, version: last.version, from, error: last.error ?? "The update did not install." });
   }
 
   async #saved(): Promise<Saved> {
@@ -185,6 +260,10 @@ export function registerUpdateRoutes(app: FastifyInstance, updates: Updates, dep
   app.get("/api/v1/system/updates", async (request, reply) => {
     if (!await requirePerson(request, reply)) return;
     return updates.status();
+  });
+  app.get("/api/v1/system/updates/history", async (request, reply) => {
+    if (!await requirePerson(request, reply)) return;
+    return updates.history();
   });
   app.post("/api/v1/system/updates/check", async (request, reply) => {
     if (!await requirePerson(request, reply)) return;

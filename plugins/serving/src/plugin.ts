@@ -26,6 +26,7 @@ import {
   isDirectPlayable,
   parsePlaybackPreferences,
   uuidv7,
+  formatEpisodeKey,
   isEpisodeItemKey,
   languageCode,
   seriesOfItemKey,
@@ -35,7 +36,7 @@ import {
   type PlaybackDecision,
   type PlaybackPolicy,
   type PlaybackPreferences,
-  type ResumePoint,
+  type ResumePoint as PlaybackPosition,
   type PlaybackTrackPreferences,
   type SubtitleTrack,
 } from "@tantalar/contracts";
@@ -212,6 +213,8 @@ function sameSource(entry: LibraryEntry, other: LibraryEntry): boolean {
     && entry.versionId === other.versionId && entry.container === other.container;
 }
 const viewers = new Map<string, Set<string>>(); // userId -> visible libraryIds
+// A player can report zero before its first frame. Only an explicit reset dismisses a suggestion.
+type ResumePoint = PlaybackPosition & { dismissedAt?: string };
 const resumes = new Map<string, ResumePoint>(); // Viewer/file keys, or viewer/movie/item keys after versioning.
 const resumesByUser = new Map<string, Map<string, ResumePoint>>(); // userId -> (resumeKey -> point)
 /** Watch history uses the same identity as resume state, newest first. */
@@ -812,10 +815,28 @@ function visibleProgress(userId: string, precomputedVisible?: readonly LibraryEn
 const COMPLETE_RATIO = 0.95;
 const isComplete = (positionMs: number, durationMs: number) => durationMs > 0 && positionMs >= durationMs * COMPLETE_RATIO;
 
-function continueWatchingFor(userId: string, precomputedVisible?: readonly LibraryEntry[]) {
-  return visibleProgress(userId, precomputedVisible)
+/** Home can continue a show from the beginning of a new episode. Other views list actual progress only. */
+function continueWatchingFor(userId: string, visible: readonly LibraryEntry[], homeStates?: ReadonlyMap<string, WatchedState>) {
+  const points = visibleProgress(userId, visible);
+  const rows: Array<{ fileId: string; positionMs: number; durationMs: number; updatedAt: string; nextEpisode?: string }> = points
     .filter(r => r.positionMs > 0 && r.positionMs < r.durationMs * COMPLETE_RATIO)
-    .slice(0, 20).map(r => ({ fileId: r.fileId, positionMs: r.positionMs, durationMs: r.durationMs }));
+    .map(({ fileId, positionMs, durationMs, updatedAt }) => ({ fileId, positionMs, durationMs, updatedAt }));
+  if (homeStates?.size) {
+    const active = new Set(rows.map(row => titleKey(entries.get(row.fileId)!)));
+    const resets = new Map<string, string>();
+    for (const point of resumesByUser.get(userId)?.values() ?? []) {
+      if (!point.dismissedAt) continue;
+      const source = entries.get(point.fileId);
+      if (!source) continue;
+      const id = watchedIdentity(source);
+      if (point.dismissedAt > (resets.get(id) ?? "")) resets.set(id, point.dismissedAt);
+    }
+    for (const { entry, key, at } of nextEpisodes(visible, homeStates, active, resets)) {
+      rows.push({ fileId: entry.fileId, positionMs: 0, durationMs: entry.durationMs ?? 0, updatedAt: at, nextEpisode: key });
+    }
+    rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.fileId.localeCompare(b.fileId));
+  }
+  return rows.slice(0, 20).map(({ updatedAt: _, ...row }) => row);
 }
 
 /** The title that watched state applies to: a movie with all its versions, or one episode with all its files. */
@@ -965,6 +986,54 @@ function titleKey(entry: LibraryEntry): string {
     : `movie:${entry.itemKey}`;
 }
 
+/** Numbered episodes in the same order as the player. Specials do not advance a season. */
+function episodeOrder(entry: LibraryEntry) {
+  const match = /[:/]S(\d{1,3})E(\d{1,4})(?:-E(\d{1,4}))?$/i.exec(entry.itemKey);
+  if (!match) return;
+  const season = Number(match[1]), first = Number(match[2]), last = Number(match[3] ?? first);
+  if (!season || !first || last < first) return;
+  return { first: season * 10_000 + first, last: season * 10_000 + last, key: formatEpisodeKey(season, first, last) };
+}
+
+/** Find the last completion, then the first available unwatched episode after it, regardless of scan order. */
+function nextEpisodes(visible: readonly LibraryEntry[], states: ReadonlyMap<string, WatchedState>,
+  active: ReadonlySet<string>, resets: ReadonlyMap<string, string>) {
+  type Candidate = { entry: LibraryEntry; first: number; key: string };
+  const shows = new Map<string, { last: number; at: string; next?: Candidate }>();
+  for (const entry of visible) {
+    if (entry.kind !== "series") continue;
+    const state = states.get(watchedIdentity(entry));
+    if (!state?.watched) continue;
+    const id = titleKey(entry);
+    if (active.has(id)) continue;
+    const episode = episodeOrder(entry);
+    if (!episode) continue;
+    const at = state.watchedAt ?? "";
+    const previous = shows.get(id);
+    if (!previous || at > previous.at || (at === previous.at && episode.last > previous.last))
+      shows.set(id, { last: episode.last, at });
+  }
+  if (!shows.size) return [];
+  for (const entry of visible) {
+    if (entry.kind !== "series") continue;
+    const show = shows.get(titleKey(entry));
+    if (!show || states.get(watchedIdentity(entry))?.watched) continue;
+    const episode = episodeOrder(entry);
+    if (!episode || episode.last <= show.last) continue;
+    const next = show.next;
+    if (!next || episode.first < next.first || (episode.first === next.first && entry.fileId < next.entry.fileId))
+      show.next = { entry, first: episode.first, key: episode.key };
+  }
+  const result = [];
+  for (const { next, at } of shows.values()) {
+    if (!next) continue;
+    // A reset dismisses this suggestion. Do not skip ahead to a later episode in its place.
+    const reset = resets.get(watchedIdentity(next.entry));
+    if (reset === undefined || reset < at) result.push({ entry: next.entry, key: next.key, at });
+  }
+  return result;
+}
+
 /** The file that Play on a title starts: for a matched show, the first episode that is not watched, as on the Series page. */
 function playsFirst(title: LibraryEntry, libraries: ReadonlySet<string> | undefined, states: ReadonlyMap<string, WatchedState>): LibraryEntry {
   if (!MANAGED_SERIES_KEY_RE.test(title.itemKey)) return title;
@@ -987,7 +1056,8 @@ function playsFirst(title: LibraryEntry, libraries: ReadonlySet<string> | undefi
  */
 function homeView(userId: string, limit: number, shelfLimit = 18) {
   const visible = visibleEntries(userId);
-  const continueWatching = continueWatchingFor(userId, visible);
+  const states = watchedStates(userId);
+  const continueWatching = continueWatchingFor(userId, visible, states);
   const firstOfTitle: LibraryEntry[] = [];
   const movieTitles: LibraryEntry[] = [];
   const seriesTitles: LibraryEntry[] = [];
@@ -1006,7 +1076,6 @@ function homeView(userId: string, limit: number, shelfLimit = 18) {
   }
   // With one kind only, a kind shelf repeats In your library. The web client hides it.
   const bothKinds = movieTitles.length > 0 && seriesTitles.length > 0;
-  const states = watchedStates(userId);
   const plays = (title: LibraryEntry) => playsFirst(title, viewers.get(userId), states).fileId;
   const shelves = {
     library: firstOfTitle.slice(0, limit).map(plays),
@@ -2282,13 +2351,16 @@ const plugin: PluginDefinition = definePlugin({
             if (inferred?.watched)
               setWatchedRecord({ userId, identity, watched: true, ...(inferred.watchedAt ? { watchedAt: inferred.watchedAt } : {}) });
           }
+          const updatedAt = new Date().toISOString();
+          const dismissedAt = entry.kind === "series" && positionMs === 0 ? (isRewind ? updatedAt : prev?.dismissedAt) : undefined;
           const point: ResumePoint = {
             userId,
             fileId,
             ...(key !== `${userId}:${fileId}` ? { itemKey: entry.itemKey } : {}),
             positionMs,
             durationMs,
-            updatedAt: new Date().toISOString(),
+            updatedAt,
+            ...(dismissedAt ? { dismissedAt } : {}),
           };
           // Keep legacy rows readable, but remove superseded points for this movie.
           if (point.itemKey) {
@@ -2311,6 +2383,11 @@ const plugin: PluginDefinition = definePlugin({
           // Completion marks the title watched. A rewatch that stops early keeps it watched.
           if (completed) writeWatched(userId, entry, true, point.updatedAt, true);
           const list = history.get(key) ?? [];
+          // Removing or opening an unplayed episode is not a playback start.
+          if (entry.kind === "series" && positionMs === 0 && !list.length) {
+            persistWatch();
+            return { accepted: true, resumePoint: point };
+          }
           const wasWatched = historyWatched(list);
           if (point.itemKey) {
             const movieFiles = movieFilesByItemKey.get(entry.itemKey);
@@ -2394,7 +2471,9 @@ const plugin: PluginDefinition = definePlugin({
             // supply its History row, including the original watched date.
             .filter(point => {
               if (point.positionMs !== 0) return true;
-              const record = watchedByUser.get(userId)?.get(watchedIdentity(visible.get(point.fileId)!));
+              const entry = visible.get(point.fileId)!;
+              if (entry.kind === "series" && !history.has(watchKey(userId, entry))) return false;
+              const record = watchedByUser.get(userId)?.get(watchedIdentity(entry));
               return !(record?.watched && record.watchedAt);
             })
             .map((point) => {

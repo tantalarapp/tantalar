@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Kysely } from "kysely";
-import type { UpdateProgress, UpdateResult, UpdateStatus } from "@tantalar/contracts";
+import type { UpdateHistory, UpdateProgress, UpdateResult, UpdateStatus } from "@tantalar/contracts";
 import { DownloadJobStore, migrate, openDatabase, type Db } from "@tantalar/db";
 import { AuthService } from "../apps/server/src/auth.js";
 import { ServiceContainer } from "../apps/server/src/container.js";
@@ -21,6 +21,8 @@ import { activeWork, Updates, type UpdatesOptions } from "../apps/server/src/upd
 import { cleanupTempDirectories, mkdtempSync } from "./support/temp-directory.js";
 
 const JOB = "core::update-check";
+/** CI sets it. The audit log has another column type in PostgreSQL. */
+const pgUrl = process.env["TEST_POSTGRES_URL"];
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const keys = { test: publicKey.export({ type: "spki", format: "der" }).toString("base64") };
 const current = { version: "1.0.0", label: "1.0", channel: "stable" };
@@ -210,10 +212,73 @@ describe("install", () => {
   });
 });
 
+describe("history", () => {
+  const as = (version: string) => ({ current: { ...current, version, label: `Tantalar ${version}` } });
+  const lines = ({ installs }: UpdateHistory) => installs.map(({ version, from, error }) => [version, from?.version ?? null, error]);
+
+  it("records each version one time, however it was installed, also when a person goes back", async () => {
+    // Two real starts are never in the same millisecond.
+    const next = async (version: string) => { await new Promise(resolve => setTimeout(resolve, 2)); return start(as(version)); };
+    await next("1.0.0");
+    await next("1.0.0");
+    await next("1.1.0");
+    const { updates } = await next("1.0.0");
+    const history = await updates.history();
+    expect(lines(history)).toEqual([["1.0.0", "1.1.0", null], ["1.1.0", "1.0.0", null], ["1.0.0", null, null]]);
+    expect(history.installs[1]).toMatchObject({ label: "Tantalar 1.1.0" });
+    expect(Date.parse(history.installs[0]!.at)).toBeGreaterThan(Date.now() - 60_000);
+  });
+
+  it("keeps a failed update after the installer forgets it", async () => {
+    const installer = new FakeInstaller();
+    const { updates } = await start({ installer });
+    installer.result = { version: "1.1.0", installed: false, error: "The disk is full.", at: new Date(Date.now() + 1000).toISOString() };
+    // The header asks for the status, also when nobody opens the page.
+    await updates.status();
+    // The installer still has the result after a person installed that version by hand.
+    const byHand = await start({ installer, ...as("1.1.0") });
+    installer.result = null;
+    const entries = lines(await byHand.updates.history());
+    expect(entries).toHaveLength(3);
+    expect(entries).toContainEqual(["1.1.0", "1.0.0", "The disk is full."]);
+  });
+
+  it.each(["sqlite", "postgres"] as const)("takes the updates from before the history out of the audit log, without the ones that did not install (%s)", async (dialect) => {
+    if (dialect === "postgres") {
+      if (!pgUrl) return;
+      await db.destroy();
+      db = await openDatabase({ dialect, postgresUrl: pgUrl });
+      await migrate(db);
+      for (const table of ["plugin_documents", "audit_log"] as const) await db.deleteFrom(table).execute();
+    }
+    const started = (from: string, to: string, occurredAt: string) => db.insertInto("audit_log").values({
+      id: occurredAt, actorUserId: null, actorUsername: "admin", action: "system.update.started", targetType: "system", targetId: to, detail: JSON.stringify({ from }), occurredAt,
+    }).execute();
+    await started("0.8.0", "0.9.0", "2026-12-01T00:00:00.000Z");
+    await started("0.9.0", "0.9.5", "2026-12-02T00:00:00.000Z");
+    await started("0.9.0", "1.0.0", "2026-12-03T00:00:00.000Z");
+    const { updates } = await start();
+    expect(lines(await updates.history())).toEqual([["1.0.0", "0.9.0", null], ["0.9.0", "0.8.0", null]]);
+    expect(lines(await (await start()).updates.history())).toHaveLength(2);
+  });
+
+  it("gives the changelog of this version and older ones, with their days and pages", async () => {
+    const version = "1.0.0-alpha.20261229.1385";
+    answer = { body: signed(release("1.1.0", "0.9.0", version)) };
+    const { updates } = await start(as(version));
+    expect((await updates.history()).releases).toEqual([]);
+    await updates.check();
+    expect((await updates.history()).releases).toEqual([
+      { version, label: version, changes: [`Changes of ${version}`], day: "2026-12-29", url: `https://github.com/tantalarapp/tantalar/releases/tag/v${version}` },
+      { version: "0.9.0", label: "0.9.0", changes: ["Changes of 0.9.0"], day: null, url: "https://github.com/tantalarapp/tantalar/releases/tag/v0.9.0" },
+    ]);
+  });
+});
+
 describe("routes", () => {
   let app: Awaited<ReturnType<typeof buildServer>>, installer: FakeInstaller, admin: Record<string, string>, viewer: Record<string, string>, key: Record<string, string>;
   const url = "/api/v1/system/updates";
-  const all = [["GET", url], ["POST", `${url}/check`], ["PUT", `${url}/settings`, { checkEnabled: false }], ["POST", `${url}/install`, { version: "1.1.0" }]] as const;
+  const all = [["GET", url], ["GET", `${url}/history`], ["POST", `${url}/check`], ["PUT", `${url}/settings`, { checkEnabled: false }], ["POST", `${url}/install`, { version: "1.1.0" }]] as const;
   const send = (method: "GET" | "POST" | "PUT", path: string, headers: Record<string, string>, payload?: object) => app.inject({ method, url: path, headers, ...(payload ? { payload } : {}) });
 
   beforeEach(async () => {

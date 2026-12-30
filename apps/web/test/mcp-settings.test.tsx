@@ -243,4 +243,42 @@ describe("Control MCP setup", () => {
       expect(field.checked).toBe(!before);
     }
   });
+
+  it("offers write scopes when the server has mutating tools and warns when the mutation gate is off", async () => {
+    let createdKey: { name: string; scopes: string[] } | null = null;
+    const withWriteTools = {
+      ...STATUS,
+      tools: [
+        ...STATUS.tools,
+        {
+          name: "dev.tantalar.mcp.library.scan",
+          purpose: "Start a library scan.",
+          mutates: true,
+          enabled: false,
+          requiredScopes: ["library.write"],
+        },
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/v1/mcp/status") return response(withWriteTools);
+      if (path === "/api/v1/api-keys" && init?.method === "POST") {
+        createdKey = JSON.parse(String(init.body));
+        return response({ key: { id: "key-w1", name: createdKey!.name, scopes: createdKey!.scopes, createdAt: "2026-12-29T00:00:00.000Z", revokedAt: null, expiresAt: null }, secret: "tantalar_write_once" });
+      }
+      if (path === "/api/v1/api-keys") return response({ keys: [] });
+      if (path === "/api/v1/mcp/test") return response({ ok: true, code: null, checks: [{ name: "initialize", ok: true }, { name: "ping", ok: true }, { name: "tools/list", ok: true }], tools: [] });
+      return response({}, 404);
+    }));
+
+    renderControl();
+    fireEvent.click(await screen.findByRole("button", { name: "Show connection permissions" }));
+    fireEvent.click(screen.getByLabelText("library.read"));
+    fireEvent.click(screen.getByLabelText("library.write"));
+    expect(screen.getByText(/MCP write tools stay disabled until you enable the global mutation gate/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Create key with write scopes" }));
+    await waitFor(() => expect(createdKey).not.toBeNull());
+    expect(createdKey!.scopes).toEqual(expect.arrayContaining(["events.read", "library.read", "library.write"]));
+  });
 });

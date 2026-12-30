@@ -210,13 +210,17 @@ const tagsOf = (row: TorrentRow): string[] => row.tags.split(",").map((tag) => t
 
 function toStatus(row: TorrentRow, downloadId: string): DownloadStatus {
   const state = mapQbitState(row.state);
+  const sizeBytes = Math.max(0, Math.trunc(Number(row.size) || 0));
+  const completed = Number(row.completed);
+  const receivedBytes = Number.isFinite(completed) && completed >= 0 ? Math.min(sizeBytes, Math.trunc(completed)) : undefined;
   return {
     downloadId,
     itemKey: decodeURIComponent(TAG.exec(downloadId)?.[1] ?? downloadId),
     state,
     progressPercent: Math.round(row.progress * 100),
     // The size of a magnet link is not known at first.
-    sizeBytes: Math.max(0, row.size),
+    sizeBytes,
+    ...(receivedBytes !== undefined ? { receivedBytes } : {}),
     // qBittorrent gives a state and no text.
     ...(state === "failed" ? { error: `qBittorrent: ${row.state}` } : {}),
   };

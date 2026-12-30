@@ -29,12 +29,13 @@ import {
   type PaginationState,
   type RowData,
 } from "@tanstack/react-table";
-import { Group, Menu, TextInput, Button, Table, Box, NativeSelect, Select, Skeleton, Text, Tooltip, CloseButton, Checkbox, VisuallyHidden } from "@mantine/core";
+import { Group, Menu, TextInput, Button, Table, Box, NativeSelect, Select, Skeleton, Text, CloseButton, Checkbox, VisuallyHidden } from "@mantine/core";
 import { IconTablecells, IconListBullet, IconRectangleSplit2x1, IconSquareGrid3x3, IconSquareGrid2x2, IconSquare, IconLine3HorizontalDecrease, IconMagnifyingglass, IconArrowUpArrowDown, IconArrowUp, IconArrowDown, IconSliderHorizontal3, IconCheckmark } from "symbols-react";
 import { api } from "../api";
 import { labelKind, metadataLabel } from "../state-label";
 import { ActionNotice } from "../components/ActionNotice";
 import { qualityTier } from "../components/QualityTag";
+import { SegmentedButtonGroup } from "../components/SegmentedSwitch";
 import "./DenseGrid.css";
 
 import { CollectionUserContext } from "./collection-user-context";
@@ -138,6 +139,14 @@ export interface DenseGridProps<T> {
    * the selection, so an action never reaches a row the user cannot see.
    */
   selection?: GridSelection<T>;
+  /** Leading control rendered before the title and artwork of each row. */
+  rowLeading?: {
+    /** Accessible column header label in Details view. */
+    label: string;
+    /** Whether a row displays a leading control. When omitted, every row reserves the slot. */
+    canRender?: (row: T) => boolean;
+    render: (row: T) => ReactNode;
+  };
 }
 
 export interface GridSelection<T> {
@@ -216,6 +225,7 @@ export function DenseGrid<T>({
   total,
   continuous,
   selection,
+  rowLeading,
 }: DenseGridProps<T>) {
   const paginationEnabled = paginationOption && !continuous;
   const userId = useContext(CollectionUserContext);
@@ -280,8 +290,10 @@ export function DenseGrid<T>({
     observer.observe(node);
     return () => observer.disconnect();
   }, [foldable]);
+  const hasLeading = Boolean(rowLeading && (rowLeading.canRender ? data.some(rowLeading.canRender) : true));
+  const leadingColumnWidth = layout.density === "comfortable" ? 60 : 52;
   const widthOf = (column: ColumnDef<T, unknown>) => columnSizing[String(column.id)] ?? column.size ?? 150;
-  let columnsWidth = visibleColumns.reduce((sum, column) => sum + widthOf(column), selection ? 36 : 0);
+  let columnsWidth = visibleColumns.reduce((sum, column) => sum + widthOf(column), (selection ? 36 : 0) + (hasLeading ? leadingColumnWidth : 0));
   const folded = new Set<string>();
   if (foldable && view === "details" && boxWidth > 0) {
     const order = visibleColumns.filter(column => column.meta?.fold !== undefined).sort((a, b) => a.meta!.fold! - b.meta!.fold!);
@@ -440,14 +452,20 @@ export function DenseGrid<T>({
     </div>)}</dl> : null;
   };
   const compact = view !== "details" && view !== "list";
-  const renderCompactFields = (cells: Cell<T, unknown>[]) => {
+  const tileView = view === "small" || view === "medium" || view === "large";
+  const renderLeading = (row: T) => rowLeading && (!rowLeading.canRender || rowLeading.canRender(row)) ? rowLeading.render(row) : null;
+  const renderCompactFields = (cells: Cell<T, unknown>[], leading?: ReactNode) => {
     const fields = cells.filter(cell => cell.column.accessorFn && !cell.column.columnDef.meta?.secondary);
     const [title] = fields;
     const basics = table.getAllLeafColumns().some(column => column.columnDef.meta?.compact)
       ? fields.filter(cell => cell !== title && cell.column.columnDef.meta?.compact)
       : fields.slice(1, 3);
     return <>
-      {title ? <div className="tantalar-explorer__field" data-primary>{renderValue(title)}</div> : null}
+      {title ? (
+        hasLeading && tileView
+          ? <div className="tantalar-explorer__primary-row">{leading ? <div className="tantalar-explorer__leading">{leading}</div> : null}<div className="tantalar-explorer__field" data-primary>{renderValue(title)}</div></div>
+          : <div className="tantalar-explorer__field" data-primary>{renderValue(title)}</div>
+      ) : null}
       <div className="tantalar-explorer__basics">{basics.filter(hasValue).map(cell => {
         const label = cell.column.columnDef.meta?.compactLabel;
         return <div key={cell.id} data-labelled={label ? true : undefined}>{label ? <span className="tantalar-explorer__label">{label}</span> : null}{renderValue(cell)}</div>;
@@ -536,7 +554,7 @@ export function DenseGrid<T>({
   const showPageControls = filteredRowCount > PAGE_SIZES[0] || pagination.pageSize !== PAGE_SIZES[0] || pagination.pageIndex > 0;
 
   return (
-    <Box ref={boxRef} data-testid={testId} className="tantalar-explorer" data-view={view} data-density={layout.density} aria-busy={loading || pendingQuery || undefined}>
+    <Box ref={boxRef} data-testid={testId} className="tantalar-explorer" data-view={view} data-density={layout.density} data-has-leading={hasLeading || undefined} aria-busy={loading || pendingQuery || undefined}>
       <div className="tantalar-dense-grid__toolbar">
         <div className="tantalar-explorer__primary">
           {toolbarStart}
@@ -623,15 +641,20 @@ export function DenseGrid<T>({
               <Menu.Item color="red" onClick={resetLayout}>Reset layout</Menu.Item>
             </Menu.Dropdown>
           </Menu>
-          <div role="group" aria-label="Layout" className="tantalar-explorer__layouts">
-            {views.map(({ value, label, icon: Icon }) => <Tooltip key={value} label={label} openDelay={400} withinPortal>
-              <Button variant="default" className="tantalar-explorer__layout"
-                aria-label={`${label} layout`} aria-pressed={view === value}
-                onClick={() => onLayoutChange({ ...layout, view: value })}>
-                <Icon width={16} height={16} fill="currentColor" aria-hidden="true" />
-              </Button>
-            </Tooltip>)}
-          </div>
+          <SegmentedButtonGroup
+            aria-label="Layout"
+            className="tantalar-explorer__layouts"
+            itemClassName="tantalar-explorer__layout"
+            value={view}
+            onChange={(nextView) => onLayoutChange({ ...layout, view: nextView })}
+            options={views.map(({ value, label, icon: Icon }) => ({
+              value,
+              label,
+              ariaLabel: `${label} layout`,
+              tooltip: label,
+              content: <Icon width={16} height={16} fill="currentColor" aria-hidden="true" />,
+            }))}
+          />
         </div>
       </div>
       {filtersOpen && filters.length ? <section id={filterPanelId} aria-label="Collection filters" className="tantalar-explorer__filter-panel">
@@ -671,10 +694,12 @@ export function DenseGrid<T>({
             // Keep each row in the column it has in the full result, so rows added or removed above never reflow it.
             const startColumn = index === 0 && continuous && gridColumns > 1 ? (continuous.firstIndex % gridColumns) + 1 : undefined;
             // A cell of another grid can show something that is not in its record, such as the time, so those cards are always drawn.
-            const from = continuous ? [row.original, place, startColumn, view, layout, columns, artwork, rowDetail, onRowActivate, cardActivation, isRowSelected, rowAriaLabel, rowTestId, selection] : [{}];
+            const from = continuous ? [row.original, place, startColumn, view, layout, columns, artwork, rowDetail, onRowActivate, cardActivation, isRowSelected, rowAriaLabel, rowTestId, selection, rowLeading] : [{}];
             // In a window, the place in the full result keeps a card when rows above it come or go.
             return <GridCard key={place ?? row.id} from={from} draw={() => {
             const detail = rowDetail?.(row.original);
+            const leading = renderLeading(row.original);
+            const leadingSlotBeforeArt = hasLeading && !tileView;
             return <article data-testid={rowTestId?.(row.original)} role="listitem" className="tantalar-explorer__item" data-selected={isRowSelected?.(row.original) || undefined} data-checked={rowChecked(row.original) || undefined} data-selectable={selection ? true : undefined}
               data-index={place}
               style={startColumn ? { gridColumnStart: startColumn } : undefined}
@@ -684,7 +709,7 @@ export function DenseGrid<T>({
                 "aria-label": rowAriaLabel?.(row.original),
                 onClick: (event: MouseEvent<HTMLElement>) => {
                   // Actions inside the card, and text selection, never open the card.
-                  if ((event.target as HTMLElement).closest("button,a,input,select,textarea,summary,label,[role=menuitem],.tantalar-explorer__select")) return;
+                  if ((event.target as HTMLElement).closest("button,a,input,select,textarea,summary,label,[role=menuitem],.tantalar-explorer__select,.tantalar-explorer__leading")) return;
                   if (window.getSelection()?.toString()) return;
                   onRowActivate(row.original);
                 },
@@ -695,10 +720,25 @@ export function DenseGrid<T>({
                   }
                 },
               } : {})}>
-              {selection ? <div className="tantalar-explorer__select">{rowCheckbox(row.original)}</div> : null}
-              {artwork ? <div className="tantalar-explorer__artwork">{artwork(row.original)}</div> : null}
+              {selection && !artwork ? <div className="tantalar-explorer__select">{rowCheckbox(row.original)}</div> : null}
+              {artwork ? (
+                leadingSlotBeforeArt ? (
+                  <div className="tantalar-explorer__media">
+                    <div className="tantalar-explorer__leading" aria-hidden={!leading || undefined}>{leading}</div>
+                    <div className="tantalar-explorer__artwork">
+                      {selection ? <div className="tantalar-explorer__select">{rowCheckbox(row.original)}</div> : null}
+                      {artwork(row.original)}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="tantalar-explorer__artwork">
+                    {selection ? <div className="tantalar-explorer__select">{rowCheckbox(row.original)}</div> : null}
+                    {artwork(row.original)}
+                  </div>
+                )
+              ) : leadingSlotBeforeArt ? <div className="tantalar-explorer__leading" aria-hidden={!leading || undefined}>{leading}</div> : null}
               <div className="tantalar-explorer__fields">
-                {compact ? renderCompactFields(row.getAllCells().filter(cell => cell.column.getIsVisible())) : renderFields(row.getVisibleCells().filter(cell => !cell.column.columnDef.meta?.secondary))}
+                {compact ? renderCompactFields(row.getAllCells().filter(cell => cell.column.getIsVisible()), tileView ? leading : undefined) : renderFields(row.getVisibleCells().filter(cell => !cell.column.columnDef.meta?.secondary))}
                 {!compact && row.getVisibleCells().some(cell => cell.column.columnDef.meta?.secondary && hasValue(cell)) ? <Disclosure label="More details" className="tantalar-explorer__more">{renderFields(row.getVisibleCells().filter(cell => cell.column.columnDef.meta?.secondary))}</Disclosure> : null}
                 {detail ? <div className="tantalar-explorer__detail">{detail}</div> : null}
                 {onRowActivate && cardActivation === "button" ? <Button variant="subtle" aria-pressed={isRowSelected?.(row.original)} onClick={() => onRowActivate(row.original)}>{rowAriaLabel?.(row.original) ?? "Open"}</Button> : null}
@@ -713,12 +753,13 @@ export function DenseGrid<T>({
           captionSide="top"
           className={layout?.density === "dense" ? "tantalar-grid-table tantalar-grid-dense" : "tantalar-grid-table"}
           aria-label={ariaLabel ?? testId}
-          style={{ minWidth: foldable && boxWidth > 0 ? undefined : table.getTotalSize() + (selection ? 36 : 0), tableLayout: "fixed" }}
+          style={{ minWidth: foldable && boxWidth > 0 ? undefined : table.getTotalSize() + (selection ? 36 : 0) + (hasLeading ? leadingColumnWidth : 0), tableLayout: "fixed" }}
         >
           <Table.Thead>
             {table.getHeaderGroups().map((hg) => (
               <Table.Tr key={hg.id}>
                 {selection ? <Table.Th className="tantalar-grid-select" style={{ padding }} aria-label="Select" /> : null}
+                {hasLeading ? <Table.Th className="tantalar-grid-leading" style={{ padding }} aria-label={rowLeading!.label} /> : null}
                 {hg.headers.map((h) => (
                   <Table.Th
                     key={h.id}
@@ -772,7 +813,7 @@ export function DenseGrid<T>({
             {loading && !data.length ? (
               Array.from({ length: LOADING_ROWS }, (_, i) => (
                 <Table.Tr key={`loading-${i}`}>
-                  {Array.from({ length: leafCount + (selection ? 1 : 0) }, (_, j) => (
+                  {Array.from({ length: leafCount + (selection ? 1 : 0) + (hasLeading ? 1 : 0) }, (_, j) => (
                     <Table.Td key={j} style={{ padding }}>
                       <Skeleton height={12} radius="sm" />
                     </Table.Td>
@@ -794,7 +835,7 @@ export function DenseGrid<T>({
                   aria-selected={isRowSelected ? Boolean(isRowSelected(row.original)) : undefined}
                   aria-label={rowAriaLabel?.(row.original)}
                   tabIndex={onRowActivate ? 0 : undefined}
-                  onClick={onRowActivate ? event => { if (!(event.target as HTMLElement).closest("button,a,input,select,textarea,summary,.tantalar-grid-select")) onRowActivate(row.original); } : undefined}
+                  onClick={onRowActivate ? event => { if (!(event.target as HTMLElement).closest("button,a,input,select,textarea,summary,.tantalar-grid-select,.tantalar-grid-leading")) onRowActivate(row.original); } : undefined}
                   onKeyDown={onRowActivate ? (event) => {
                     if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
                       event.preventDefault();
@@ -803,6 +844,7 @@ export function DenseGrid<T>({
                   } : undefined}
                 >
                   {selection ? <Table.Td className="tantalar-grid-select" style={{ padding }}>{rowCheckbox(row.original)}</Table.Td> : null}
+                  {hasLeading ? <Table.Td className="tantalar-grid-leading" style={{ padding }}>{renderLeading(row.original)}</Table.Td> : null}
                   {row.getVisibleCells().map((cell) => (
                     <Table.Td
                       key={cell.id}
@@ -815,7 +857,7 @@ export function DenseGrid<T>({
                     </Table.Td>
                   ))}
                 </Table.Tr>
-                {detail ? <Table.Tr className="tantalar-grid-detail"><Table.Td colSpan={leafCount + (selection ? 1 : 0)} style={{ padding }}>{detail}</Table.Td></Table.Tr> : null}
+                {detail ? <Table.Tr className="tantalar-grid-detail"><Table.Td colSpan={leafCount + (selection ? 1 : 0) + (hasLeading ? 1 : 0)} style={{ padding }}>{detail}</Table.Td></Table.Tr> : null}
                 </Fragment>;
               })
             )}

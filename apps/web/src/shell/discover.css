@@ -78,6 +78,85 @@
   outline: 1px solid color-mix(in srgb, var(--tantalar-color-text) 10%, transparent);
   outline-offset: -1px;
 }
+.tantalar-discover-shelf .tantalar-movie-artwork > * {
+  transition: opacity 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.tantalar-discover-shelf li[data-added] .tantalar-movie-artwork {
+  background: var(--tantalar-color-media-overlay, #10121a);
+}
+.tantalar-discover-shelf li[data-added] .tantalar-movie-artwork > img {
+  opacity: 0.72;
+}
+/* Hide the empty "No poster" fallback behind the Added overlay so the two labels do not collide. */
+.tantalar-discover-shelf li[data-added] .tantalar-movie-artwork > span {
+  opacity: 0;
+}
+/* Keeps the poster in place, faded behind a dark scrim, with Added and Undo centred over the artwork only. */
+.tantalar-discover-shelf__added {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  aspect-ratio: 2 / 3;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: .75rem;
+  padding: .75rem;
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: color-mix(in srgb, var(--tantalar-color-media-overlay, #10121a) 62%, transparent);
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+@starting-style {
+  .tantalar-discover-shelf__added { opacity: 0; }
+}
+.tantalar-discover-shelf__added-label {
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  color: var(--tantalar-color-media-text, #eef0f6);
+  font-size: .9375rem;
+  font-weight: 600;
+  line-height: 1.25;
+  text-shadow: 0 1px 2px rgb(0 0 0 / .45);
+}
+.tantalar-discover-shelf__added-label svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  fill: currentColor;
+}
+.tantalar-discover-shelf__undo {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 .875rem;
+  border: 1px solid color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 28%, transparent);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: color-mix(in srgb, var(--tantalar-color-media-overlay, #10121a) 86%, transparent);
+  color: var(--tantalar-color-media-text, #eef0f6);
+  font: inherit;
+  font-size: .8125rem;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 160ms ease-out;
+}
+.tantalar-discover-shelf__undo:active:not(:disabled) { transform: scale(0.96); }
+.tantalar-discover-shelf__undo:disabled {
+  background: color-mix(in srgb, var(--tantalar-color-media-overlay, #10121a) 88%, transparent);
+  border-color: color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 16%, transparent);
+  color: color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 76%, transparent);
+  cursor: progress;
+}
+.tantalar-discover-shelf .tantalar-discover-shelf__undo:focus-visible {
+  outline: 2px solid var(--tantalar-color-media-text, #eef0f6);
+  outline-offset: 2px;
+}
 .tantalar-discover-shelf strong {
   font-size: 1rem;
   line-height: 1.35;
@@ -141,6 +220,10 @@
 @media (hover: hover) {
   .tantalar-discover-shelf__open:hover strong { text-decoration: underline; text-underline-offset: .2em; }
   .tantalar-discover-shelf__dismiss:hover > span { background: #000; }
+  .tantalar-discover-shelf__undo:hover:not(:disabled) {
+    background: var(--tantalar-color-media-overlay, #10121a);
+    border-color: color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 44%, transparent);
+  }
 }
 /* Quiet posters where a mouse can reveal the control. Phones and tablets always show it. */
 @media (hover: hover) and (pointer: fine) and (min-width: 48em) {
@@ -157,4 +240,16 @@
 @media (max-width: 47.99em), (pointer: coarse) {
   .tantalar-discover-toolbar button,
   .tantalar-discover-shelf__hidden button { min-height: 44px; }
+  .tantalar-discover-shelf__undo { min-height: 44px; min-width: 84px; padding-inline: 1.125rem; font-size: .875rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tantalar-discover-shelf .tantalar-movie-artwork > *,
+  .tantalar-discover-shelf__added { transition: opacity 150ms ease; }
+  .tantalar-discover-shelf__undo { transition: background-color 150ms ease, border-color 150ms ease; }
+  .tantalar-discover-shelf__undo:active:not(:disabled) { transform: none; }
+}
+@media (forced-colors: active) {
+  .tantalar-discover-shelf__added { background: Canvas; border: 1px solid CanvasText; }
+  .tantalar-discover-shelf__added-label { color: CanvasText; text-shadow: none; }
+  .tantalar-discover-shelf__undo { background: ButtonFace; border-color: ButtonText; color: ButtonText; }
 }

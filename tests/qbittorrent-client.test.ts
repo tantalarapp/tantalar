@@ -95,7 +95,7 @@ describe.each<{ version: QbittorrentVersion | "real" }>([{ version: "4.6.7" }, {
     await kernel.supervisor.unmount(PLUGIN);
     await mount();
     await reaches(downloadId, "completed");
-    expect(await client("status", { downloadId })).toMatchObject({ itemKey: "movie-example", progressPercent: 100, sizeBytes: video.length });
+    expect(await client("status", { downloadId })).toMatchObject({ itemKey: "movie-example", progressPercent: 100, sizeBytes: video.length, receivedBytes: video.length });
     expect(await client("completed-files", { downloadId })).toEqual({ files: [{ path: join(downloads, videoName), sizeBytes: video.length }] });
     // Files stay, unless a person asks for their deletion.
     await client("remove", { downloadId, keepFiles: true });

@@ -1,6 +1,6 @@
 /**
- * Self-service account security: a signed-in person changes their own password
- * and signs out their other sessions. The PostgreSQL run needs TEST_POSTGRES_URL
+ * Self-service account security: a signed-in person changes their username or
+ * password and manages their sessions. The PostgreSQL run needs TEST_POSTGRES_URL
  * (CI sets it, see .github/workflows/ci.yml).
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -28,6 +28,7 @@ const argon2 = createRequire(new URL("../apps/server/package.json", import.meta.
 
 const OLD = "password-old-1";
 const NEW = "password-new-1";
+const USERNAME_URL = "/api/v1/auth/username";
 const PASSWORD_URL = "/api/v1/auth/password";
 const REVOKE_URL = "/api/v1/auth/sessions/revoke-others";
 
@@ -75,6 +76,81 @@ for (const dialect of ["sqlite", "postgres"] as const) {
     const device = (username: string) => devices.authenticateByName({ username, password: OLD, deviceId: `${username}-tv`, deviceName: "TV", client: "Test", clientVersion: "1" });
     const actions = async (userId: string) => (await db.selectFrom("audit_log").selectAll().where("actorUserId", "=", userId).orderBy("occurredAt").execute());
 
+    it.each(["viewer", "admin"] as const)("lets a %s rename only their own account without a password or sign-out", async (role) => {
+      const currentUsername = `original-${role}`;
+      const username = `Renée ${role}`;
+      const id = await auth.createUser(currentUsername, OLD, role);
+      const other = await auth.createUser(`other-${role}`, OLD, "viewer");
+      const here = (await login(currentUsername))!;
+      const elsewhere = (await login(currentUsername))!;
+      const tv = (await device(currentUsername))!;
+      const response = await post(`${USERNAME_URL}?userId=${other}`, here, { currentUsername, newUsername: `  ${username}  `, userId: other });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ username });
+      for (const headers of [here, elsewhere]) {
+        const me = await app.inject({ method: "GET", url: "/api/v1/auth/me", headers });
+        expect(me.json().user).toMatchObject({ id, username, role });
+      }
+      expect((await devices.authenticateToken(tv.token))?.user).toMatchObject({ userId: id, username, role });
+      expect(await login(currentUsername)).toBeNull();
+      expect(await device(currentUsername)).toBeNull();
+      expect(await login(username)).not.toBeNull();
+      expect((await device(username))?.user.userId).toBe(id);
+      expect(await auth.verifyPassword(`other-${role}`, OLD)).toMatchObject({ userId: other });
+      expect(await actions(id)).toContainEqual(expect.objectContaining({ action: "auth.username.changed", actorUsername: currentUsername }));
+    });
+
+    it("refuses invalid, duplicate, unchanged and stale usernames without losing the account", async () => {
+      const currentUsername = "rename-me";
+      const id = await auth.createUser(currentUsername, OLD, "viewer");
+      await auth.createUser("taken", OLD, "admin");
+      const here = (await login(currentUsername))!;
+      const rename = (newUsername: unknown) => post(USERNAME_URL, here, { currentUsername, newUsername });
+      for (const invalid of ["", "  ", "\u200b", "taken\u200b", "SYSTEM", "bad\0name", "a\nb", "x".repeat(65), currentUsername, null, false, ["name"]]) {
+        expect((await rename(invalid)).statusCode, JSON.stringify(invalid)).toBe(400);
+      }
+      expect((await rename(" taken ")).json()).toMatchObject({ code: "username_taken" });
+      expect((await rename("Taken")).statusCode).toBe(409);
+      expect(await auth.verifyPassword(currentUsername, OLD)).toMatchObject({ userId: id });
+      const next = "N".repeat(64);
+      expect((await rename(next)).statusCode).toBe(200);
+      expect((await rename("stale")).statusCode).toBe(409);
+      expect(await auth.verifyPassword(next, OLD)).toMatchObject({ userId: id });
+      expect((await actions(id)).filter(row => row.action === "auth.username.changed")).toHaveLength(1);
+    });
+
+    it("keeps sign-in names distinct across case, Unicode forms and simultaneous changes", async () => {
+      await auth.createUser("Mélanie", OLD, "admin");
+      await auth.createUser("member", OLD, "viewer");
+      const admin = (await login("Mélanie"))!;
+      const viewer = (await login("member"))!;
+      const change = (newUsername: string) => post(USERNAME_URL, viewer, { currentUsername: "member", newUsername });
+      expect((await change("MÉLANIE")).statusCode).toBe(409);
+      expect((await change("Me\u0301lanie")).statusCode).toBe(409);
+      expect((await post(USERNAME_URL, admin, { currentUsername: "Mélanie", newUsername: "MÉLANIE" })).statusCode).toBe(200);
+      const results = await Promise.all([change("Morgan"), post(USERNAME_URL, admin, { currentUsername: "MÉLANIE", newUsername: "morgan" })]);
+      expect(results.map(result => result.statusCode).sort()).toEqual([200, 409]);
+      expect((await post("/api/v1/users", admin, { username: "MORGAN", password: OLD, role: "viewer" })).statusCode).toBe(409);
+    });
+
+    it("does not issue browser or app credentials for a username changed during sign-in", async () => {
+      for (const signIn of [login, device]) {
+        const currentUsername = signIn === login ? "browser-before" : "app-before";
+        await auth.createUser(currentUsername, OLD, "viewer");
+        const here = (await login(currentUsername))!;
+        const verify = argon2.verify;
+        const spy = vi.spyOn(argon2, "verify").mockImplementationOnce(async (hash, password) => {
+          const valid = await verify(hash, password);
+          const response = await post(USERNAME_URL, here, { currentUsername, newUsername: currentUsername + "-new" });
+          expect(response.statusCode).toBe(200);
+          return valid;
+        });
+        try {
+          expect(await signIn(currentUsername)).toBeNull();
+        } finally { spy.mockRestore(); }
+      }
+    });
+
     it.each(["viewer"] as const)("lets a %s change their own password and keeps only this session", async (role) => {
       const name = `change-${role}`;
       const id = await auth.createUser(name, OLD, role);
@@ -119,9 +195,9 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       const id = await auth.createUser("guarded", OLD, "viewer");
       const here = (await login("guarded"))!;
       const elsewhere = (await login("guarded"))!;
-      const body = { currentPassword: OLD, newPassword: NEW };
       const { key } = await auth.createApiKey("account-key", ["*"]);
-      for (const url of [PASSWORD_URL, REVOKE_URL]) {
+      for (const url of [PASSWORD_URL, REVOKE_URL, USERNAME_URL]) {
+        const body = url === USERNAME_URL ? { currentUsername: "guarded", newUsername: "changed" } : { currentPassword: OLD, newPassword: NEW };
         expect((await post(url, {}, body)).statusCode).toBe(401);
         expect((await post(url, { authorization: `Bearer ${key}` }, body)).statusCode).toBe(401);
         expect((await post(url, { cookie: here.cookie }, body)).statusCode).toBe(403);

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DownloadJobStore, migrate, openDatabase, type Db } from "@tantalar/db";
 import type { Kysely } from "kysely";
 import { ServiceContainer } from "../apps/server/src/container.js";
-import { QueueJobOwners, isReleaseFault, LOST_DOWNLOAD_REASON, reportLostDownload, syncDownloadJobs } from "../apps/server/src/download-manager.js";
+import { DownloadEtaTracker, QueueJobOwners, isReleaseFault, LOST_DOWNLOAD_REASON, reportLostDownload, syncDownloadJobs } from "../apps/server/src/download-manager.js";
 import { EventBus, type PublishInput } from "../apps/server/src/events.js";
 import { DownloadClientError, EventTypes, type EventEnvelope } from "@tantalar/contracts";
 
@@ -561,6 +561,153 @@ describe("source-aware download synchronization", () => {
       removed: false, state: "failed", failureReason: LOST_DOWNLOAD_REASON,
     });
     expect((await jobs.getOrThrow(drifted.record.jobId)).state).toBe("downloading");
+  });
+
+  it("computes a rolling etaAt from real bytes and clears it on pause, activity, outage, completion, failure or percent-only status", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tantalar-download-eta-"));
+    db = await openDatabase({ dialect: "sqlite", sqlitePath: join(dir, "test.db") });
+    await migrate(db);
+    const jobs = new DownloadJobStore(db);
+    const { record } = await jobs.create({
+      itemKey: "movie:eta-sample",
+      title: "Sample.Film.2026.2160p",
+      source: "usenet",
+      providerPluginId: "provider-eta",
+      providerJobId: "eta-job",
+      sourceRef: `sha256:${"a".repeat(64)}`,
+      sizeBytes: 100_000_000,
+    });
+    let mono = 10_000;
+    let wall = Date.parse("2026-12-20T12:00:00.000Z");
+    const owners = new QueueJobOwners(() => mono, () => wall);
+    let providerError: Error | null = null;
+    let currentStatus: Record<string, unknown> = {
+      downloadId: "eta-job",
+      itemKey: "movie:eta-sample",
+      state: "downloading",
+      progressPercent: 10,
+      sizeBytes: 100_000_000,
+      receivedBytes: 10_000_000,
+    };
+    const container = new ServiceContainer();
+    container.register({
+      pluginId: "provider-eta",
+      capability: "dev.tantalar.capability.download-client",
+      invoke: async () => {
+        if (providerError) throw providerError;
+        return currentStatus;
+      },
+    });
+
+    // First sample establishes baseline: no ETA yet.
+    await syncDownloadJobs(jobs, container, undefined, undefined, owners);
+    expect((await jobs.getOrThrow(record.jobId)).etaAt).toBeNull();
+
+    // 2 s later: 10 MB received -> 5 MB/s -> 80 MB left = 16 s.
+    mono += 2_000;
+    wall += 2_000;
+    currentStatus = { ...currentStatus, progressPercent: 20, receivedBytes: 20_000_000 };
+    await syncDownloadJobs(jobs, container, undefined, undefined, owners);
+    expect((await jobs.getOrThrow(record.jobId)).etaAt).toBe("2026-12-20T12:00:18.000Z");
+
+    // Provider outage clears etaAt immediately instead of leaving a stale countdown.
+    mono += 2_000;
+    wall += 2_000;
+    providerError = new Error("connection timed out");
+    await syncDownloadJobs(jobs, container, undefined, undefined, owners);
+    expect((await jobs.getOrThrow(record.jobId)).etaAt).toBeNull();
+    providerError = null;
+
+    // Resuming after outage needs a fresh pair of samples, then sets etaAt again.
+    mono += 2_000;
+    wall += 2_000;
+    currentStatus = { ...currentStatus, progressPercent: 30, receivedBytes: 30_000_000 };
+    await syncDownloadJobs(jobs, container, undefined, undefined, owners);
+    expect((await jobs.getOrThrow(record.jobId)).etaAt).toBeNull();
+
+    mono += 2_000;
+    wall += 2_000;
+    currentStatus = { ...currentStatus, progressPercent: 40, receivedBytes: 40_000_000 };
+    await syncDownloadJobs(jobs, container, undefined, undefined, owners);
+    expect((await jobs.getOrThrow(record.jobId)).etaAt).toBe("2026-12-20T12:00:20.000Z");
+
+    // Entering a non-transfer activity clears etaAt.
+    mono += 2_000;
+    wall += 2_000;
+    currentStatus = { ...currentStatus, activity: { phase: "verifying", elapsedMs: 1_000 } };
+    await syncDownloadJobs(jobs, container, undefined, undefined, owners);
+    expect((await jobs.getOrThrow(record.jobId)).etaAt).toBeNull();
+
+    // Percent-only status (without real receivedBytes) never fabricates an ETA.
+    mono += 2_000;
+    wall += 2_000;
+    currentStatus = { downloadId: "eta-job", itemKey: "movie:eta-sample", state: "downloading", progressPercent: 50, sizeBytes: 100_000_000 };
+    await syncDownloadJobs(jobs, container, undefined, undefined, owners);
+    mono += 2_000;
+    wall += 2_000;
+    currentStatus = { downloadId: "eta-job", itemKey: "movie:eta-sample", state: "downloading", progressPercent: 51, sizeBytes: 100_000_000 };
+    await syncDownloadJobs(jobs, container, undefined, undefined, owners);
+    expect((await jobs.getOrThrow(record.jobId)).etaAt).toBeNull();
+
+    // Build an active ETA again, then verify failure clears it.
+    mono += 2_000;
+    wall += 2_000;
+    currentStatus = { downloadId: "eta-job", itemKey: "movie:eta-sample", state: "downloading", progressPercent: 60, sizeBytes: 100_000_000, receivedBytes: 60_000_000 };
+    await syncDownloadJobs(jobs, container, undefined, undefined, owners);
+    mono += 2_000;
+    wall += 2_000;
+    currentStatus = { ...currentStatus, progressPercent: 70, receivedBytes: 70_000_000 };
+    await syncDownloadJobs(jobs, container, undefined, undefined, owners);
+    expect((await jobs.getOrThrow(record.jobId)).etaAt).not.toBeNull();
+
+    mono += 2_000;
+    wall += 2_000;
+    currentStatus = { ...currentStatus, state: "failed", error: "NNTP server Main failed: timed out" };
+    await syncDownloadJobs(jobs, container, undefined, undefined, owners);
+    expect((await jobs.getOrThrow(record.jobId)).etaAt).toBeNull();
+
+    // Pausing or completing directly in the store clears etaAt automatically.
+    await jobs.updateProgress(record.jobId, { state: "downloading", etaAt: "2026-12-20T12:10:00.000Z" });
+    await jobs.updateProgress(record.jobId, { state: "paused" });
+    expect((await jobs.getOrThrow(record.jobId)).etaAt).toBeNull();
+
+    await jobs.updateProgress(record.jobId, { state: "downloading", etaAt: "2026-12-20T12:10:00.000Z" });
+    await jobs.updateProgress(record.jobId, { state: "completed", progressPercent: 100, receivedBytes: 100_000_000 });
+    expect((await jobs.getOrThrow(record.jobId)).etaAt).toBeNull();
+
+    // Tracker handles min span, slow ticks (10-15 s), stalls (>= 4 s), retry bumps and extreme durations.
+    let t = 0;
+    let clock = Date.parse("2026-12-20T13:00:00.000Z");
+    const tracker = new DownloadEtaTracker(() => t, () => clock);
+    expect(tracker.sample("j1", { state: "downloading", receivedBytes: 0, sizeBytes: 1_000, retryCount: 0, hasActivity: false })).toBeNull();
+    t += 200; // below minimum span
+    clock += 200;
+    expect(tracker.sample("j1", { state: "downloading", receivedBytes: 100, sizeBytes: 1_000, retryCount: 0, hasActivity: false })).toBeNull();
+    t += 800; // 1 s span, 200 B/s, 800 B left -> 4 s
+    clock += 800;
+    expect(tracker.sample("j1", { state: "downloading", receivedBytes: 200, sizeBytes: 1_000, retryCount: 0, hasActivity: false })).toBe("2026-12-20T13:00:05.000Z");
+    // Slow tick 12 s later (within 15 s stale limit) still computes an ETA.
+    t += 12_000;
+    clock += 12_000;
+    expect(tracker.sample("j1", { state: "downloading", receivedBytes: 440, sizeBytes: 1_000, retryCount: 0, hasActivity: false })).toBe("2026-12-20T13:00:41.000Z");
+    // Normal 2 s tick, then one quiet 2 s tick keeps a steady ETA, and 4 s flat clears it.
+    t += 2_000;
+    clock += 2_000;
+    expect(tracker.sample("j1", { state: "downloading", receivedBytes: 500, sizeBytes: 1_000, retryCount: 0, hasActivity: false })).not.toBeNull();
+    t += 2_000;
+    clock += 2_000;
+    expect(tracker.sample("j1", { state: "downloading", receivedBytes: 500, sizeBytes: 1_000, retryCount: 0, hasActivity: false })).not.toBeNull();
+    t += 2_000;
+    clock += 2_000;
+    expect(tracker.sample("j1", { state: "downloading", receivedBytes: 500, sizeBytes: 1_000, retryCount: 0, hasActivity: false })).toBeNull();
+    // Retry count bump resets the window.
+    t += 2_000;
+    clock += 2_000;
+    expect(tracker.sample("j1", { state: "downloading", receivedBytes: 500, sizeBytes: 1_000, retryCount: 1, hasActivity: false })).toBeNull();
+    // Extremely slow transfer (> 99 days) produces null.
+    t += 2_000;
+    clock += 2_000;
+    expect(tracker.sample("j1", { state: "downloading", receivedBytes: 501, sizeBytes: 10_000_000_000, retryCount: 1, hasActivity: false })).toBeNull();
   });
 });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LibraryItem } from "../src/api";
 import {
-  applyFavouritesOp, applyPlaylistsOp, indexLibrary, EMPTY_FAVOURITES, EMPTY_PLAYLISTS, favouriteKey, firstInPlaylist, inspectFavourites, inspectPlaylists, LIMITS, nextInPlaylist,
+  applyFavouritesOp, applyPlaylistsOp, indexLibrary, EMPTY_FAVOURITES, EMPTY_PLAYLISTS, favouriteKey, firstInPlaylist, inspectFavourites, inspectPlaylists, LIMITS, nextInPlaylist, previousInPlaylist,
   readFavourites, readPlaylists, type PlaylistsDoc,
 } from "../src/media/lists";
 
@@ -94,6 +94,9 @@ describe("media list model", () => {
     expect(nextInPlaylist(playlist, "m1", available)).toBe("m3");
     expect(nextInPlaylist(playlist, "m3", available)).toBeNull();
     expect(nextInPlaylist(playlist, "not-in-list", available)).toBeNull();
+    expect(previousInPlaylist(playlist, "m3", available)).toBe("m1");
+    expect(previousInPlaylist(playlist, "m1", available)).toBeNull();
+    expect(previousInPlaylist(playlist, "not-in-list", available)).toBeNull();
     expect(firstInPlaylist(playlist, indexLibrary([]))).toBeNull();
   });
 

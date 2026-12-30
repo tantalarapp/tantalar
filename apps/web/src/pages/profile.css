@@ -104,6 +104,7 @@
   gap: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 4);
 }
 .tantalar-profile-row + .tantalar-profile-row,
+.tantalar-profile-row + .tantalar-profile-password,
 .tantalar-profile-password + .tantalar-profile-row {
   padding-top: calc(var(--tantalar-space-unit, 4px) * 4);
   border-top: 1px solid var(--tantalar-media-hairline);
@@ -122,12 +123,15 @@
 .tantalar-profile-row__result.mantine-Text-root { color: var(--tantalar-color-text, #eef0f6); font-weight: 500; }
 .tantalar-profile-row__result:empty { display: none; }
 
-/* ---- Password ---------------------------------------------------------------- */
+/* ---- Sign-in ----------------------------------------------------------------- */
 
+.tantalar-profile-row__hint bdi { overflow-wrap: anywhere; }
+.tantalar-profile-username { align-items: end; }
+.tantalar-profile-username .mantine-InputWrapper-description { color: var(--tantalar-color-text-dimmed); }
 .tantalar-profile-password { position: relative; display: flex; flex-direction: column; gap: calc(var(--tantalar-space-unit, 4px) * 4); }
 .tantalar-profile-password__fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); align-items: start; gap: calc(var(--tantalar-space-unit, 4px) * 4); }
-.tantalar-profile-password .mantine-InputWrapper-error { color: var(--tantalar-color-danger); }
-.tantalar-profile-password__actions { display: flex; justify-content: flex-end; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
+:is(.tantalar-profile-username, .tantalar-profile-password) .mantine-InputWrapper-error { color: var(--tantalar-color-danger); }
+.tantalar-profile-form-actions { display: flex; justify-content: flex-end; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
 
 /* Viewer theme gallery. It uses the preset cards from Control's Appearance. */
 .tantalar-profile-row--themes { display: block; }
@@ -138,17 +142,6 @@
 .tantalar-profile-themes .tantalar-preset__name { overflow: visible; white-space: normal; text-wrap: balance; }
 .tantalar-profile-themes .tantalar-preset__meta > :last-child { flex: 0 0 auto; }
 
-/* The shared picture editor. On a wide panel the album and the upload sit side by side. */
-.tantalar-profile-page .tantalar-picture-editor { max-width: none; }
-/* Album actions stay neutral in Control too. The accent marks the selection and the save. */
-.tantalar-profile-page .tantalar-picture-editor__actions .mantine-Button-root:not(:disabled, .tantalar-picture-editor__delete) { color: var(--tantalar-color-text, #eef0f6); }
-@media (min-width: 48rem) {
-  .tantalar-profile-page .tantalar-picture-editor { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: calc(var(--tantalar-space-unit, 4px) * 6); }
-  .tantalar-profile-page .tantalar-picture-editor > * { grid-column: 1; }
-  .tantalar-profile-page .tantalar-picture-editor > .tantalar-picture-editor__upload { grid-column: 2; grid-row: 1 / span 3; align-content: center; }
-  .tantalar-profile-page .tantalar-picture-editor > :last-child { grid-column: 1 / -1; }
-}
-
 @media (min-width: 64rem) {
   .tantalar-profile-page { --profile-padding: calc(var(--tantalar-space-unit, 4px) * 6); }
   .tantalar-profile-section { grid-template-columns: 13rem minmax(0, 1fr); gap: calc(var(--tantalar-space-unit, 4px) * 8); }
@@ -157,11 +150,12 @@
 
 @media (max-width: 35.99em) {
   .tantalar-profile-row > .mantine-Button-root,
-  .tantalar-profile-password__actions > .mantine-Button-root { min-height: 2.75rem; }
-  .tantalar-profile-password__actions > .mantine-Button-root { flex: 1 1 0; }
+  .tantalar-profile-form-actions > .mantine-Button-root { min-height: 2.75rem; }
+  .tantalar-profile-form-actions > .mantine-Button-root { flex: 1 1 auto; }
   .tantalar-profile-start { width: 100%; }
   .tantalar-profile-back { min-height: 2.75rem; }
   .tantalar-profile-page .mantine-NativeSelect-input,
+  .tantalar-profile-username .mantine-TextInput-input,
   .tantalar-profile-password .mantine-PasswordInput-input { --input-height: 2.75rem; height: 2.75rem; min-height: 2.75rem; }
   .tantalar-profile-row,
   .tantalar-profile-row--glass .tantalar-glass-control[data-layout="row"] { grid-template-columns: minmax(0, 1fr); }

@@ -122,6 +122,7 @@ const QUEUE_ACTIONS: ReadonlyArray<{ action: QueueBulkAction; label: string; pas
   { action: "remove", label: "Remove", past: "Removed", applies: canRemoveDownload },
 ];
 const queueSelectable = (job: DownloadJob) => !job.removed && !job.importProgress && QUEUE_ACTIONS.some(({ applies }) => applies(job));
+const canToggleDownload = (job: DownloadJob) => queueSelectable(job) && (canPauseDownload(job) || job.state === "paused");
 
 /** "Retry" when every selected row takes the action, "Retry 2 of 3" when only some do. */
 function BulkButton({ label, count, total, busy, disabled, danger, onClick }: {
@@ -163,6 +164,29 @@ const QueueRowActionsContext = createContext<{
   narrow: boolean;
 } | null>(null);
 
+function QueueToggle({ job }: { job: DownloadJob }) {
+  const { act, narrow } = useContext(QueueRowActionsContext)!;
+  const running = canPauseDownload(job);
+  const name = downloadName(job);
+  return (
+    <Tooltip label={running ? "Pause" : "Resume"} openDelay={400} withinPortal>
+      <ActionIcon
+        variant="default"
+        size={narrow ? 40 : 36}
+        radius="md"
+        className="tantalar-queue-toggle"
+        data-state={running ? "running" : "paused"}
+        data-testid={`${running ? "pause" : "resume"}-${job.jobId}`}
+        aria-label={`${running ? "Pause" : "Resume"} ${name}`}
+        onClick={() => act(job, running ? "pause" : "resume")}
+      >
+        <IconPauseFill aria-hidden="true" fill="currentColor" className="tantalar-queue-toggle__pause" />
+        <IconPlayFill aria-hidden="true" fill="currentColor" className="tantalar-queue-toggle__play" />
+      </ActionIcon>
+    </Tooltip>
+  );
+}
+
 function QueueActionsCell({ row }: CellContext<DownloadJob, unknown>) {
   const { act, openReplace, onSearchReleases, narrow } = useContext(QueueRowActionsContext)!;
   const j = row.original;
@@ -170,14 +194,8 @@ function QueueActionsCell({ row }: CellContext<DownloadJob, unknown>) {
   if (!queueSelectable(j)) return null;
   const scope = replaceScope(j);
   const name = downloadName(j);
-  const running = canPauseDownload(j);
   return (
-    <Group key={j.jobId} gap={narrow ? "xs" : 4} wrap={narrow ? "wrap" : "nowrap"} className="tantalar-queue-actions">
-      {j.state === "failed" && !j.removeOnly && !j.removed ? (
-        <Button size="compact-xs" variant="default" data-testid={`retry-${j.jobId}`} onClick={() => act(j, "retry")}>
-          Retry
-        </Button>
-      ) : null}
+    <Group key={j.jobId} gap={narrow ? "xs" : 4} wrap={narrow ? "wrap" : "nowrap"} className="tantalar-queue-actions" data-has-search={onSearchReleases ? "true" : "false"}>
       {j.search && onSearchReleases ? (
         <Button size="compact-xs" variant="default" className="tantalar-queue-search" data-testid={`search-${j.jobId}`} onClick={() => onSearchReleases(j.search!)}>
           Search
@@ -206,16 +224,10 @@ function QueueActionsCell({ row }: CellContext<DownloadJob, unknown>) {
           </Menu>
         </Button.Group>
       ) : null}
-      {/* One pause or resume toggle, always last and pushed to the cell's right edge, so it lines up on every row. */}
-      {running || j.state === "paused" ? (
-        <Tooltip label={running ? "Pause" : "Resume"} openDelay={400} withinPortal>
-          <ActionIcon variant="default" size={22} className="tantalar-queue-toggle" data-state={running ? "running" : "paused"}
-            data-testid={`${running ? "pause" : "resume"}-${j.jobId}`} aria-label={`${running ? "Pause" : "Resume"} ${name}`}
-            onClick={() => act(j, running ? "pause" : "resume")}>
-            <IconPauseFill aria-hidden="true" fill="currentColor" className="tantalar-queue-toggle__pause" />
-            <IconPlayFill aria-hidden="true" fill="currentColor" className="tantalar-queue-toggle__play" />
-          </ActionIcon>
-        </Tooltip>
+      {j.state === "failed" && !j.removeOnly && !j.removed ? (
+        <Button size="compact-xs" variant="default" className="tantalar-queue-retry" data-testid={`retry-${j.jobId}`} onClick={() => act(j, "retry")}>
+          Retry
+        </Button>
       ) : null}
     </Group>
   );
@@ -360,22 +372,22 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
     void qc.invalidateQueries({ queryKey: ["admin", "queue"] });
   };
   const columns: ReadonlyArray<ColumnDef<DownloadJob, unknown>> = [
-    // With the selection column the defaults sum to 1236 px, the table width at 1540 px with the sidebar open,
-    // so three row actions fit on one line there. Widths keep each header and the "Downloading" badge whole.
-    { id: "title", header: "Title", size: narrow ? 190 : 196, accessorFn: r => r.media?.title ?? r.title, cell: ({ row }) => <DownloadTitle item={row.original} /> },
+    // With the selection and leading pause columns the defaults sum to 1229 px, inside the 1236 px table width
+    // at 1540 px with the sidebar open, so all row actions fit on one line. Widths keep each header and the "Downloading" badge whole.
+    { id: "title", header: "Title", size: 188, accessorFn: r => r.media?.title ?? r.title, cell: ({ row }) => <DownloadTitle item={row.original} /> },
     // An active stage replaces "Downloading" in the label only; state and row actions stay the provider's.
     { id: "state", size: 103, header: "Status", accessorFn: r => r.spaceWait ? "waiting" : activityStatus(r) ?? r.status ?? r.state, meta: { compact: true }, cell: ({ row }) => stateLabel(row.original.spaceWait ? "waiting" : activityStatus(row.original) ?? row.original.status ?? row.original.state) },
-    { id: "source", header: "Engine", size: 76, accessorFn: r => r.source, cell: ({ row }) => stateLabel(row.original.source), meta: { secondary: true } },
-    { id: "progressPercent", header: "Progress", size: 130, accessorKey: "progressPercent", meta: { dataType: "number", compact: true }, cell: ({ row }) => <DownloadProgress job={row.original} bytesPerSecond={q.data.rates[row.original.jobId] ?? null} /> },
-    { id: "release", header: "Release", size: 90, accessorFn: r => r.media && r.media.title !== r.title ? r.title : "", meta: { secondary: true } },
-    { id: "priority", size: 70, header: "Priority", accessorKey: "priority", meta: { dataType: "number", secondary: true } },
-    { id: "retryCount", size: 64, header: "Retries", accessorKey: "retryCount", meta: { dataType: "number", secondary: true } },
+    { id: "source", header: "Engine", size: 72, accessorFn: r => r.source, cell: ({ row }) => stateLabel(row.original.source), meta: { secondary: true } },
+    { id: "progressPercent", header: "Progress", size: 126, accessorKey: "progressPercent", meta: { dataType: "number", compact: true }, cell: ({ row }) => <DownloadProgress job={row.original} bytesPerSecond={q.data.rates[row.original.jobId] ?? null} /> },
+    { id: "release", header: "Release", size: 84, accessorFn: r => r.media && r.media.title !== r.title ? r.title : "", meta: { secondary: true } },
+    { id: "priority", size: 68, header: "Priority", accessorKey: "priority", meta: { dataType: "number", secondary: true } },
+    { id: "retryCount", size: 66, header: "Retries", accessorKey: "retryCount", meta: { dataType: "number", secondary: true } },
     {
       id: "failure",
       header: "Detail",
       meta: { compact: true },
       accessorFn: (r) => r.failureReason ?? r.spaceWait ?? r.notImported ?? availabilityNote(r) ?? "",
-      size: 144,
+      size: 92,
       cell: ({ row }) => <DownloadFailure reason={row.original.failureReason} spaceWait={row.original.spaceWait ?? row.original.notImported ?? availabilityNote(row.original)} />,
     },
     {
@@ -391,9 +403,9 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
     {
       id: "actions",
       header: "Actions",
-      // Fits the widest set, Retry, Search and the Remove split button. A failed row has no toggle,
-      // and the toggle sits on the right edge by itself. Touch layouts keep a wider gap between targets.
-      size: (onSearchReleases ? 206 : 152) + (narrow ? 12 : 0),
+      // Fits the fixed Search, Remove split button, and Retry slots on one line.
+      // Touch layouts keep a wider gap between targets.
+      size: (onSearchReleases ? 224 : 160) + (narrow ? 12 : 0),
       enableSorting: false,
       cell: QueueActionsCell,
     },
@@ -490,6 +502,11 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
             count={selectedJobs.filter(applies).length} total={selectedJobs.length}
             busy={bulkBusy === action} disabled={bulkBusy !== null} danger={action === "remove"}
             onClick={() => action === "remove" ? setRemoveBatch(selectedJobs.filter(applies)) : void runQueueBulk(action, selectedJobs.filter(applies))} />),
+        }}
+        rowLeading={{
+          label: "Pause or resume",
+          canRender: canToggleDownload,
+          render: job => <QueueToggle key={job.jobId} job={job} />,
         }}
         artwork={job => <MediaArtwork src={job.media?.artworkUrl} title={job.media?.title ?? job.title} />}
         onQueryChange={setQueueQuery}

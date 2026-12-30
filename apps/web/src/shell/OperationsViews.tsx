@@ -16,7 +16,6 @@ import {
   NumberInput,
   Paper,
   PasswordInput,
-  SegmentedControl,
   Select,
   SimpleGrid,
   Stack,
@@ -28,6 +27,7 @@ import {
 } from "@mantine/core";
 import { api, type ApiError, type DestinationChoice, type IndexerRecord, type LibraryItem, type ManagedIdentity, type ManagedMediaItem, type ManagedMediaPolicy, type MediaSearchCandidate, type PlaybackPolicy, type SiteFileSummary, type SiteFileValues, type UsenetServerConfig, type UsenetServerWrite, type VpnStatus, type WantedLedgerItem } from "../api";
 import { MovieVersionSelect } from "../components/MovieVersionSelect";
+import { SegmentedSwitch } from "../components/SegmentedSwitch";
 import { destinationHint } from "../components/LibraryDefaultsSetting";
 import { QueueView, WantedView } from "../admin/views";
 import { bulkSummary, nameRows, plural, runBulk } from "../admin/bulk-actions";
@@ -40,7 +40,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { MatchSummaryLink } from "./LocalCatalogFiles";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
 import { QualityTag } from "../components/QualityTag";
-import { DiscoverShelves } from "./DiscoverShelves";
+import { DiscoverShelves, type AddedSuggestion } from "./DiscoverShelves";
 import { DiscoverResult, libraryStatus } from "./DiscoverResult";
 import { useAutoSearch } from "./auto-search";
 import { managedState, managedTitleHref, releasesHref } from "./ManagedTitlePage";
@@ -965,7 +965,7 @@ function VpnHostSetup({ missing }: { readonly missing: readonly string[] }) {
           </ul>
         </div>
       ) : null}
-      <SegmentedControl
+      <SegmentedSwitch
         aria-label="Installation type"
         w="fit-content"
         value={runtime}
@@ -1608,6 +1608,13 @@ function MediaManagementPanel({
     setSearch({ query, kind: discoverRequest?.kind ?? "all" });
   }, [mode, discoverRequest]);
   const [saving, setSaving] = useState<string | null>(null);
+  const [addedTitles, setAddedTitles] = useState<Readonly<Record<string, AddedSuggestion>>>({});
+  const addedTitlesRef = useRef(addedTitles);
+  addedTitlesRef.current = addedTitles;
+  const searchRef = useRef(search);
+  searchRef.current = search;
+  const undoingRef = useRef(new Set<string>());
+  const [undoing, setUndoing] = useState<ReadonlySet<string>>(() => new Set());
   const [notice, setNotice, noticeSeverity, noticeRevision] = useActionFeedback();
   const [selected, setSelected] = useState<MediaSearchCandidate | null>(null);
   // "details" shows the pane without the add form; the add form waits for an explicit Add.
@@ -1727,6 +1734,12 @@ function MediaManagementPanel({
     setNotice(null);
     try {
       const result = await api.addManagedMedia(candidate, interactiveOnly ? { ...policy, monitored: false, monitorMode: "none" } : policy);
+      if (result.created) {
+        setAddedTitles(previous => ({
+          ...previous,
+          [key]: { id: result.item.id, kind: result.item.kind, title: candidate.title, ...(next === "auto" ? { autoSearched: true } : {}) },
+        }));
+      }
       setNotice(result.created ? `${candidate.title} added.` : `${candidate.title} is already managed.`);
       void identities.refetch();
       setSelected(null);
@@ -1738,6 +1751,45 @@ function MediaManagementPanel({
     } finally {
       setSaving(null);
     }
+  };
+
+  const undoAdded = async (item: Pick<MediaSearchCandidate, "kind" | "provider" | "externalId">, entry: AddedSuggestion, onBeforeRestore?: () => void): Promise<boolean> => {
+    const key = `${item.kind}:${item.provider}:${item.externalId}`;
+    if (undoingRef.current.has(key) || autoSearch.isRunning(entry)) return false;
+    undoingRef.current.add(key);
+    setUndoing(new Set(undoingRef.current));
+    try {
+      await api.deleteManagedMedia(entry.kind, entry.id);
+    } catch (error) {
+      if ((error as ApiError)?.status !== 404) {
+        if (searchRef.current !== null || !addedTitlesRef.current[key]) {
+          setNotice(error instanceof Error ? error.message : `Could not remove ${entry.title}. Try again.`, "error");
+        }
+        return false;
+      }
+    } finally {
+      undoingRef.current.delete(key);
+      setUndoing(new Set(undoingRef.current));
+    }
+    await queryClient.cancelQueries({ queryKey: ["admin", "media", "managed", "identities"] });
+    queryClient.setQueryData<{ items: ManagedIdentity[] }>(["admin", "media", "managed", "identities"], data => data && {
+      items: data.items.filter(other => !(other.kind === item.kind && other.provider === item.provider && other.externalId === item.externalId)),
+    });
+    onBeforeRestore?.();
+    setAddedTitles(previous => {
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+    setNotice(entry.autoSearched
+      ? `${entry.title} removed. Any queued download continues in Downloads.`
+      : `${entry.title} removed.`);
+    void identities.refetch();
+    void queryClient.invalidateQueries({
+      queryKey: ["admin", "media", "managed"],
+      predicate: query => query.queryKey[3] !== "identities",
+    });
+    return true;
   };
 
   const submit = (event: FormEvent) => {
@@ -1791,8 +1843,16 @@ function MediaManagementPanel({
           </Group>
         </Box>
 
-        {!search ? <DiscoverShelves kind={kind} managed={identities.data?.items ?? []}
-          onOpen={candidate => { setSelected(candidate); setPaneIntent("details"); }} />
+        {!search ? <DiscoverShelves
+          kind={kind}
+          managed={identities.data?.items ?? []}
+          added={addedTitles}
+          undoing={undoing}
+          isAutoSearching={item => autoSearch.isRunning(item)}
+          onOpen={candidate => { setSelected(candidate); setPaneIntent("details"); }}
+          onUndoAdded={undoAdded}
+          onRefresh={() => setAddedTitles({})}
+        />
           : <Button mt="sm" size="compact-sm" variant="default" onClick={() => {
             setSearch(null);
             setInput("");

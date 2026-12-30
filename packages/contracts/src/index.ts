@@ -34,6 +34,25 @@ export interface PluginManifest {
   };
 }
 
+/** Canonical API key scopes accepted by Tantalar. Unknown scopes fail closed. */
+export const API_KEY_SCOPES = [
+  "events.read",
+  "operations.read",
+  "config.read",
+  "plugins.read",
+  "plugins.invoke",
+  "library.read",
+  "library.write",
+  "acquisition.read",
+  "acquisition.write",
+  "queue.read",
+  "queue.write",
+  "serving.read",
+  "serving.write",
+] as const;
+
+export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
+
 /** Core-owned capability and event names. */
 export const CapabilityNames = {
   EventEmit: "dev.tantalar.capability.event.emit",
@@ -41,10 +60,18 @@ export const CapabilityNames = {
   Log: "dev.tantalar.capability.log",
   /** Narrow key validation for plugins (mcp-server §3). */
   AuthIntrospection: "dev.tantalar.capability.auth.introspection",
-  /** MCP read surfaces. Core keeps authorization in the MCP plugin. */
+  /** MCP surfaces. Core re-verifies caller identity, scopes and mutation policy. */
   McpActivityRead: "dev.tantalar.capability.mcp.activity.read",
   McpOperationRead: "dev.tantalar.capability.mcp.operation.read",
   McpConfigRead: "dev.tantalar.capability.mcp.config.read",
+  McpLibraryRead: "dev.tantalar.capability.mcp.library.read",
+  McpLibraryWrite: "dev.tantalar.capability.mcp.library.write",
+  McpAcquisitionRead: "dev.tantalar.capability.mcp.acquisition.read",
+  McpAcquisitionWrite: "dev.tantalar.capability.mcp.acquisition.write",
+  McpQueueRead: "dev.tantalar.capability.mcp.queue.read",
+  McpQueueWrite: "dev.tantalar.capability.mcp.queue.write",
+  McpServingRead: "dev.tantalar.capability.mcp.serving.read",
+  McpServingWrite: "dev.tantalar.capability.mcp.serving.write",
   /**
    * Acquisition domain. The indexer and download-client
    * capabilities are provided by provider plugins (fixtures first-party);
@@ -76,6 +103,7 @@ export const EventTypes = {
   CapabilityRevoked: "dev.tantalar.event.capability.revoked",
   SchedulerJobFired: "dev.tantalar.event.scheduler.job.fired",
   ServerBooted: "dev.tantalar.event.server.booted",
+  SystemLoadChanged: "dev.tantalar.event.system.load.changed",
   /** MCP audit trail (mcp-server.md §8) — one immutable event per call. */
   McpCall: "dev.tantalar.event.mcp.call",
   WebhookDelivery: "dev.tantalar.event.webhook.delivery",

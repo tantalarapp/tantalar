@@ -82,7 +82,7 @@ const DOWNLOAD_ID = /^(tantalar-[0-9a-f]{8})(?::(.+))?$/;
 const NAME_MARK = /^tantalar-[0-9a-f]{8}(?![0-9a-f])/;
 
 /** A download in the queue, or in the history: there SABnzbd checks and unpacks it, and there it ends. */
-interface Job { id: string; name: string; status: string; place: "queue" | "history"; percent: number; sizeBytes: number; error: string; storage: string }
+interface Job { id: string; name: string; status: string; place: "queue" | "history"; percent: number; sizeBytes: number; receivedBytes?: number; error: string; storage: string }
 
 /** Map the status of a job onto the normalized state machine. */
 export function mapSabState(status: string, place: Job["place"]): DownloadState {
@@ -108,12 +108,21 @@ async function jobs(search: string): Promise<Job[]> {
   const history = (await api!("history", { search, limit: "10000" })).history?.slots ?? [];
   return [
     // SABnzbd says "Completed" a moment before it writes down where the files are.
-    ...history.map((slot: Answer): Job => ({ id: String(slot.nzo_id), name: String(slot.name ?? ""), place: "history",
-      status: slot.status === "Completed" && !slot.storage ? "Moving" : String(slot.status),
-      percent: slot.status === "Failed" ? 0 : 100, sizeBytes: slot.status === "Failed" ? 0 : number(slot.bytes),
-      error: String(slot.fail_message ?? ""), storage: String(slot.storage ?? "") })),
-    ...queue.map((slot: Answer): Job => ({ id: String(slot.nzo_id), name: String(slot.filename ?? ""), status: String(slot.status), place: "queue",
-      percent: Math.min(100, number(slot.percentage)), sizeBytes: Math.round(number(slot.mb) * 1024 * 1024), error: "", storage: "" })),
+    ...history.map((slot: Answer): Job => {
+      const sizeBytes = slot.status === "Failed" ? 0 : Math.trunc(number(slot.bytes));
+      return { id: String(slot.nzo_id), name: String(slot.name ?? ""), place: "history",
+        status: slot.status === "Completed" && !slot.storage ? "Moving" : String(slot.status),
+        percent: slot.status === "Failed" ? 0 : 100, sizeBytes, receivedBytes: sizeBytes,
+        error: String(slot.fail_message ?? ""), storage: String(slot.storage ?? "") };
+    }),
+    ...queue.map((slot: Answer): Job => {
+      const mb = number(slot.mb);
+      const sizeBytes = Math.round(mb * 1024 * 1024);
+      const hasLeft = slot.mbleft !== undefined && Number.isFinite(Number(slot.mbleft));
+      const receivedBytes = hasLeft ? Math.max(0, Math.min(sizeBytes, Math.round((mb - number(slot.mbleft)) * 1024 * 1024))) : undefined;
+      return { id: String(slot.nzo_id), name: String(slot.filename ?? ""), status: String(slot.status), place: "queue",
+        percent: Math.min(100, number(slot.percentage)), sizeBytes, ...(receivedBytes !== undefined ? { receivedBytes } : {}), error: "", storage: "" };
+    }),
   ].filter((job) => NAME_MARK.test(job.name));
 }
 
@@ -138,6 +147,7 @@ function toStatus(job: Job, downloadId: string): DownloadStatus {
     // A failed job has no progress. Zeros keep the last progress that the queue recorded.
     progressPercent: job.percent,
     sizeBytes: job.sizeBytes,
+    ...(job.receivedBytes !== undefined ? { receivedBytes: job.receivedBytes } : {}),
     ...(state === "failed" ? { error: `SABnzbd: ${job.error}` } : {}),
   };
 }

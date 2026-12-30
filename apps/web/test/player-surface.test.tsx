@@ -2,7 +2,7 @@ import { MantineProvider } from "@mantine/core";
 import { useRef } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PlayerSurface } from "../src/player/PlayerSurface";
+import { PlayerSurface, type PlayerNavigation } from "../src/player/PlayerSurface";
 
 function Surface() {
   const ref = useRef<HTMLVideoElement>(null);
@@ -170,10 +170,16 @@ describe("subtitle clearance", () => {
 });
 
 describe("full-window surface", () => {
-  function Immersive({ onSeek, position = 125, duration = 600 }: { onSeek: (seconds: number, commit?: boolean) => void; position?: number; duration?: number }) {
+  function Immersive({ onSeek, position = 125, duration = 600, disabled = false, navigation }: {
+    onSeek: (seconds: number, commit?: boolean) => void;
+    position?: number;
+    duration?: number;
+    disabled?: boolean;
+    navigation?: PlayerNavigation;
+  }) {
     const ref = useRef<HTMLVideoElement>(null);
     return <PlayerSurface videoRef={ref} position={position} duration={duration} onSeek={onSeek}
-      settings={[]} info={[]} reason="" status="" error={null} disabled={false}
+      settings={[]} info={[]} reason="" status="" error={null} disabled={disabled} navigation={navigation}
       header={<button type="button">Back to Media</button>}>
       <video ref={ref} aria-label="Fixture video" />
     </PlayerSurface>;
@@ -229,5 +235,72 @@ describe("full-window surface", () => {
     fireEvent.pointerMove(surface);
     expect(header.getAttribute("data-hidden")).toBe("false");
     expect(surface.getAttribute("data-idle")).toBe("false");
+  });
+
+  it("renders previous and next buttons with Shift+P and Shift+N shortcuts when navigation is present", () => {
+    const onPrevious = vi.fn();
+    const onNext = vi.fn();
+    mount({
+      onSeek: vi.fn(),
+      navigation: {
+        previous: { label: "Previous episode", title: "Previous episode: S01E01 · Pilot", onSelect: onPrevious },
+        next: { label: "Next episode", title: "Next episode: S01E03 · Finale", onSelect: onNext },
+      },
+    });
+    const prevButton = screen.getByRole("button", { name: "Previous episode" }) as HTMLButtonElement;
+    const nextButton = screen.getByRole("button", { name: "Next episode" }) as HTMLButtonElement;
+    expect(prevButton.title).toBe("Previous episode: S01E01 · Pilot");
+    expect(nextButton.title).toBe("Next episode: S01E03 · Finale");
+    fireEvent.click(prevButton);
+    fireEvent.click(nextButton);
+    expect(onPrevious).toHaveBeenCalledTimes(1);
+    expect(onNext).toHaveBeenCalledTimes(1);
+
+    // Plain p/n and key repeats do not navigate; Shift+P and Shift+N do.
+    fireEvent.keyDown(window, { key: "p" });
+    fireEvent.keyDown(window, { key: "n" });
+    fireEvent.keyDown(window, { key: "P", shiftKey: true, repeat: true });
+    fireEvent.keyDown(window, { key: "N", shiftKey: true, repeat: true });
+    expect(onPrevious).toHaveBeenCalledTimes(1);
+    expect(onNext).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: "P", shiftKey: true });
+    fireEvent.keyDown(window, { key: "N", shiftKey: true });
+    expect(onPrevious).toHaveBeenCalledTimes(2);
+    expect(onNext).toHaveBeenCalledTimes(2);
+  });
+
+  it("disables boundary buttons and hides navigation buttons when navigation is absent", () => {
+    mount({ onSeek: vi.fn() });
+    expect(screen.queryByRole("button", { name: /Previous/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Next/ })).toBeNull();
+
+    cleanup();
+    const onNext = vi.fn();
+    mount({
+      onSeek: vi.fn(),
+      navigation: {
+        previous: { label: "Previous episode" },
+        next: { label: "Next episode", onSelect: onNext },
+      },
+    });
+    expect((screen.getByRole("button", { name: "Previous episode" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Next episode" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.keyDown(window, { key: "P", shiftKey: true });
+    expect(onNext).not.toHaveBeenCalled();
+
+    cleanup();
+    mount({
+      onSeek: vi.fn(),
+      disabled: true,
+      navigation: {
+        previous: { label: "Previous episode", onSelect: vi.fn() },
+        next: { label: "Next episode", onSelect: onNext },
+      },
+    });
+    expect((screen.getByRole("button", { name: "Previous episode" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Next episode" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(window, { key: "N", shiftKey: true });
+    expect(onNext).not.toHaveBeenCalled();
   });
 });

@@ -38,23 +38,43 @@ If a client does not support custom HTTP headers, this generic configuration can
 
 Default posture: **reads on, mutations off**.
 
-The server has five tools today, all read-only: `dev.tantalar.mcp.health` and `dev.tantalar.mcp.capability.discovery` (any valid key), `dev.tantalar.mcp.activity.query` (scope `events.read`), `dev.tantalar.mcp.operation.status` (scope `operations.read`) and `dev.tantalar.mcp.config.inspect` (scope `config.read`). The search, library and playback rows of the table are planned and not built.
+Every tool requires a valid scoped API key. Mutating tools are disabled until both `mutatingToolsEnabled: true` is configured and the presented key holds the operation's write scope. `tools/list` advertises mutating tools only when `mutatingToolsEnabled` is true, and direct `tools/call` attempts are rejected and audited when mutations are disabled.
 
-| Surface | Kind | Default | Required scope pattern |
+| Tool | Kind | Default | Required scope |
 |---|---|---|---|
-| health | read tool | enabled | none beyond valid key |
-| capability discovery | read tool | enabled | none beyond valid key |
-| activity query | read tool | enabled | event-log read |
-| operation-status query | read tool | enabled | operation read |
-| effective-config inspection | read tool (redacted) | enabled | config read (redacted output only) |
-| search / request / queue / acquisition tools | read + mutate | reads on; mutations off | per-operation scope (e.g. `queue.write`) |
-| library tools | read + mutate | reads on; mutations off | per-operation scope |
-| playback tools | mutate | off | playback write |
+| `dev.tantalar.mcp.health` | read | enabled | valid key |
+| `dev.tantalar.mcp.capability.discovery` | read | enabled | valid key |
+| `dev.tantalar.mcp.activity.query` | read | enabled | `events.read` |
+| `dev.tantalar.mcp.operation.status` | read | enabled | `operations.read` |
+| `dev.tantalar.mcp.config.inspect` | read (redacted) | enabled | `config.read` |
+| `dev.tantalar.mcp.library.list` | read | enabled | `library.read` |
+| `dev.tantalar.mcp.library.browse` | read | enabled | `library.read` |
+| `dev.tantalar.mcp.library.scan` | mutate | off | `library.write` |
+| `dev.tantalar.mcp.acquisition.search` | read | enabled | `acquisition.read` |
+| `dev.tantalar.mcp.acquisition.discover` | read | enabled | `acquisition.read` |
+| `dev.tantalar.mcp.acquisition.destinations` | read | enabled | `acquisition.read` |
+| `dev.tantalar.mcp.acquisition.managed.list` | read | enabled | `acquisition.read` |
+| `dev.tantalar.mcp.acquisition.managed.get` | read | enabled | `acquisition.read` |
+| `dev.tantalar.mcp.acquisition.wanted.list` | read | enabled | `acquisition.read` |
+| `dev.tantalar.mcp.acquisition.releases.search` | read | enabled | `acquisition.read` |
+| `dev.tantalar.mcp.acquisition.managed.add` | mutate | off | `acquisition.write` |
+| `dev.tantalar.mcp.acquisition.managed.update` | mutate | off | `acquisition.write` |
+| `dev.tantalar.mcp.acquisition.releases.auto-search` | mutate | off | `acquisition.write` |
+| `dev.tantalar.mcp.acquisition.releases.grab` | mutate | off | `acquisition.write` |
+| `dev.tantalar.mcp.queue.list` | read | enabled | `queue.read` |
+| `dev.tantalar.mcp.queue.action` | mutate | off | `queue.write` |
+| `dev.tantalar.mcp.serving.history` | read | enabled | `serving.read` |
+| `dev.tantalar.mcp.serving.upcoming` | read | enabled | `serving.read` |
+| `dev.tantalar.mcp.serving.resume.get` | read | enabled | `serving.read` |
+| `dev.tantalar.mcp.serving.watch-state` | mutate | off | `serving.write` |
 | administration tools | forbidden in v1 | — | — |
 
 Rules:
 
-- Mutating tools require explicit configuration to enable plus an operation-specific API-key scope.
+- Mutating tools require explicit configuration (`mutatingToolsEnabled: true`) plus an operation-specific API-key scope.
+- Core independently re-verifies the calling plugin identity, the active API key's granted scopes, and the global mutation gate before executing any domain capability.
+- MCP responses omit host filesystem paths (`rootPath`, file `path`, `importHandoffPath`) and never expose playback stream URLs. Note that API keys holding `serving.read` or `serving.write` can still access REST serving and playback routes directly; grant those scopes only to clients trusted with playback access.
+- Queue removal through MCP or API keys never deletes downloaded data files. Library scans through MCP or API keys never remove missing catalog titles.
 - V1 forbids: destructive tools, direct file deletion, credential changes, plugin installation, configuration mutation, account administration, unrestricted command execution.
 - Each domain adds its own MCP tools only when its capabilities already exist. One domain owns each surface; no shared ownership.
 

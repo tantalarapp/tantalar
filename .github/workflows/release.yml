@@ -15,7 +15,7 @@ concurrency:
 
 # The tests and the builds all start at the same time. Nothing is published before
 # all of them pass: `publish` waits for each one. The order after that is image,
-# docs, GitHub release, website, and a check of each download.
+# docs, then GitHub release. The Docker Hub copy and website run in parallel.
 jobs:
   ci:
     if: github.repository == 'tantalarapp/tantalar' && startsWith(github.ref, 'refs/tags/v')
@@ -28,6 +28,8 @@ jobs:
     uses: ./.github/workflows/docs-build.yml
     with:
       target: production
+      posthog_key: ${{ vars.PUBLIC_POSTHOG_KEY }}
+      posthog_host: ${{ vars.PUBLIC_POSTHOG_HOST }}
 
   # The Mac, Windows and Linux downloads, each tested on its own system.
   packages:
@@ -290,3 +292,43 @@ jobs:
     if: needs.version.outputs.latest == 'true'
     uses: ./.github/workflows/website.yml
     secrets: inherit
+
+  # Run separately so a registry outage does not block the website or downloads.
+  docker-hub:
+    needs: [version, publish, announce]
+    runs-on: ubuntu-24.04
+    environment: docker-hub
+    timeout-minutes: 20
+    permissions: {}
+    steps:
+      - name: Install image copy tool
+        run: command -v skopeo || (sudo apt-get update && sudo apt-get install -y skopeo)
+      - name: Mirror the published image and verify public access
+        shell: bash
+        env:
+          USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          LATEST: ${{ needs.version.outputs.latest }}
+        run: |
+          source_image=docker://ghcr.io/tantalarapp/tantalar
+          target="docker://docker.io/${USERNAME:?}/tantalar"
+          auth="$RUNNER_TEMP/hub-auth.json"
+          trap 'rm -f "$auth"' EXIT
+          printf '%s' "${TOKEN:?}" | skopeo login --authfile "$auth" --username "$USERNAME" --password-stdin docker.io
+          unset TOKEN
+          verify() {
+            skopeo inspect --retry-times 2 --raw --no-creds "$1" > "$RUNNER_TEMP/hub-manifest"
+            echo "${DIGEST#sha256:}  $RUNNER_TEMP/hub-manifest" | sha256sum -c -
+          }
+          mirror() {
+            skopeo copy --retry-times 2 --all --preserve-digests --dest-authfile "$auth" "$source_image@$DIGEST" "$target:$1"
+            verify "$target:$1"
+          }
+          mirror "$VERSION"
+          if [ "$LATEST" = true ]; then
+            # A rerun of an older job must not roll back the current release.
+            verify "$source_image:latest"
+            mirror latest
+          fi

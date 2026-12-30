@@ -115,7 +115,7 @@ describe(real ? "a real SABnzbd" : "SABnzbd", () => {
     await kernel.supervisor.unmount(PLUGIN);
     await mount();
     await reaches(downloadId, "completed");
-    expect(await client("status", { downloadId })).toMatchObject({ itemKey: "movie-example", progressPercent: 100, sizeBytes: expect.any(Number) });
+    expect(await client("status", { downloadId })).toMatchObject({ itemKey: "movie-example", progressPercent: 100, sizeBytes: expect.any(Number), receivedBytes: expect.any(Number) });
     const { files } = await client("completed-files", { downloadId });
     expect(files).toEqual([{ path: expect.stringContaining(join(complete, "")), sizeBytes: 40_000 }]);
     expect(readFileSync(files[0].path)).toEqual(articles.get(id)!.data);

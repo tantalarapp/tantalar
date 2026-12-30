@@ -480,6 +480,77 @@
   margin: 0 20px 16px;
 }
 
+/* Release history and install history. */
+.updates-releases,
+.updates-installs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.updates-releases > li {
+  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+}
+
+.updates-releases .updates-list {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.updates-release__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 16px 20px 12px;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.updates-release__head h3 {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.updates-release__meta {
+  display: flex;
+  gap: 12px;
+  margin-left: auto;
+  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  font-variant-numeric: tabular-nums;
+}
+
+.updates-release__meta strong {
+  color: var(--tantalar-color-text, #eef0f6);
+  font-weight: 500;
+}
+
+.updates-history__state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: none;
+  padding: 16px 20px 20px;
+  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+}
+
+.updates-installs > li {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.updates-installs strong {
+  font-size: 0.875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Manual update commands. */
 .updates-steps {
   display: grid;
@@ -871,6 +942,8 @@
   .updates-toggle,
   .updates-version,
   .updates-list,
+  .updates-release__head,
+  .updates-history__state,
   .updates-live__versions,
   .updates-meter-block,
   .updates-late,
@@ -886,6 +959,10 @@
 
   .updates-list li[data-topic] {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .updates-release__meta {
+    flex-basis: 100%;
   }
 }
 

@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { migrate, openDatabase } from "@tantalar/db";
-import type { LibraryEntry } from "@tantalar/contracts";
-import { EventBus } from "../apps/server/src/events.js";
+import { EventTypes, type LibraryEntry } from "@tantalar/contracts";
+import { EventBus, rowToEnvelope, selectEvents } from "../apps/server/src/events.js";
 import { ServiceContainer } from "../apps/server/src/container.js";
 import { Scheduler } from "../apps/server/src/scheduler.js";
 import { Supervisor } from "../apps/server/src/supervisor.js";
@@ -216,6 +216,66 @@ it("plays the next episode of a show in Favourites, as the page of the show does
   await send("POST", "/api/v1/library/fav-e3/watched", { watched: true });
   // A watched show starts again.
   expect([await seriesPage(), await plays()]).toEqual([["fav-e1"], "fav-e1"]);
+});
+
+it("continues a finished episode on Home without inventing progress or repeating the series", async () => {
+  const viewer = "river-viewer";
+  const libraryId = "river";
+  const home = () => invoke("browse", { userId: viewer, view: "home", limit: 1 });
+  const play = (fileId: string, positionMs: number) => invoke("set-resume", {
+    userId: viewer, fileId, positionMs, durationMs: DURATION, allowRewind: true,
+  });
+  await invoke("set-viewer", { userId: viewer, libraries: [libraryId] });
+  await entry("river-film", { libraryId });
+  for (const key of ["S02E02", "S01E08", "S00E01", "S02E01", "S01E07-E08", "S01E04"]) {
+    await entry(key, { itemKey: `series-river:${key}`, kind: "series", title: "River", libraryId });
+  }
+  await entry("hidden-episode", { itemKey: "series-river:S01E09", kind: "series", libraryId: "private" });
+  expect((await home()).continueWatching).toEqual([]);
+  await play("river-film", DURATION);
+  await play("S00E01", DURATION);
+  expect((await home()).continueWatching).toEqual([]);
+  await play("S01E07-E08", DURATION * 0.94);
+  expect((await home()).continueWatching).toEqual([{ fileId: "S01E07-E08", positionMs: DURATION * 0.94, durationMs: DURATION }]);
+  await play("S01E07-E08", DURATION * 0.95);
+  const after = await home();
+  expect(after.continueWatching).toMatchObject([{ fileId: "S02E01", nextEpisode: "S02E01", positionMs: 0 }]);
+  expect(after.items).toContainEqual(expect.objectContaining({ fileId: "S02E01", watched: false }));
+  expect((await invoke("resume-point", { userId: viewer, fileId: "S02E01" })).resumePoint).toBeNull();
+  await invoke("set-viewer", { userId: "river-guest", libraries: [libraryId] });
+  expect((await invoke("browse", { userId: "river-guest", view: "home" })).continueWatching).toEqual([]);
+  await play("S02E01", 0); // Remove from Continue watching.
+  expect((await home()).continueWatching).toEqual([]);
+  const starts = async () => (await selectEvents(db).where("type", "=", EventTypes.PlaybackStarted).execute())
+    .map(rowToEnvelope).filter(event => event.payload["userId"] === viewer && event.payload["fileId"] === "S02E01");
+  expect(await starts()).toHaveLength(0);
+  await play("S02E01", 90_000);
+  expect(await starts()).toHaveLength(1);
+  expect((await home()).continueWatching).toEqual([{ fileId: "S02E01", positionMs: 90_000, durationMs: DURATION }]);
+  await invoke("set-watched", { userId: viewer, fileId: "S02E01", watched: true });
+  expect((await home()).continueWatching).toMatchObject([{ fileId: "S02E02", nextEpisode: "S02E02" }]);
+  await play("S02E02", DURATION);
+  expect((await home()).continueWatching).toEqual([]);
+});
+
+it("keeps a suggestion until the viewer removes it, including from another copy of that episode", async () => {
+  const userId = "harbour-viewer";
+  const home = async () => (await invoke("browse", { userId, view: "home" })).continueWatching;
+  const save = (fileId: string, positionMs: number, allowRewind = false) =>
+    invoke("set-resume", { userId, fileId, positionMs, durationMs: DURATION, allowRewind });
+  await invoke("set-viewer", { userId, libraries: ["harbour"] });
+  for (const [fileId, key] of [["first", "S01E01"], ["second-a", "S01E02"], ["second-b", "S01E02"]] as const)
+    await entry(fileId, { libraryId: "harbour", itemKey: `series-harbour:${key}`, kind: "series" });
+  await save("first", DURATION);
+  await save("second-a", 0); // Closing before the first frame is not a dismissal.
+  expect(await home()).toMatchObject([{ fileId: "second-a", nextEpisode: "S01E02" }]);
+  expect((await invoke("history", { userId, fileId: "second-a" })).history).toEqual([]);
+  await save("second-b", 90_000);
+  expect(await home()).toMatchObject([{ fileId: "second-b", positionMs: 90_000 }]);
+  await save("second-b", 0, true);
+  expect(await home()).toEqual([]);
+  await save("second-b", 0);
+  expect(await home()).toEqual([]);
 });
 
 it("plays the next episode of the show in the large picture on Home", async () => {

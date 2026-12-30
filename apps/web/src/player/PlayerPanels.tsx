@@ -207,8 +207,9 @@ function LiveStats({ read }: { read: () => readonly { label: string; value: stri
 
 const shortcuts = [
   ["Play / pause", ["Space", "K"]], ["Back 10 seconds", ["J", "←"]],
-  ["Forward 10 seconds", ["L", "→"]], ["Mute / unmute", ["M"]],
-  ["Subtitles on / off", ["C"]], ["Fullscreen", ["F"]], ["Keyboard shortcuts", ["?"]], ["Close panel", ["Esc"]],
+  ["Forward 10 seconds", ["L", "→"]], ["Previous", ["Shift+P"]], ["Next", ["Shift+N"]],
+  ["Mute / unmute", ["M"]], ["Subtitles on / off", ["C"]], ["Fullscreen", ["F"]],
+  ["Keyboard shortcuts", ["?"]], ["Close panel", ["Esc"]],
 ] as const;
 
 export function PlayerInfo({ panel, onChange, rows, reason, stats }: {

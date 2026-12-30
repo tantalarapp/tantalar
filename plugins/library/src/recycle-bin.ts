@@ -1,15 +1,29 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync, rmdirSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync, rmdirSync } from "node:fs";
+import { lstat, readdir, readFile, realpath, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { ImportError } from "@tantalar/contracts";
 import { copyWithHash, ensureFreeSpace, fileIdentity, linkUnsupported, removeQuietly, type ProgressTracker } from "./import-io.js";
 
 function inside(root: string, path: string) { return path.startsWith(root + sep); }
-function binRoot(root: string, create: boolean): string | null {
+/** The recycle folder of a library. It is made when it does not exist. */
+function binRoot(root: string): string {
   const realRoot = realpathSync(root);
   const bin = join(realRoot, ".tantalar-recycle");
-  if (!existsSync(bin)) { if (!create) return null; mkdirSync(bin, { mode: 0o700 }); }
+  if (!existsSync(bin)) mkdirSync(bin, { mode: 0o700 });
   if (lstatSync(bin).isSymbolicLink() || realpathSync(bin) !== bin) throw new Error("Recycle bin must be a real directory inside the library.");
+  return bin;
+}
+
+/**
+ * The recycle folder of a library, or null. A disk can need 10 seconds or more to wake, so the
+ * functions that only look at the folder or clean it never use a call that stops this process.
+ */
+async function existingBin(root: string): Promise<string | null> {
+  const bin = join(await realpath(root), ".tantalar-recycle");
+  const info = await lstat(bin).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; });
+  if (!info) return null;
+  if (info.isSymbolicLink() || await realpath(bin) !== bin) throw new Error("Recycle bin must be a real directory inside the library.");
   return bin;
 }
 
@@ -35,19 +49,19 @@ async function copyToBin(path: string, target: string, progress?: ProgressTracke
 }
 
 /** Remove the entries that a stop of the server left during a copy. Their files are still in the library. */
-function removeStoppedCopies(bin: string): { removed: number; bytes: number } {
+async function removeStoppedCopies(bin: string): Promise<{ removed: number; bytes: number }> {
   let removed = 0, bytes = 0;
-  for (const id of readdirSync(bin)) {
+  for (const id of await readdir(bin)) {
     const dir = join(bin, id);
-    if (!/^[a-f0-9-]{36}$/.test(id) || !lstatSync(dir).isDirectory() || realpathSync(dir) !== dir) continue;
-    const names = readdirSync(dir);
+    if (!/^[a-f0-9-]{36}$/.test(id) || !(await lstat(dir)).isDirectory() || await realpath(dir) !== dir) continue;
+    const names = await readdir(dir);
     // An entry with `file` is complete. An unknown file is not ours.
     if (!names.includes(PARTIAL) || names.some(name => name !== PARTIAL && name !== "entry.json")) continue;
-    const info = names.map(name => lstatSync(join(dir, name)));
+    const info = await Promise.all(names.map(name => lstat(join(dir, name))));
     const partial = info[names.indexOf(PARTIAL)]!;
     if (!info.every(item => item.isFile()) || partial.mtimeMs > Date.now() - PARTIAL_STOPPED_MS) continue;
-    for (const name of names) unlinkSync(join(dir, name));
-    try { rmdirSync(dir); } catch { /* An unexpected new file remains untouched. */ }
+    for (const name of names) await unlink(join(dir, name));
+    try { await rmdir(dir); } catch { /* An unexpected new file remains untouched. */ }
     removed++; bytes += partial.size;
   }
   return { removed, bytes };
@@ -62,7 +76,7 @@ export async function preserveReplacedFile(root: string, source: string, progres
   const realRoot = realpathSync(root);
   const path = realpathSync(source);
   if (!inside(realRoot, path) || lstatSync(source).isSymbolicLink() || !lstatSync(path).isFile()) throw new Error("Replacement source is outside its library.");
-  const bin = binRoot(realRoot, true)!;
+  const bin = binRoot(realRoot);
   const entry = join(bin, randomUUID()), target = join(entry, "file"), metadata = join(entry, "entry.json");
   mkdirSync(entry, { mode: 0o700 });
   const removeEntry = () => { rmSync(metadata, { force: true }); rmdirSync(entry); };
@@ -120,7 +134,7 @@ export async function recycleFile(root: string, source: string, fingerprint: str
     return info;
   };
   const info = review();
-  const bin = binRoot(realRoot, true)!;
+  const bin = binRoot(realRoot);
   const id = randomUUID();
   const entry = join(bin, id), target = join(entry, "file"), metadata = join(entry, "entry.json");
   mkdirSync(entry, { mode: 0o700 });
@@ -155,22 +169,22 @@ export async function recycleFile(root: string, source: string, fingerprint: str
   } };
 }
 
-export function recycleEntries(roots: readonly string[], days: number) {
+export async function recycleEntries(roots: readonly string[], days: number) {
   if (!Number.isInteger(days) || days < 0 || days > 3650) throw new Error("Invalid recycle-bin retention.");
   const entries: Array<{ id: string; name: string; recycledAt: string; size: number; expired: boolean; directory: string; fingerprint: string }> = [];
   for (const root of roots) {
-    const bin = binRoot(root, false);
+    const bin = await existingBin(root);
     if (!bin) continue;
-    for (const id of readdirSync(bin).sort()) {
+    for (const id of (await readdir(bin)).sort()) {
       if (!/^[a-f0-9-]{36}$/.test(id)) continue;
       const dir = join(bin, id);
-      if (lstatSync(dir).isSymbolicLink() || !lstatSync(dir).isDirectory() || realpathSync(dir) !== dir) continue;
+      // An import or a cleanup can remove an entry while this reads the list. A link has another real path.
+      if (await realpath(dir).catch(() => null) !== dir) continue;
       const metadataPath = join(dir, "entry.json"), filePath = join(dir, "file");
-      if (!existsSync(metadataPath) || !existsSync(filePath) || lstatSync(metadataPath).isSymbolicLink() || lstatSync(filePath).isSymbolicLink()) continue;
-      const info = lstatSync(filePath);
-      if (!info.isFile() || !lstatSync(metadataPath).isFile() || lstatSync(metadataPath).size > 4096) continue;
+      const [info, metaInfo] = await Promise.all([filePath, metadataPath].map(path => lstat(path).catch(() => null)));
+      if (!info?.isFile() || !metaInfo?.isFile() || metaInfo.size > 4096) continue;
       try {
-        const raw = readFileSync(metadataPath, "utf8");
+        const raw = await readFile(metadataPath, "utf8");
         const record = JSON.parse(raw);
         if (record.version !== 1 || typeof record.name !== "string" || !Number.isFinite(Date.parse(record.recycledAt)) || record.size !== info.size) continue;
         entries.push({ id, name: record.name, recycledAt: record.recycledAt, size: info.size, expired: days > 0 && Date.parse(record.recycledAt) < Date.now() - days * 86_400_000,
@@ -182,28 +196,28 @@ export function recycleEntries(roots: readonly string[], days: number) {
   return entries;
 }
 
-export function cleanupRecycleBin(roots: readonly string[], days: number, expected?: ReadonlyArray<{ id: string; fingerprint: string }>) {
-  const entries = recycleEntries(roots, days).filter(e => e.expired);
+export async function cleanupRecycleBin(roots: readonly string[], days: number, expected?: ReadonlyArray<{ id: string; fingerprint: string }>) {
+  const entries = (await recycleEntries(roots, days)).filter(e => e.expired);
   const approved = expected ? new Map(expected.map(e => [e.id, e.fingerprint])) : null;
   let removed = 0, bytes = 0;
   for (const entry of entries) {
     if (approved && approved.get(entry.id) !== entry.fingerprint) continue;
     // Re-read the managed entry immediately before deletion. Never recursively remove a directory.
-    if (lstatSync(entry.directory).isSymbolicLink() || realpathSync(entry.directory) !== entry.directory) continue;
+    if ((await lstat(entry.directory)).isSymbolicLink() || await realpath(entry.directory) !== entry.directory) continue;
     const file = join(entry.directory, "file"), metadata = join(entry.directory, "entry.json");
-    const info = lstatSync(file), metaInfo = lstatSync(metadata);
+    const info = await lstat(file), metaInfo = await lstat(metadata);
     if (!info.isFile() || info.isSymbolicLink() || !metaInfo.isFile() || metaInfo.isSymbolicLink() || metaInfo.size > 4096) continue;
-    const raw = readFileSync(metadata, "utf8");
+    const raw = await readFile(metadata, "utf8");
     if (createHash("sha256").update(`${raw}:${info.ino}:${info.size}:${info.mtimeMs}`).digest("hex") !== entry.fingerprint) continue;
-    unlinkSync(file);
-    unlinkSync(metadata);
-    try { rmdirSync(entry.directory); } catch { /* Unexpected extra files remain untouched. */ }
+    await unlink(file);
+    await unlink(metadata);
+    try { await rmdir(entry.directory); } catch { /* Unexpected extra files remain untouched. */ }
     removed++; bytes += entry.size;
   }
   // An approved list removes only the entries that the person saw.
   if (!approved) for (const root of roots) {
-    const bin = binRoot(root, false);
-    const stopped = bin ? removeStoppedCopies(bin) : { removed: 0, bytes: 0 };
+    const bin = await existingBin(root);
+    const stopped = bin ? await removeStoppedCopies(bin) : { removed: 0, bytes: 0 };
     removed += stopped.removed; bytes += stopped.bytes;
   }
   return { removed, bytes };

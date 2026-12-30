@@ -55,7 +55,12 @@ jobs:
         if: env.LIVE == 'true'
         env:
           GH_TOKEN: ${{ github.token }} # Only for the higher limit of the GitHub API.
+          PUBLIC_POSTHOG_KEY: ${{ vars.PUBLIC_POSTHOG_KEY }}
+          PUBLIC_POSTHOG_HOST: ${{ vars.PUBLIC_POSTHOG_HOST }}
         run: |
+          if [ -z "${PUBLIC_POSTHOG_KEY:-}" ] || [ -z "${PUBLIC_POSTHOG_HOST:-}" ]; then
+            echo "::warning::PUBLIC_POSTHOG_KEY or PUBLIC_POSTHOG_HOST is empty; tantalar.app will publish without page analytics."
+          fi
           pnpm install --frozen-lockfile
           pnpm build
       - name: Publish the website
@@ -77,19 +82,20 @@ jobs:
       - name: Fetch each download and compare its checksum
         shell: bash # with pipefail
         run: |
-          fetch() { curl -fsSL --retry 5 --retry-all-errors "$1"; }
+          fetch() { curl -fsSL --retry 5 --retry-all-errors "$@"; }
           fetch "$RELEASES/latest/download/SHA256SUMS" > "$RUNNER_TEMP/sums"
           test "$(wc -l < "$RUNNER_TEMP/sums")" -ge 7
           while read -r sum file; do
             url="$RELEASES/latest/download/$file"
+            extra=()
             if [ "$LIVE" = true ]; then
               case "$file" in
-                Tantalar-mac.dmg) url="$SITE/download/mac" ;;
-                Tantalar-windows.exe) url="$SITE/download/windows" ;;
-                install.*) url="$SITE/$file" ;;
+                Tantalar-mac.dmg) url="$SITE/download/mac"; extra=(-H "X-Tantalar-Verify: 1") ;;
+                Tantalar-windows.exe) url="$SITE/download/windows"; extra=(-H "X-Tantalar-Verify: 1") ;;
+                install.*) url="$SITE/$file"; extra=(-H "X-Tantalar-Verify: 1") ;;
               esac
             fi
-            found="$(fetch "$url" < /dev/null | sha256sum | cut -d' ' -f1)"
+            found="$(fetch "${extra[@]}" "$url" < /dev/null | sha256sum | cut -d' ' -f1)"
             if [ "$found" != "$sum" ]; then echo "$url is not the released $file" >&2; exit 1; fi
             echo "- $url" | tee -a "$GITHUB_STEP_SUMMARY"
           done < "$RUNNER_TEMP/sums"

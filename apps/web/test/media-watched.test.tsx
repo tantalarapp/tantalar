@@ -121,6 +121,17 @@ describe("Continue watching card actions", () => {
   };
   const names = (menu: HTMLElement) => within(menu).getAllByRole("menuitem", { hidden: true }).map((entry) => entry.textContent);
 
+  it("can remove a next episode without changing its watched status", async () => {
+    render(ui(<MediaCardMenu item={EPISODE(5)} continueWatching={{ durationMs: 0, nextEpisode: "S01E05" }} />));
+    fireEvent.click(screen.getByRole("button", { name: "Edit Northern Passage" }));
+    const menu = await screen.findByRole("menu", { hidden: true });
+    expect(names(menu)).toContain("Mark as watched");
+    expect(names(menu)).not.toContain("Mark as unwatched");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Remove from Continue watching", hidden: true }));
+    await waitFor(() => expect(api.setResume).toHaveBeenCalledWith("ep5", 0, 0, true));
+    expect(api.setWatched).not.toHaveBeenCalled();
+  });
+
   it("offers watched, unwatched and remove for an unwatched movie, once each", async () => {
     const menu = await openMenu(MOVIE);
     expect(names(menu).filter((name) => /Mark as|Remove from Continue/.test(name ?? ""))).toEqual(["Mark as watched", "Mark as unwatched", "Remove from Continue watching"]);
