@@ -1,3 +1,4 @@
+import { foldReleaseText } from "dev.tantalar.plugin.indexer-torznab-newznab/wire";
 import {
   EventTypes,
   uuidv7,
@@ -214,8 +215,12 @@ export async function refreshManagedDispatchContext(
   };
 }
 
-const normalize = (text: string) => text.normalize("NFKD").toLowerCase()
-  .replace(/&/g, " and ").replace(/\p{M}/gu, "").replace(/['’]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+// Default searches use common release spellings. Explicit queries go to the provider unchanged.
+const releaseQuery = (text: string) => foldReleaseText(text)
+  .replace(/(?<=\s)&(?=\s)/g, "and").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[‐‑‒–—]/g, "-").replace(/·/g, " ");
+
+const normalize = (text: string) => foldReleaseText(text.normalize("NFKC").toLowerCase())
+  .replace(/&/g, " and ").replace(/['‘’]/g, "").replace(/[^\p{L}\p{M}\p{N}+#]+/gu, " ").trim();
 
 function matchesMovie(release: string, title: string, year: number): boolean {
   const name = normalize(title);
@@ -227,9 +232,8 @@ function matchesMovie(release: string, title: string, year: number): boolean {
 }
 
 const COUNTRIES: Record<string, string> = { us: "us", usa: "us", uk: "uk", gb: "uk", au: "au", aus: "au", nz: "nz", ca: "ca", ie: "ie" };
-const LETTERS: Record<string, string> = { ø: "o", æ: "ae", œ: "oe", ß: "ss", ł: "l", đ: "d" };
 /** Words without separators, so "S.W.A.T." equals "SWAT". Releases can also leave out "and". */
-const joined = (words: readonly string[]) => words.filter(word => word !== "and").join("").replace(/[øæœßłđ]/g, letter => LETTERS[letter]!);
+const joined = (words: readonly string[]) => words.filter(word => word !== "and").join("");
 
 /**
  * The text before the episode marker must be the show name, with at most a year and a country after it,
@@ -302,7 +306,7 @@ export async function searchManagedReleases(
   const correlationId = parentRunId ?? uuidv7();
   const settled = await Promise.allSettled(providers.map((provider) => provider.invoke("search", {
     mode,
-    query: query?.trim() || context.query,
+    query: query?.trim() || releaseQuery(context.query),
     categories: context.categories,
     limit: 50,
     correlationId,

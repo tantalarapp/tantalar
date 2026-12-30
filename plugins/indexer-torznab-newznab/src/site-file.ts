@@ -10,7 +10,7 @@ import * as cheerio from "cheerio";
 import type { AnyNode } from "domhandler";
 import { parse as parseYaml } from "yaml";
 import { IndexerError } from "@tantalar/contracts";
-import type { WireRelease } from "./wire.js";
+import { foldReleaseText, type WireRelease } from "./wire.js";
 import {
   applyFilters, checkFilters, fill, parseAnyDate, parseCount, parseSize, parseTemplate, SiteFileError,
   type Filter, type Scope, type Value,
@@ -506,8 +506,8 @@ function linkOf(value: string | undefined, base: string): string | null {
 
 /** At least one word of a short search, and two words of a longer one, are in the title. */
 function matchesWords(title: string, search: string): boolean {
-  const wanted = search.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 1 && !["and", "the", "an", "of"].includes(word));
-  const text = title.toLowerCase();
+  const wanted = foldReleaseText(search.toLowerCase()).split(/[^\p{L}\p{M}\p{N}]+/u).filter((word) => word.length > 1 && !["and", "the", "an", "of"].includes(word));
+  const text = foldReleaseText(title.toLowerCase());
   return wanted.filter((word) => text.includes(word)).length >= Math.min(2, wanted.length);
 }
 

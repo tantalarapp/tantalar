@@ -4,9 +4,9 @@
     "commit": "058274ef74e5c1c9a2887c2870ad0f59a5150892"
   },
   "review": {
-    "version": "0.1.0-alpha.20261230.1474",
+    "version": "0.1.0-alpha.20261230.1478",
     "docsCommit": "058274ef74e5c1c9a2887c2870ad0f59a5150892",
-    "appSurface": "sha256:98b30548f25d59adeef104d00f37a73b6b0338ac2d77332e2b4a5bb3af06cdb1",
-    "reason": "Control adds a read-only playback summary and sidebar count. No guide steps changed. This retry isolates idle notification tests from playback sessions."
+    "appSurface": "sha256:91284298942862b811f47494dbf34609a769dec3d873c819ef20537a88e53a5b",
+    "reason": "The acquisition and title guides still describe the current search steps. The app adjusts default search spellings and keeps explicit queries unchanged. No settings or plugin API changes."
   }
 }

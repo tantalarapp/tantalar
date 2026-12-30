@@ -148,6 +148,16 @@ describe("reading a site file", () => {
 });
 
 describe("searching a site", () => {
+  it.each([["Étoile", "Etoile"], ["Etoile", "Etoile\u0301"], ["カ\u3099ラス", "ガラス"]])(
+    "matches equivalent spellings for %s without changing the typed query", async (query, title) => {
+      const site = target(siteFile().replace("  rows:\n", "  rows:\n    filters: [{name: andmatch}]\n"));
+      const { requests, fetchPage } = answering(page(row(title, 10), row("Unrelated", 10, "f".repeat(40))));
+      const { releases } = await searchSite(site, { query, categories: [2000] }, fetchPage);
+      expect(releases.map(r => r.title)).toEqual([title]);
+      expect(decodeURIComponent(new URL(requests[0]!.url).pathname)).toBe(`/find/${query}/`);
+    });
+
+
   it("asks for the words and the categories, and reads the page", async () => {
     const { requests, fetchPage } = answering(page(row("Blue Boat 2026 1080p", 10), row("Blue Boat Songs", 30, "f".repeat(40))));
     const { releases } = await searchSite(target(siteFile()), { query: "Blue Boat & Sea", categories: [2000] }, fetchPage);

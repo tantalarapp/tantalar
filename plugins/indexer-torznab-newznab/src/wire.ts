@@ -12,6 +12,17 @@
 import { IndexerError, type IndexerLimits } from "@tantalar/contracts";
 import type { IndexerCapabilities } from "@tantalar/contracts";
 
+const LETTERS: Record<string, string> = {
+  ø: "o", æ: "ae", œ: "oe", ß: "ss", ł: "l", đ: "d",
+  Ø: "O", Æ: "Ae", Œ: "Oe", Ł: "L", Đ: "D",
+};
+
+/** Fold Latin spellings without dropping vowels or voicing marks in other scripts. */
+export function foldReleaseText(text: string): string {
+  return text.normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC")
+    .replace(/[øæœßłđ]/giu, letter => LETTERS[letter] ?? LETTERS[letter.toLowerCase()]!.toUpperCase());
+}
+
 /**
  * Minimal XML helpers — providers emit simple well-formed caps/RSS.
  * A damaged answer must not block the process: a tag pattern stops at the next "<",

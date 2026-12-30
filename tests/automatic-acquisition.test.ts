@@ -50,11 +50,72 @@ describe("automatic managed acquisition", () => {
     movieTitle = "North & South";
     titles[0] = "North.and.South.2026.1080p";
     expect.soft((await search("automatic")).candidates).toHaveLength(1);
+    titles.push("North.and.South.1998.1080p", "North.and.South.2026.Extras.1080p", "North.and.South.Returns.2026.1080p");
+    expect((await search("interactive")).candidates.map(c => c.release.title)).toEqual([titles[0]]);
+    expect(requests.at(-1)?.get("q")).toBe("North and South");
+    await search("interactive", "North & South");
+    expect(requests.at(-1)?.get("q")).toBe("North & South");
+    titles.length = 1;
     movieTitle = "North and South";
     titles[0] = "North.&amp;.South.2026.1080p";
     expect.soft((await search("interactive")).candidates).toHaveLength(1);
     await service.search({ mode: "interactive", query: "Series", categories: [2000], season: 1, episode: 2 });
     expect(Object.fromEntries(requests.at(-1)!)).toMatchObject({ t: "tvsearch", cat: "5000", season: "1", ep: "2" });
+  });
+
+  it.each([
+    ["Étoile — Le Retour", "Etoile - Le Retour", "Etoile.Le.Retour", "Etoile.Le.Depart"],
+    ["Cafe\u0301 ‘Bleu’", "Cafe 'Bleu'", "Cafe.Bleu", "Cafe.Rouge"],
+    ["D’Arcy", "D'Arcy", "DArcy", "Darcyson"],
+    ["Æther “Nord”", 'Aether "Nord"', "Aether.Nord", "Aether.South"],
+    ["Bølgen", "Bolgen", "Bolgen", "Bolgen.Part.Two"],
+    ["WALL·E", "WALL E", "WALL.E", "WALL"],
+    ["S.W.A.T.", "S.W.A.T.", "S.W.A.T.", "S.W.A.T.Team"],
+    ["C++", "C++", "C++", "C"],
+    ["C", "C", "C", "C++"],
+    ["C#", "C#", "C#", "C"],
+    ["R&D + 50%?", "R&D + 50%?", "R.and.D.+.50", "R.and.D.50"],
+    ["Wind & Rain", "Wind and Rain", "Wind.and.Rain", "Wind.or.Rain"],
+    ["カ\u3099ラスの星", "ガラスの星", "ガラスの星", "カラスの星"],
+    ["서울의 봄", "서울의 봄", "서울의.봄", "서울의.밤"],
+  ])("keeps the identity of %s through provider requests and results", async (name, sent, match, other) => {
+    db = await openDatabase({ dialect: "sqlite", sqlitePath: ":memory:" });
+    await migrate(db);
+    const service = new IndexerSettingsService(db);
+    await service.add({ name: "Fixture", protocol: "newznab", baseUrl: "https://fixture.invalid", apiKey: "fixture" });
+    const container = new ServiceContainer();
+    const episode = { episodeKey: "S01E02", query: `${name} S01E02` };
+    container.register({ pluginId: "movies", capability: "dev.tantalar.capability.automation.movies",
+      invoke: async () => ({ title: name, year: 2011, minimumAvailability: "announced" }) });
+    container.register({ pluginId: "series", capability: "dev.tantalar.capability.automation.series",
+      invoke: async operation => operation === "wanted" ? { wanted: [] }
+        : { name, year: 2011, minimumAvailability: "announced", episodes: [episode] } });
+    container.register({ pluginId: "indexer", capability: "dev.tantalar.capability.indexer",
+      invoke: async (_, input) => service.search(input) });
+    for (const kind of ["movie", "series"] as const) {
+      const suffix = kind === "movie" ? ".2011" : ".S01E02";
+      const titles = [match + suffix, other + suffix, match + (kind === "movie" ? ".2014" : ".S01E03")];
+      const requests: URLSearchParams[] = [];
+      service.setTransport(async url => {
+        requests.push(new URL(url).searchParams);
+        return { status: 200, body: `<rss><channel>${titles.map((title, i) =>
+          `<item><title><![CDATA[${title}]]></title><guid>result-${i}</guid><enclosure url="https://fixture.invalid/${i}.nzb" length="1000"/></item>`
+        ).join("")}</channel></rss>` };
+      });
+      const search = (mode: "automatic" | "interactive", query?: string) =>
+        searchManagedReleases(container, new ReleaseDecisionStore(db!), kind, "fixture", mode,
+          kind === "series" ? episode.episodeKey : undefined, undefined, query);
+      for (const mode of ["interactive", "automatic"] as const) {
+        const result = await search(mode);
+        expect(result.candidates.map(c => c.release.title)).toEqual([titles[0]]);
+        expect(requests.at(-1)?.get("q")).toBe(kind === "movie" ? sent : sent + " S01E02");
+        if (kind === "series") expect(Object.fromEntries(requests.at(-1)!)).toMatchObject({ season: "1", ep: "2" });
+      }
+      const manual = name + " + &cat=1 #/?%";
+      await search("interactive", manual);
+      expect(requests.at(-1)?.get("q")).toBe(manual);
+      expect(requests.at(-1)?.getAll("cat")).toEqual([kind === "movie" ? "2000" : "5000"]);
+    }
   });
 
   it.each<[name: string, year: number | undefined, accepted: string[], refused: string[], originCountry?: string[]]>([

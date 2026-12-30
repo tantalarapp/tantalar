@@ -5,6 +5,13 @@ Control → System → Updates shows these notes to people who have an older ver
 - One section for each version, newest first. `pnpm version:set` gives the section "Unreleased" its version.
 - One list in each section: "Changes". At most 6 points, only what a person notices. Each point is one short line of plain text and starts with its topic and a colon.
 
+## 0.1.0-alpha.20261230.1478 · 0.1.0 alpha.20261230.1478
+
+### Changes
+
+- Release search: Tantalar finds more movies and series with accents, ampersands, quotes and dashes in their titles.
+- Title matching: Tantalar distinguishes titles with plus signs, number signs and non-Latin marks. It keeps the search text you type.
+
 ## 0.1.0-alpha.20261230.1474 · 0.1.0 alpha.20261230.1474
 
 ### Changes
