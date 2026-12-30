@@ -1,12 +1,12 @@
 {
   "docs": {
     "repository": "tantalarapp/tantalar-docs",
-    "commit": "d8ff1bcc38e4c469f7181252ae7f38ea0035ec29"
+    "commit": "ae4c6a07af22bed52cee06adcd12e62898f1d34d"
   },
   "review": {
-    "version": "0.1.0-alpha.20261230.1424",
-    "docsCommit": "d8ff1bcc38e4c469f7181252ae7f38ea0035ec29",
-    "appSurface": "sha256:7dcea0d5de15529f37758542623f28e5e79d516c94790628584c2ac166dbbbea",
-    "reason": "Guides updated for this version: username changes and the shared picture album, API key scopes, agent changes behind a switch, next episode in Continue watching, player and Downloads buttons, time left, system load notices, and release and install history. Install and update steps are unchanged."
+    "version": "0.1.0-alpha.20261230.1426",
+    "docsCommit": "ae4c6a07af22bed52cee06adcd12e62898f1d34d",
+    "appSurface": "sha256:04388c2baaec77804e7ca4a36d022665100bfae7de22fe8353bdbfad356d188b",
+    "reason": "Second try of the release: only a browser test changed since the last review. The player guide now lists Shift+P and Shift+N."
   }
 }
