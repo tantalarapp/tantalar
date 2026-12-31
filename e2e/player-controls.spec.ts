@@ -271,7 +271,7 @@ for (const [theme, width, height] of [
       await page.keyboard.press("Tab"); await expect(gear).toBeFocused();
       await expect(page.getByRole("menu")).toHaveCount(0);
       await page.getByRole("button", { name: "Info", exact: true }).click();
-      await expect(page.getByRole("dialog", { name: "Stats for nerds" })).toContainText("H264");
+      await expect(page.getByRole("dialog", { name: "Stats for nerds" })).toContainText("H.264");
       await page.screenshot({ path: test.info().outputPath(`player-info-${theme}-${width}.png`) });
       await page.getByRole("button", { name: "Keyboard shortcuts", exact: true }).click();
       await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" }).locator("kbd")).toHaveCount(13);

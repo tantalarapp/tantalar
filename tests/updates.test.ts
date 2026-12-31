@@ -1,5 +1,5 @@
 /** The update check, its saved result, its routes and the start of an update. */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
@@ -229,13 +229,17 @@ describe("history", () => {
     expect(Date.parse(history.installs[0]!.at)).toBeGreaterThan(Date.now() - 60_000);
   });
 
-  it("keeps a failed update after the installer forgets it", async () => {
+  it("keeps a failed update after the installer forgets it", async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => { vi.useRealTimers(); });
     const installer = new FakeInstaller();
     const { updates } = await start({ installer });
     installer.result = { version: "1.1.0", installed: false, error: "The disk is full.", at: new Date(Date.now() + 1000).toISOString() };
     // The header asks for the status, also when nobody opens the page.
     await updates.status();
     // The installer still has the result after a person installed that version by hand.
+    // Each start uses its timestamp as the history key. Restart after the failed attempt.
+    vi.setSystemTime(Date.now() + 2000);
     const byHand = await start({ installer, ...as("1.1.0") });
     installer.result = null;
     const entries = lines(await byHand.updates.history());

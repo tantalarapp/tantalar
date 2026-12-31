@@ -4,9 +4,9 @@
     "commit": "7e0e9bb9343e09b02ae6b0ab6717868924d7fbfa"
   },
   "review": {
-    "version": "0.1.0-alpha.20261231.1504",
+    "version": "0.1.0-alpha.20261231.1507",
     "docsCommit": "7e0e9bb9343e09b02ae6b0ab6717868924d7fbfa",
-    "appSurface": "sha256:040065b13556584cd77b676f760d9f829335e5b56e62888e262a5ac421bd17ce",
-    "reason": "Reviewed navigation, codec preferences, movie and episode presets and Blu-ray Remux limits in the updated guides."
+    "appSurface": "sha256:eb2833f8bee559f3b19ba68841c532b7ced2873db32d8cc9364bdcd6d3d9ec24",
+    "reason": "The published guides cover the new quality controls and navigation. The WebSocket update and test corrections do not change the instructions."
   }
 }
