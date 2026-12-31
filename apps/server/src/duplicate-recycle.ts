@@ -13,13 +13,16 @@ import type { Kysely } from "kysely";
 import { PluginDocumentStore, type Db, type MediaCatalogRecord } from "@tantalar/db";
 import type { ServiceContainer } from "./container.js";
 import type { LibraryService } from "./library.js";
+import { fileBluRayRemux, remuxField, type FileSource } from "./file-sources.js";
+import { fileVideoCodec, type MediaProbeDetail } from "./media-probe.js";
+import type { VideoCodecName } from "@tantalar/contracts";
 import { QualitySettings } from "./quality-settings.js";
 import { VersionProfiles } from "./version-profiles.js";
 import { safeJobError } from "./scheduler.js";
 import { duplicateGroups, duplicateReason } from "./duplicate-evidence.js";
 
 type Reason = "item" | "content" | "name";
-interface FileView { fileId: string; path: string; quality: string; sizeBytes: number }
+interface FileView { fileId: string; path: string; quality: string; videoCodec?: VideoCodecName; bluRayRemux?: true; sizeBytes: number }
 interface Snapshot { fileId: string; libraryId: string; itemKey: string; versionId: string; path: string; fingerprint: string }
 /**
  * The kept file takes over the removed file's title. `assign`: the kept file is unmatched and gets the title.
@@ -44,7 +47,8 @@ export class DuplicateRecycle {
   private readonly store: PluginDocumentStore;
   /** A title transfer holds the same version lock as a manual match, so the two cannot interleave. */
   constructor(private readonly db: Kysely<Db>, private readonly library: LibraryService, private readonly container: ServiceContainer,
-    private readonly versions = new VersionProfiles(db)) {
+    private readonly versions = new VersionProfiles(db), private readonly probeDetail?: (fileId: string) => MediaProbeDetail | undefined,
+    private readonly importedSource?: (fileId: string) => FileSource | undefined) {
     this.store = new PluginDocumentStore(db);
   }
 
@@ -161,7 +165,11 @@ export class DuplicateRecycle {
     }
     const snapshot = (row: MediaCatalogRecord, fingerprint: string): Snapshot =>
       ({ fileId: row.fileId, libraryId: row.libraryId, itemKey: row.itemKey, versionId: row.versionId, path: row.path, fingerprint });
-    const view = (row: MediaCatalogRecord, sizeBytes: number): FileView => ({ fileId: row.fileId, path: relative(root, row.path), quality: row.quality, sizeBytes });
+    const view = (row: MediaCatalogRecord, sizeBytes: number): FileView => {
+      const videoCodec = fileVideoCodec(this.probeDetail?.(row.fileId), row.path, this.importedSource?.(row.fileId)?.videoCodec);
+      return { fileId: row.fileId, path: relative(root, row.path), quality: row.quality, ...(videoCodec ? { videoCodec } : {}),
+        ...remuxField(fileBluRayRemux(this.importedSource?.(row.fileId), row.path)), sizeBytes };
+    };
     const canSwap = !(await this.allowed(keep!, remove, rows, transfer)).denied;
     return { reason, root, canSwap, ...(moved ? { transfer: moved } : {}), remove: snapshot(remove, removeFile.fingerprint), keep: snapshot(keep!, keepFile.fingerprint),
       removeView: view(remove, removeFile.size), keepView: view(keep!, keepFile.size) };
@@ -288,10 +296,12 @@ const RecycleBody = Type.Object({ fileId: Type.String({ minLength: 1, maxLength:
 
 export function registerDuplicateRecycleRoutes(app: FastifyInstance, deps: {
   db: Kysely<Db>; library: LibraryService; container: ServiceContainer; versions?: VersionProfiles;
+  probeDetail?: (fileId: string) => MediaProbeDetail | undefined;
+  importedSource?: (fileId: string) => FileSource | undefined;
   requireAdmin: (request: any, reply: any) => Promise<{ userId: string; username: string } | null | undefined>;
   audit: (actor: { userId: string; username: string }, action: string, targetType: string, targetId: string, detail?: Record<string, unknown>) => Promise<void>;
 }): void {
-  const service = new DuplicateRecycle(deps.db, deps.library, deps.container, deps.versions);
+  const service = new DuplicateRecycle(deps.db, deps.library, deps.container, deps.versions, deps.probeDetail, deps.importedSource);
   const failure = (reply: any, error: unknown) => {
     const status = (error as { statusCode?: number }).statusCode;
     return reply.code(typeof status === "number" && status >= 400 && status < 600 ? status : 500).send({ error: safeJobError(error) });

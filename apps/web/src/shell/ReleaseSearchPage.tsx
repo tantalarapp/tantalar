@@ -10,7 +10,10 @@ import { parseEpisodeItemKey } from "@tantalar/contracts";
 import { plural } from "../admin/bulk-actions";
 import { api, type ManagedMediaDetail, type ManagedMediaItem, type ManagedRelease, type ManagedReleaseSearch } from "../api";
 import { MediaArtwork, MovieDetails, movieSummary } from "../components/MovieMetadata";
-import { QualityTag, qualityText, qualityTier, releaseSource } from "../components/QualityTag";
+import { CodecTag, codecColumn, codecFilter, distinctCodecs, releaseCodec } from "../components/CodecTag";
+import { codecLabel } from "../state-label";
+import { QualityTag, qualityText, qualityTier } from "../components/QualityTag";
+import { mediaSource, RemuxTag } from "../components/RemuxTag";
 import type { ManagedReleaseTarget } from "./OperationsViews";
 import { useAutoSearch } from "./auto-search";
 import { formatShortDate } from "../date";
@@ -80,13 +83,15 @@ function CurrentCopy({ detail, target, episode, versionId, qualityTarget, librar
     <Text id="release-current-heading" component="h2" fw={600} size="sm">Current copy{target.kind === "series" && episode ? ` · ${episode}` : ""}</Text>
     {/* The state text already names an unknown quality. */}
     {[...new Set(files.map(file => file.quality))].filter(quality => qualityTier(quality) !== "unknown").map(quality => <QualityTag key={quality} value={quality} />)}
+    {distinctCodecs(files.map(file => file.videoCodec)).map(codec => <CodecTag key={codec} value={codec} />)}
+    <RemuxTag value={files.some(file => file.bluRayRemux)} />
     {state ? <span className="release-current__state">{state}</span> : null}
     {qualityTarget ? <QualityTag value={qualityTarget.cutoff} role="target" /> : null}
     {action ? <div className="release-current__action">{action}</div> : null}
     {files.length ? <Disclosure label="File details" className="release-current__details">
       <ul className="release-current__files">
         {files.map(file => <li key={file.fileId}>
-          <QualityTag value={file.quality} />
+          <span className="tantalar-file-tags"><QualityTag value={file.quality} /><CodecTag value={file.videoCodec} /><RemuxTag value={file.bluRayRemux} /></span>
           <span className="release-current__name">{file.path.split(/[\\/]/).pop()}</span>
           <span className="release-current__library">{libraryName(file.libraryId)}</span>
         </li>)}
@@ -120,7 +125,7 @@ function OverrideDialog({ release, installed, busy, error, onConfirm, onCancel }
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const source = releaseSource(release.title);
+  const source = mediaSource(release);
   // The server knows more cinema tags than the source label does.
   const cinema = source === "CAM" || release.reasons.some(reason => reason.code === "cinema_recording_not_allowed");
   const quality = qualityText(release.quality);
@@ -129,7 +134,7 @@ function OverrideDialog({ release, installed, busy, error, onConfirm, onCancel }
     <div className="release-override">
       <div>
         <p className="release-override__name" translate="no">{release.title}</p>
-        <p className="release-override__facts">{[quality === "Unknown" ? "Unknown quality" : quality, source, release.kind === "nzb" ? "Usenet" : "Torrent", releaseSize(release)].filter(Boolean).join(" · ")}</p>
+        <p className="release-override__facts">{[quality === "Unknown" ? "Unknown quality" : quality, codecLabel(releaseCodec(release)), source, release.kind === "nzb" ? "Usenet" : "Torrent", releaseSize(release)].filter(Boolean).join(" · ")}</p>
       </div>
       <div>
         <p>Rejected for:</p>
@@ -259,15 +264,17 @@ export function ReleaseSearchPage({ target, onGrabbed, embedded = false }: { tar
       emptyMessage="No matching releases. Change the search text or check the indexers."
       filters={[
         { id: "quality", label: "Quality", options: [...new Set(rows.map(release => release.quality))].sort().map(value => ({ value, label: qualityText(value) })) },
-        { id: "mediaSource", label: "Source", options: [...new Set(rows.map(release => releaseSource(release.title) ?? "Unknown"))].sort().map(value => ({ value, label: value })) },
+        ...codecFilter(rows.flatMap(release => releaseCodec(release) ?? [])),
+        { id: "mediaSource", label: "Source", options: [...new Set(rows.map(release => mediaSource(release) ?? "Unknown"))].sort().map(value => ({ value, label: value })) },
         { id: "kind", label: "Protocol", options: [{ value: "nzb", label: "Usenet" }, { value: "torrent", label: "Torrent" }] },
         { id: "accepted", label: "Eligibility", options: [{ value: "true", label: "Accepted" }, { value: "false", label: "Rejected" }] },
       ]}
       columns={[
         { id: "title", header: "Release", accessorFn: release => release.title, size: 440 },
         { id: "quality", header: "Quality", accessorKey: "quality", size: 90, meta: { labelFilter: true, compact: true } },
+        codecColumn<ManagedRelease>(releaseCodec),
         // Media source is the kind of copy. Protocol and indexer say where it comes from.
-        { id: "mediaSource", header: "Source", accessorFn: release => releaseSource(release.title) ?? "Unknown", size: 95, meta: { labelFilter: true, compact: true } },
+        { id: "mediaSource", header: "Source", accessorFn: release => mediaSource(release) ?? "Unknown", size: 125, meta: { labelFilter: true, compact: true } },
         { id: "kind", header: "Protocol", accessorKey: "kind", size: 95, cell: ({ row }) => row.original.kind === "nzb" ? "Usenet" : "Torrent" },
         { id: "indexerId", header: "Indexer", accessorFn: release => indexers.data?.indexers.find(indexer => indexer.id === release.indexerId)?.name ?? "Indexer", size: 130 },
         { id: "sizeBytes", header: "Size", accessorKey: "sizeBytes", size: 90, cell: ({ row }) => releaseSize(row.original), meta: { dataType: "number" } },

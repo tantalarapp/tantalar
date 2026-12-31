@@ -258,7 +258,7 @@ function OtherSessionsRow({ result, onResult }: { result: string | null; onResul
   );
 }
 
-export function ProfilePage({ userId, username, role, avatar, joined, onAvatarSaved, onUsernameSaved, startPage, mediaEnabled, onBack, onControl, onThemes, onNotifications, onSignOut }: {
+export function ProfilePage({ userId, username, role, avatar, joined, onAvatarSaved, onUsernameSaved, startPage, mediaEnabled, onBack, onThemes, onNotifications, onSignOut }: {
   userId: string;
   username: string;
   role: string;
@@ -272,8 +272,6 @@ export function ProfilePage({ userId, username, role, avatar, joined, onAvatarSa
   mediaEnabled: boolean;
   /** Returns to the page that opened the account screen. Absent after a direct link. */
   onBack?: () => void;
-  /** Opens Control from Media, for administrators. */
-  onControl?: () => void;
   /** Opens the theme editor, for administrators. */
   onThemes?: () => void;
   onNotifications: () => void;
@@ -345,14 +343,6 @@ export function ProfilePage({ userId, username, role, avatar, joined, onAvatarSa
       <Section title="Watch history" description="Keep Trakt or Simkl in step with what you finish here. Off until you link an account">
         <WatchSyncSection userId={userId} isAdmin={role === "admin"} />
       </Section>
-
-      {onControl ? (
-        <Section title="Administration">
-          <Row label="Control" hint="Manage libraries, downloads and users">
-            {(hint) => <Button variant="default" data-testid="nav-admin" aria-describedby={hint} onClick={onControl}>Go to Control</Button>}
-          </Row>
-        </Section>
-      ) : null}
     </div>
   );
 }

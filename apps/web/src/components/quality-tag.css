@@ -31,4 +31,8 @@
   display: inline-block; flex-shrink: 0; padding: 0 5px; border: 1px solid color-mix(in srgb, currentColor 55%, transparent);
   border-radius: 4px; font-size: 11px; font-weight: 600; line-height: 16px; vertical-align: 1px; white-space: nowrap;
 }
-.tantalar-title__meta .tantalar-hdr-tag { margin-inline-start: 6px; }
+/* The space is after each tag, so a tag that wraps starts on the line of the text above it. */
+:is(.tantalar-title__meta, .tantalar-media-episode__meta, .tantalar-download-title, .mantine-Menu-item) .tantalar-hdr-tag { margin: 2px 2px 2px 0; }
+
+/* The tags of one file share the first column of its row. */
+.tantalar-file-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; }

@@ -1,10 +1,13 @@
 import { foldReleaseText } from "dev.tantalar.plugin.indexer-torznab-newznab/wire";
 import {
+  detectVideoCodec,
+  isBlurayRemux,
   EventTypes,
   uuidv7,
   validateIndexedRelease,
   type CandidateRelease,
   type QualityProfile,
+  type VideoCodecName,
 } from "@tantalar/contracts";
 import { humanReason, type ReleaseDecisionStore, type PluginDocumentStore } from "@tantalar/db";
 import type { DownloadJobStore } from "@tantalar/db";
@@ -417,7 +420,7 @@ export interface WantedAttempt {
   readonly outcome: WantedOutcome;
   /** True after the indexer search returned an answer. */
   readonly searched: boolean;
-  readonly release?: { readonly title: string; readonly quality: string };
+  readonly release?: { readonly title: string; readonly quality: string; readonly videoCodec?: VideoCodecName; readonly bluRayRemux?: true };
   readonly reason?: string;
 }
 
@@ -507,8 +510,9 @@ async function acquireWanted(task: ManagedWantedItem, deps: WantedDeps, activeKe
       });
     }
     if (dispatch.grabbed) {
+      const videoCodec = chosen && detectVideoCodec(chosen.release.title);
       activeKeys.set(versionWorkKey(result.context.itemKey, result.context.versionId), "active");
-      return { ...base, outcome: "grabbed", searched, ...(chosen ? { release: { title: chosen.release.title, quality: chosen.quality } } : {}) };
+      return { ...base, outcome: "grabbed", searched, ...(chosen ? { release: { title: chosen.release.title, quality: chosen.quality, ...(videoCodec ? { videoCodec } : {}), ...(isBlurayRemux(chosen.release.title) ? { bluRayRemux: true as const } : {}) } } : {}) };
     }
     const blocked = dispatch.blockedReason ?? "no_qualifying_release";
     if (blocked === "no_qualifying_release" && result.failedBefore) return { ...base, outcome: "refused", searched, reason: FAILED_BEFORE_REASON };

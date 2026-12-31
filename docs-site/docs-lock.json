@@ -1,12 +1,12 @@
 {
   "docs": {
     "repository": "tantalarapp/tantalar-docs",
-    "commit": "058274ef74e5c1c9a2887c2870ad0f59a5150892"
+    "commit": "7e0e9bb9343e09b02ae6b0ab6717868924d7fbfa"
   },
   "review": {
-    "version": "0.1.0-alpha.20261230.1478",
-    "docsCommit": "058274ef74e5c1c9a2887c2870ad0f59a5150892",
-    "appSurface": "sha256:91284298942862b811f47494dbf34609a769dec3d873c819ef20537a88e53a5b",
-    "reason": "The acquisition and title guides still describe the current search steps. The app adjusts default search spellings and keeps explicit queries unchanged. No settings or plugin API changes."
+    "version": "0.1.0-alpha.20261231.1504",
+    "docsCommit": "7e0e9bb9343e09b02ae6b0ab6717868924d7fbfa",
+    "appSurface": "sha256:040065b13556584cd77b676f760d9f829335e5b56e62888e262a5ac421bd17ce",
+    "reason": "Reviewed navigation, codec preferences, movie and episode presets and Blu-ray Remux limits in the updated guides."
   }
 }

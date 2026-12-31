@@ -9,6 +9,8 @@
  */
 import {
   EventTypes,
+  detectVideoCodec,
+  isBlurayRemux,
   parseQualityLabel,
   isCinemaRecording,
   isProperOrRepack,
@@ -51,6 +53,7 @@ const REJECTION_REASONS = new Set<ComparisonReason>([
   "size_exceeds_limit",
   "size_below_minimum",
   "runtime_unknown",
+  "bluray_remux_required",
   "not_quality_upgrade",
   "seeders_below_minimum",
   "seeders_not_reported",
@@ -67,12 +70,24 @@ export function compareReleases(input: CompareInput): ComparisonVerdict & { even
   // Allowed resolutions say nothing about the source, so only an unrestricted "any" profile accepts a cinema recording.
   const anyCopy = input.profile.name === "any" && (preferred.length === 0 || qualityLabels.every(quality => preferred.includes(quality)));
   const languages = [...new Set((input.profile.preferredLanguages ?? []).map((value) => value.trim().toLowerCase()).filter(Boolean))];
+  const remuxes = new Set(input.profile.remuxOnly || input.profile.remuxSizeDefinitions
+    ? input.candidates.filter(({ release }) => isBlurayRemux(release.title)) : []);
+  const sizeRuleFor = (candidate: CandidateRelease) => {
+    if (remuxes.has(candidate)) {
+      const rule = input.profile.remuxSizeDefinitions?.[candidate.quality];
+      if (rule) return rule;
+      if (input.profile.remuxOnly) return { min: 0, preferred: null, max: null };
+    }
+    return input.profile.sizeDefinitions?.[candidate.quality];
+  };
   const assessed = input.candidates.map((candidate) => {
     const reasons: ComparisonReason[] = [];
     const cinema = isCinemaRecording(candidate.release.title);
     if (input.profile.installedQuality && (cinema || qualityUpgradeReason(input.profile, input.profile.installedQuality, candidate.quality))) reasons.push("not_quality_upgrade");
-    const sizeRule = input.profile.sizeDefinitions?.[candidate.quality];
-    if (sizeRule) {
+    if (input.profile.remuxOnly && !remuxes.has(candidate)) reasons.push("bluray_remux_required");
+    const sizeRule = sizeRuleFor(candidate);
+    const separateRemux = remuxes.has(candidate) && (input.profile.remuxOnly || input.profile.remuxSizeDefinitions?.[candidate.quality]);
+    if (sizeRule && !(separateRemux && sizeRule.min === 0 && sizeRule.max === null)) {
       const runtime = input.profile.runtimeMinutes;
       if (!runtime || !Number.isFinite(runtime) || runtime <= 0) reasons.push("runtime_unknown");
       else {
@@ -119,21 +134,30 @@ export function compareReleases(input: CompareInput): ComparisonVerdict & { even
   });
   const eligible = assessed.filter((assessment) => assessment.accepted).map((assessment) => assessment.candidate);
 
+  const codec = input.profile.preferredVideoCodec;
+  const matchesCodec = codec && new Set(eligible.filter(({ release }) => detectVideoCodec(release.title) === codec));
   const byQuality = (a: CandidateRelease, b: CandidateRelease): number => {
     const cinema = Number(isCinemaRecording(a.release.title)) - Number(isCinemaRecording(b.release.title));
     if (cinema !== 0) return cinema;
     const q = qualityRank(a.quality, preferred) - qualityRank(b.quality, preferred);
     if (q !== 0) return q;
     const proper = Number(b.properOrRepack) - Number(a.properOrRepack);
-    return input.profile.preferProperRepack === false ? 0 : proper;
+    if (proper && input.profile.preferProperRepack !== false) return proper;
+    return matchesCodec ? Number(matchesCodec.has(b)) - Number(matchesCodec.has(a)) : 0;
   };
-  const bySize = (a: CandidateRelease, b: CandidateRelease): number => {
-    const rule = input.profile.sizeDefinitions?.[a.quality];
-    if (rule && input.profile.runtimeMinutes) {
-      const target = rule.preferred === null ? null : rule.preferred * 1024 * 1024 * input.profile.runtimeMinutes;
-      return target === null ? b.release.sizeBytes - a.release.sizeBytes : Math.abs(a.release.sizeBytes - target) - Math.abs(b.release.sizeBytes - target);
-    }
-    return a.release.sizeBytes - b.release.sizeBytes;
+  // Compare each release with its own target. A comparison that uses the first release's
+  // rule for both would reverse the order when a remux and an encode change places.
+  const sizeScore = (candidate: CandidateRelease) => {
+    const rule = sizeRuleFor(candidate);
+    const bytes = candidate.release.sizeBytes;
+    if (rule?.preferred === null) return Infinity;
+    if (!rule || !input.profile.runtimeMinutes) return bytes;
+    return Math.abs(bytes - rule.preferred * 1024 * 1024 * input.profile.runtimeMinutes);
+  };
+  const bySize = (a: CandidateRelease, b: CandidateRelease) => {
+    const left = sizeScore(a), right = sizeScore(b);
+    // With no target on either release, keep the existing largest-first order.
+    return left === Infinity && right === Infinity ? b.release.sizeBytes - a.release.sizeBytes : left - right;
   };
   // Seeders say something only between two torrents. One comparison that skips them for Usenet is not
   // transitive, so each kind has its own order and the two lists are then merged by quality and size.

@@ -5,6 +5,15 @@ Control → System → Updates shows these notes to people who have an older ver
 - One section for each version, newest first. `pnpm version:set` gives the section "Unreleased" its version.
 - One list in each section: "Changes". At most 6 points, only what a person notices. Each point is one short line of plain text and starts with its topic and a colon.
 
+## 0.1.0-alpha.20261231.1504 · 0.1.0 alpha.20261231.1504
+
+### Changes
+
+- Quality: Choose Compact, Balanced or Generous for movies and episodes separately. Preview storage estimates before saving.
+- Video formats: Prefer HEVC or H.264 in searches and filter releases, downloads and library files by codec.
+- Blu-ray Remux: Require a disc remux label in a profile and set separate size limits for movies and episodes.
+- Navigation: Switch between Media and Control with the header icons. Find Setup under System → Configuration and backups.
+
 ## 0.1.0-alpha.20261230.1478 · 0.1.0 alpha.20261230.1478
 
 ### Changes

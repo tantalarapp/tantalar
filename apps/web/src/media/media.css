@@ -164,9 +164,6 @@ html:root[data-surface="media"][data-mantine-color-scheme] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     justify-items: stretch;
   }
-  .tantalar-shell.tantalar-media .tantalar-account-footer[data-actions="4"]:not([data-collapsed]) {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
   .tantalar-media .tantalar-account-footer:not([data-collapsed]) .tantalar-account-footer__profile {
     grid-column: 1 / -1;
     justify-self: stretch;
@@ -397,6 +394,8 @@ html:root[data-surface="media"][data-mantine-color-scheme] {
 }
 .tantalar-media-explorer .tantalar-explorer__label-button:hover { background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 12%, transparent); color: var(--tantalar-color-text, #eef0f6); }
 .tantalar-media-explorer .tantalar-explorer__basics { gap: calc(var(--tantalar-space-unit, 4px) * 1.5); }
+/* On a phone, two cards share the width: year, quality and codec still fit on one line. */
+@media (max-width: 35.99em) { .tantalar-media-explorer .tantalar-explorer__basics { gap: var(--tantalar-space-unit, 4px); } }
 
 /* Tile views: poster first, no card box. */
 .tantalar-media-explorer .tantalar-explorer:is([data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__items { gap: calc(var(--tantalar-space-unit, 4px) * 6) calc(var(--tantalar-space-unit, 4px) * 4); }

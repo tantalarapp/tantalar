@@ -7,6 +7,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Group, Loader, Progress, Stack, Text } from "@mantine/core";
 import { api, type CatalogItem, type CatalogRematchStatus, type ManagedMatchSummary } from "../api";
 import { SegmentedSwitch } from "../components/SegmentedSwitch";
+import { codecColumn, codecFilter } from "../components/CodecTag";
+import { remuxColumn, remuxFilter } from "../components/RemuxTag";
+import { codecLabel, REMUX_LABEL } from "../state-label";
 import { VersionBadge } from "../components/VersionBadge";
 import { describeCatalogPath, IdentifyFileForm, identifyTargetFromPath } from "./IdentifyFile";
 import { SeriesGroupScope, unmatchedGroupBlock, useSeriesGroup } from "../media/SeriesGroupMatch";
@@ -104,10 +107,10 @@ export function LocalCatalogFiles({ summary, view = "unmatched", onViewChange, a
   }
   // The view and the filters decide which files are in the list. Rows of one
   // selection never stand in for another while it loads.
-  const selection = `${view}|${explorer.filters.duplicate ?? ""}|${explorer.filters.quality ?? ""}`;
+  const selection = `${view}|${explorer.filters.duplicate ?? ""}|${explorer.filters.quality ?? ""}|${explorer.filters.videoCodec ?? ""}|${explorer.filters.bluRayRemux ?? ""}`;
   const files = useQuery({
     queryKey: ["admin", "catalog", "files", selection, explorer],
-    queryFn: ({ signal }) => api.catalogPage({ page: explorer.page, pageSize: explorer.pageSize, search: explorer.search, sort: explorer.sort, dir: explorer.desc ? "desc" : "asc", quality: explorer.filters.quality, match: view === "all" ? undefined : view, duplicate: !!explorer.filters.duplicate, includeDuplicates: true, signal }),
+    queryFn: ({ signal }) => api.catalogPage({ page: explorer.page, pageSize: explorer.pageSize, search: explorer.search, sort: explorer.sort, dir: explorer.desc ? "desc" : "asc", quality: explorer.filters.quality, videoCodec: explorer.filters.videoCodec, bluRayRemux: explorer.filters.bluRayRemux === "true", match: view === "all" ? undefined : view, duplicate: !!explorer.filters.duplicate, includeDuplicates: true, signal }),
     placeholderData: (previous, previousQuery) => previousQuery?.queryKey[3] === selection ? previous : undefined,
     // A page from before a match is not kept to show again.
     gcTime: 0,
@@ -121,14 +124,18 @@ export function LocalCatalogFiles({ summary, view = "unmatched", onViewChange, a
   compareRef.current = onCompare;
   const canCompare = !!onCompare;
   const action = useMemo(() => ({ activeFileId, comparing, onMatch: (file: CatalogItem) => matchRef.current(file), ...(canCompare ? { onCompare: (file: CatalogItem) => compareRef.current?.(file) } : {}) }), [activeFileId, comparing, canCompare]);
+  const hasRemux = files.data?.items.some(item => item.bluRayRemux === true);
   const columns = useMemo(() => [
     { id: "path", header: "File", accessorKey: "path", size: narrow ? 180 : 340, meta: { rawCell: true }, cell: FileCell },
     // Second, so the action never sits past the right edge of a narrow table.
     { id: "match-action", header: "Action", enableHiding: false, enableResizing: false, size: 172, cell: MatchAction },
-    { id: "match", header: "Match", accessorFn: (item: CatalogItem) => item.matched === undefined ? "" : item.matched ? "Matched" : "Unmatched", size: 100 },
-    { id: "quality", header: "Quality", accessorKey: "quality", size: 80, meta: { labelFilter: true } },
+    { id: "match", header: "Match", accessorFn: (item: CatalogItem) => item.matched === undefined ? "" : item.matched ? "Matched" : "Unmatched", size: 100, meta: { compact: true } },
+    { id: "quality", header: "Quality", accessorKey: "quality", size: 80, meta: { labelFilter: true, compact: true } },
+    // The server does not sort files by codec.
+    { ...codecColumn<CatalogItem>(item => codecLabel(item.videoCodec) ? item.videoCodec : undefined), enableSorting: false },
+    ...remuxColumn<CatalogItem>(hasRemux),
     { id: "importedAt", header: "Imported", accessorKey: "importedAt", size: 100, cell: ImportedCell },
-  ] satisfies ColumnDef<CatalogItem, unknown>[], [narrow]);
+  ] satisfies ColumnDef<CatalogItem, unknown>[], [narrow, hasRemux]);
   return <div className="local-files">
     {summary && summary.libraryFiles > 0 ? <section className="library-match" data-testid="library-match" aria-label="Library matching">
       <p className="library-match__rate">
@@ -148,6 +155,8 @@ export function LocalCatalogFiles({ summary, view = "unmatched", onViewChange, a
       filters={[
         { id: "duplicate", label: "Duplicates", options: DUPLICATE_OPTIONS },
         { id: "quality", label: "Quality", options: ["2160p", "1080p", "720p", "480p"].map(value => ({ value, label: value })) },
+        ...codecFilter(["hevc", "h264"]),
+        ...remuxFilter(["true"]),
       ]}
       columns={columns}
     />
@@ -258,6 +267,7 @@ function RetryProgress({ status, updatedAt = 0, failed = false }: { status?: Cat
 export function MatchFile({ file, initialSingle, onClose, onMatched }: { file: CatalogItem; initialSingle?: boolean; onClose: () => void; onMatched: (message: string, warning?: boolean) => void }) {
   const target = identifyTargetFromPath(file);
   const parts = describeCatalogPath(file.path);
+  const codec = codecLabel(file.videoCodec);
   const [error, setError] = useState("");
   const offerShow = target.kind === "series" && unmatchedFile(file);
   // A file link from the group results opens just that file, even if other files still need attention.
@@ -279,7 +289,7 @@ export function MatchFile({ file, initialSingle, onClose, onMatched }: { file: C
     <dl className="tantalar-series-scope" aria-label="File">
       <div><dt>File</dt><dd translate="no">{parts.fileName}</dd></div>
       <div><dt>Folder</dt><dd translate="no">{parts.folder || "/"}</dd></div>
-      <div><dt>Status</dt><dd>{unmatchedFile(file) ? "Unmatched" : "Matched"}{file.quality && file.quality !== "unknown" ? `, ${file.quality}` : ""}</dd></div>
+      <div><dt>Status</dt><dd>{unmatchedFile(file) ? "Unmatched" : "Matched"}{file.quality && file.quality !== "unknown" ? `, ${file.quality}` : ""}{codec ? `, ${codec}` : ""}{file.bluRayRemux ? `, ${REMUX_LABEL}` : ""}</dd></div>
     </dl>
     {mode === "pending" ? <Group gap="sm" justify="space-between" wrap="wrap">
       <Text size="sm" c="dimmed" role="status">Looking for other unmatched episodes of this show…</Text>

@@ -39,6 +39,8 @@ async function negotiate(capabilities: BrowserCapabilities = caps, extra: Record
 }
 /** Catalog paths below the library folder, by file. */
 const paths: Record<string, string> = {};
+/** Known video formats, by file. */
+const codecs = new Map<string, "hevc" | "h264">();
 let app: Awaited<ReturnType<typeof buildServer>>;
 let cookie: string;
 let csrf: string;
@@ -57,6 +59,7 @@ beforeAll(async () => {
   app = await buildServer({ auth, db, bus: new EventBus(db), supervisor, container, ready: () => true,
     serving: provider => ({ invoke: provider, resolvePath: () => null, mediaRoots: [],
       resolveLibraryAccess: async () => ["main"], versionNames: async () => ({ hd: "Standard HD", uhd: "Ultra HD" }),
+      videoCodecs: async ids => new Map(ids.flatMap(id => codecs.has(id) ? [[id, codecs.get(id)!] as const] : [])),
       seriesFiles: async ids => new Map(ids.flatMap(id => paths[id] ? [[id, { libraryId: "main", relativePath: paths[id] }]] : [])) }) });
   const login = await app.inject({ method: "POST", url: "/api/v1/auth/login", payload: { username: "viewer", password: "password-viewer-1" } });
   cookie = login.cookies.map(c => `${c.name}=${c.value}`).join("; ");
@@ -125,6 +128,16 @@ describe("movie version playback", () => {
       { id: "uhd", fileId: "uhd", profileName: "UHD", quality: "2160p", directPlay: true },
       { id: "hd", fileId: "hd", profileName: "HD", quality: "1080p", directPlay: true },
     ]);
+  });
+  it("adds the known video format to each version and keeps the raw playback values", async () => {
+    codecs.set("uhd", "hevc");
+    try {
+      const response = await app.inject({ method: "POST", url: "/api/v1/negotiate/uhd", headers: { cookie, "x-csrf-token": csrf }, payload: caps });
+      expect(response.json().versions).toMatchObject([{ fileId: "uhd", videoCodec: "hevc" }, { fileId: "hd" }]);
+      expect(response.json().versions[1]).not.toHaveProperty("videoCodec");
+      expect(response.json().mediaInfo.videoCodec).toBe("h264");
+      await invoke("close-session", { sessionId: response.json().decision.sessionId });
+    } finally { codecs.clear(); }
   });
   it("lists a copy in another library too, and plays the best file for a version without a chosen file", async () => {
     await entry("hd-copy", 720, { versionId: "hd", versionName: "HD", libraryId: "second" });

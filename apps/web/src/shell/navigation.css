@@ -34,6 +34,11 @@
   background: var(--tantalar-color-surface-raised, #222634);
 }
 
+/* The switch between Media and Control: the same place and size in both headers. */
+.tantalar-surface-switch { flex: none; color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.tantalar-surface-switch:hover { color: var(--tantalar-color-text, #eef0f6); background: var(--tantalar-color-surface-raised, #222634); }
+.tantalar-surface-switch .tantalar-nav-icon { width: 20px; height: 20px; opacity: 1; }
+
 .tantalar-nav-link--rail {
   width: 44px;
   min-width: 44px;
@@ -85,7 +90,7 @@
   .tantalar-shell-navbar .tantalar-account-footer { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
   .tantalar-shell-header > .mantine-Group-root { padding-inline: 8px; }
   .tantalar-shell-header .mantine-Group-root { gap: 4px; }
-  .tantalar-shell-header :is(.mantine-Button-root, .mantine-Burger-root, .tantalar-activity__trigger) {
+  .tantalar-shell-header :is(.mantine-Button-root, .mantine-Burger-root, .tantalar-activity__trigger, .tantalar-surface-switch) {
     min-height: 44px;
     min-width: 44px;
   }

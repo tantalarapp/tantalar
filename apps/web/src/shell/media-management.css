@@ -114,10 +114,11 @@
 /* The toggle stays in the summary line; its content takes the full width below. */
 .release-current__details { display: contents; }
 .release-current__details > .tantalar-disclosure__content { flex-basis: 100%; min-width: 0; }
-.release-current__files { display: grid; gap: calc(var(--tantalar-space-unit, 4px) * 2); margin: 0; padding: 0; list-style: none; }
+/* One set of columns for all rows, so the file names start on one line whatever tags a file has. */
+.release-current__files { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 3); margin: 0; padding: 0; list-style: none; }
 .release-current__files li {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline;
-  gap: calc(var(--tantalar-space-unit, 4px) * 1) calc(var(--tantalar-space-unit, 4px) * 3);
+  display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline;
+  row-gap: calc(var(--tantalar-space-unit, 4px) * 1);
 }
 .release-current__name { min-width: 0; overflow-wrap: anywhere; }
 .release-current__library { color: var(--tantalar-color-text-dimmed, #9aa0b4); }
@@ -150,8 +151,7 @@
 .media-tags { display: grid; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
 
 @media (max-width: 40em) {
-  .release-current__files li { grid-template-columns: auto minmax(0, 1fr); }
-  .release-current__library { grid-column: 2; }
+  .release-current__files { grid-template-columns: minmax(0, 1fr); gap: calc(var(--tantalar-space-unit, 4px) * 3) 0; }
 }
 /* Managed titles: the rate and one link to Matching on one line, wrapping on a phone. */
 .library-match.library-match__summary {

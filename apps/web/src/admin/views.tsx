@@ -1,4 +1,6 @@
 import { ffmpegAdvice } from "../ffmpeg-status";
+import { CodecTag, codecFilter, releaseCodec } from "../components/CodecTag";
+import { RemuxTag, remuxFilter } from "../components/RemuxTag";
 import { QualityTag } from "../components/QualityTag";
 import { VersionBadge } from "../components/VersionBadge";
 /**
@@ -100,11 +102,14 @@ function useAdminQuery<T>(key: readonly unknown[], fn: () => Promise<T>) {
 function DownloadTitle({ item }: { item: DownloadJob | WantedLedgerItem }) {
   const { media } = item;
   const facts = media ? [media.year, stateLabel(media.kind), media.episode] : "kind" in item ? [stateLabel(item.kind)] : [];
+  // A wanted title has no release yet, so only a download can name a codec.
+  const codec = "jobId" in item ? releaseCodec(item) : undefined;
+  const remux = "jobId" in item && item.bluRayRemux === true;
   return <div className="tantalar-download-title">
     <Text size="sm" fw={600}>{media?.title ?? item.title}</Text>
     <VersionBadge {...item} />
     {media?.quality && <QualityTag value={media.quality} />}
-    {facts.length > 0 && <Text size="xs" c="dimmed">{facts.filter(Boolean).join(" · ")}</Text>}
+    {facts.length > 0 || codec || remux ? <Text size="xs" c="dimmed">{facts.filter(Boolean).join(" · ")}{codec ? <> <CodecTag quiet value={codec} /></> : null}{remux ? <> <RemuxTag quiet value /></> : null}</Text> : null}
   </div>;
 }
 
@@ -509,7 +514,7 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
         artwork={job => <MediaArtwork src={job.media?.artworkUrl} title={job.media?.title ?? job.title} />}
         onQueryChange={setQueueQuery}
         total={q.data.total ?? jobs.length}
-        filters={["state", "source"].map(id => ({ id, label: id === "state" ? "Status" : "Sources", options: (q.data.facets?.[id] ?? [...new Set(jobs.map(job => id === "state" ? (job.spaceWait ? "waiting" : activityStatus(job) ?? job.status ?? job.state) : job.source))]).sort().map(value => ({ value, label: stateLabel(value) })) }))}
+        filters={[...["state", "source"].map(id => ({ id, label: id === "state" ? "Status" : "Sources", options: (q.data.facets?.[id] ?? [...new Set(jobs.map(job => id === "state" ? (job.spaceWait ? "waiting" : activityStatus(job) ?? job.status ?? job.state) : job.source))]).sort().map(value => ({ value, label: stateLabel(value) })) })), ...codecFilter(q.data.facets?.videoCodec), ...remuxFilter(q.data.facets?.bluRayRemux)]}
         columns={columns}
         data={jobs}
         emptyMessage={downloadId ? "This download is no longer on record." : showHistory ? "No downloads yet." : "The download queue is empty."}

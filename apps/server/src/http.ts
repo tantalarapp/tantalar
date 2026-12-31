@@ -136,7 +136,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   installInternalApiKeyBridge(app, new Set(deps.remote?.policy.proxies.map((proxy) => proxy.address) ?? []));
   compressAnswers(app);
   const version = getVersionMetadata();
-  const movieMetadata = createMovieMetadataService(deps.container, deps.db);
+  const movieMetadata = createMovieMetadataService(deps.container, deps.db, deps.ops?.probeDetail, deps.ops?.importedSource);
   await app.register(cookie);
   await app.register(websocket);
 
@@ -678,6 +678,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         ? Object.fromEntries((await new VersionProfiles(deps.db).list()).map(profile => [profile.id, profile.name]))
         : await servingDeps().versionNames?.() ?? {},
       enrichItems: shared.enrichItems ?? movieMetadata.enrichFiles,
+      videoCodecs: shared.videoCodecs ?? movieMetadata.videoCodecs,
+      bluRayRemuxes: shared.bluRayRemuxes ?? movieMetadata.bluRayRemuxes,
       seriesFiles: shared.seriesFiles ?? (async fileIds => deps.db ? catalogSeriesFiles(deps.db, fileIds) : new Map()),
       savedFavourites: async userId => deps.db ? savedFavourites(deps.db, userId) : new Set(),
       importedAt: shared.importedAt ?? (async fileIds => deps.db ? catalogImportedAt(deps.db, fileIds) : new Map()),
@@ -818,6 +820,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     };
     registerLibraryRoutes(app, {
       service: deps.library,
+      probeDetail: deps.ops?.probeDetail,
+      importedSource: deps.ops?.importedSource,
       // Reads: signed-in users, or an API key with library.read (no folder paths).
       requireUser: async (request: any, reply: any) => {
         if (request.cookies?.["tantalar_session"]) {

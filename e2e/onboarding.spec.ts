@@ -1,6 +1,12 @@
 import { test, expect, type Page } from "@playwright/test";
 import { chooseScheme } from "./helpers";
 
+/** Setup opens again from System, Configuration and backups. */
+async function openSetup(page: import("@playwright/test").Page) {
+  await page.goto("/#/admin/system/backups");
+  await page.getByRole("link", { name: "Open setup", exact: true }).click();
+}
+
 const SHOTS = process.env.TANTALAR_E2E_SHOTS ?? "test-results/onboarding";
 const noOverflow = (page: Page) => expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
 const heading = (page: Page, name: string) => expect(page.getByRole("heading", { name, exact: true, level: 1 })).toBeVisible();
@@ -95,7 +101,7 @@ test("guided setup: required steps first, optional steps skippable, resumable, a
   await page.route("**/api/v1/indexers", route => route.request().method() === "GET" ? route.fulfill({ json: { indexers: [] } }) : route.continue());
   for (const scheme of ["dark", "light"] as const) {
     await setScheme(page, scheme);
-    await page.getByRole("button", { name: "Setup", exact: true }).click();
+    await openSetup(page);
     const rail = page.getByRole("navigation", { name: "Setup steps" });
     for (const [label, name] of [["Account", "account"], ["Appearance", "appearance"], ["How you watch", "experience"], ["Libraries", "libraries"], ["Downloads", "downloads"], ["Metadata", "metadata"], ["Review", "review"]] as const) {
       await rail.getByRole("button", { name: new RegExp(`^${label}`) }).click();
@@ -157,7 +163,7 @@ test("guided setup: required steps first, optional steps skippable, resumable, a
   await expect(track.locator(".mantine-Switch-thumb")).toHaveCSS("background-color", "rgb(16, 18, 26)");
 
   // Create from Setup, leave the page, and watch the same run in Control.
-  await page.getByRole("button", { name: "Setup", exact: true }).click();
+  await openSetup(page);
   await page.getByRole("navigation", { name: "Setup steps" }).getByRole("button", { name: /^Libraries/ }).click();
   await page.getByRole("button", { name: "Add library", exact: true }).click();
   await page.getByLabel(/^Folder/).click();

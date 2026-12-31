@@ -82,7 +82,7 @@ test("header search combines library and provider titles and opens Discover", as
 
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
-    await expect(page.locator("header").getByText("Setup", { exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("back-to-media")).toBeInViewport({ ratio: 1 });
     await expect(page.getByTestId("activity-indicator")).toBeInViewport({ ratio: 1 });
     await page.getByRole("button", { name: "Search titles and settings" }).click();
     await fillSafely(page.getByRole("combobox", { name: "Search titles and settings" }), "Observatory");

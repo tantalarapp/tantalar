@@ -85,6 +85,12 @@ export interface LibraryItem extends MoviePresentation {
   readonly title: string;
   readonly kind: "series" | "movie";
   readonly libraryId: string;
+  /** Video codec of the file, for example "hevc" or "h264". */
+  readonly videoCodec?: string;
+  /** Rows that stand for several files: their different video codecs. */
+  readonly videoCodecs?: readonly string[];
+  /** The name of the file, or of one of the files, says Blu-ray remux. */
+  readonly bluRayRemux?: boolean;
   /** Series page rows: the number of visible files of the show. */
   readonly episodeCount?: number;
   /** Show rows: the visible file whose title metadata the row shows, when it is not the file that plays. */
@@ -404,6 +410,9 @@ export interface CatalogItem extends MoviePresentation {
   readonly itemKey: string;
   readonly path: string;
   readonly quality: string;
+  readonly videoCodec?: string;
+  /** The name says that this is a Blu-ray remux. */
+  readonly bluRayRemux?: boolean;
   readonly method: "hardlink" | "copy" | "existing";
   readonly importedAt: string;
   /** False while the file keeps the `existing:` key of an unidentified scan. */
@@ -671,6 +680,10 @@ export interface ManagedMediaItem extends MoviePresentation {
   readonly localLibraryIds?: readonly string[];
   /** Distinct qualities parsed from local file names. "unknown" means a file exists without a known quality. */
   readonly fileQualities?: readonly string[];
+  /** Different video codecs of the local files, for example "hevc" and "h264". */
+  readonly videoCodecs?: readonly string[];
+  /** The name of one of the local files says Blu-ray remux. */
+  readonly bluRayRemux?: boolean;
   readonly tags?: readonly string[];
   readonly id: string;
   readonly kind: "movie" | "series";
@@ -728,6 +741,10 @@ export interface ManagedRelease {
   readonly seeders?: number;
   readonly language?: string;
   readonly quality: string;
+  /** Codec that the release name states. */
+  readonly videoCodec?: string;
+  /** The name says that this is a Blu-ray remux. */
+  readonly bluRayRemux?: boolean;
   readonly accepted: boolean;
   /** The server accepts a confirmed manual override of every reason. */
   readonly overridable?: boolean;
@@ -790,7 +807,7 @@ export interface ManagedMediaDetail {
     readonly wantedEpisodeKey?: string;
     readonly episodes: ReadonlyArray<EpisodePresentation>;
   };
-  readonly files: ReadonlyArray<Pick<CatalogItem, "fileId" | "libraryId" | "itemKey" | "path" | "quality" | "versionId" | "versionName" | "showVersionBadge">>;
+  readonly files: ReadonlyArray<Pick<CatalogItem, "fileId" | "libraryId" | "itemKey" | "path" | "quality" | "videoCodec" | "bluRayRemux" | "versionId" | "versionName" | "showVersionBadge">>;
 }
 
 export interface ManagedMediaUpdate {
@@ -900,6 +917,9 @@ export interface DownloadJob extends VersionPresentation {
   readonly jobId: string;
   readonly itemKey: string;
   readonly title: string;
+  readonly videoCodec?: string;
+  /** The name says that this is a Blu-ray remux. */
+  readonly bluRayRemux?: boolean;
   readonly source: "torrent" | "usenet";
   readonly enginePluginId: string;
   readonly state: "queued" | "downloading" | "paused" | "completed" | "failed" | "cancelled";
@@ -1279,7 +1299,7 @@ export interface PluginInstallPreview {
  * file and the unmatched file. Send them back unchanged to keep both.
  */
 /** One file of a duplicate comparison. */
-export interface DuplicateFile { readonly fileId: string; readonly path: string; readonly quality: string; readonly sizeBytes: number }
+export interface DuplicateFile { readonly fileId: string; readonly path: string; readonly quality: string; readonly videoCodec?: string; readonly bluRayRemux?: boolean; readonly sizeBytes: number }
 /** Why the server counts two files as copies of each other. */
 export type DuplicateReason = "item" | "content" | "name";
 /** The comparison that a removal needs. `token` binds the recycle request to exactly these two files. */
@@ -1414,9 +1434,13 @@ export interface VersionProfile {
 }
 export type VersionProfileInput = Omit<VersionProfile, "id" | "qualityProfile"> & { qualityProfile: NonNullable<VersionProfile["qualityProfile"]> };
 export interface QualityConfiguration {
-  profiles: Array<{ name: string; preferredQualities: readonly string[]; upgradeAllowed: boolean; cutoff: string; preferProperRepack: boolean }>;
+  profiles: Array<{ name: string; preferredQualities: readonly string[]; upgradeAllowed: boolean; cutoff: string; preferProperRepack: boolean; /** Accepts only releases named as a Blu-ray Remux. Absent means off. */ remuxOnly?: boolean }>;
   sizes: Record<"movie" | "series", Record<string, { min: number; preferred: number | null; max: number | null }>>;
   recycleBinDays: number;
+  /** Ranks releases of the same quality. Absent means no preference. */
+  preferredVideoCodec?: "hevc" | "h264";
+  /** Sizes for Blu-ray Remux releases in every profile. Absent means the normal sizes, or no limit in a profile with `remuxOnly`. */
+  remuxSizes?: Record<"movie" | "series", Record<"1080p" | "2160p", { min: number; preferred: number | null; max: number | null }>>;
 }
 export interface FileMaintenancePreview {
   token: string; libraryId: string; kind: "rename" | "recycle";
@@ -2123,13 +2147,15 @@ export const api = {
    * `includeDuplicates` adds `duplicateGroup` to each row without filtering;
    * only the Matching Files grid asks for it, so other lists stay fast.
    */
-  catalogPage: (opts: { page?: number; pageSize?: number; search?: string; sort?: string; dir?: string; libraryId?: string; quality?: string; match?: string; duplicate?: boolean; includeDuplicates?: boolean; signal?: AbortSignal } = {}) => {
+  catalogPage: (opts: { page?: number; pageSize?: number; search?: string; sort?: string; dir?: string; libraryId?: string; quality?: string; videoCodec?: string; bluRayRemux?: boolean; match?: string; duplicate?: boolean; includeDuplicates?: boolean; signal?: AbortSignal } = {}) => {
     const q = new URLSearchParams();
     if (opts.page) q.set("page", String(opts.page));
     if (opts.pageSize) q.set("pageSize", String(opts.pageSize));
     if (opts.search) q.set("search", opts.search);
     if (opts.sort) q.set("sort", opts.sort);
     if (opts.quality) q.set("quality", opts.quality);
+    if (opts.videoCodec) q.set("videoCodec", opts.videoCodec);
+    if (opts.bluRayRemux) q.set("bluRayRemux", "true");
     if (opts.match) q.set("match", opts.match);
     if (opts.duplicate) q.set("duplicate", "1");
     if (opts.includeDuplicates) q.set("includeDuplicates", "1");

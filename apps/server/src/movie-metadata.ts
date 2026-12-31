@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
-import { parseEpisodeItemKey, type EpisodeItemKey, type EpisodeMetadata, type MediaCastMember, type MediaMetadataSnapshot } from "@tantalar/contracts";
+import { parseEpisodeItemKey, type EpisodeItemKey, type EpisodeMetadata, type MediaCastMember, type MediaMetadataSnapshot, type VideoCodecName } from "@tantalar/contracts";
 import type { ServiceContainer } from "./container.js";
 import type { Kysely } from "kysely";
 import type { Db } from "@tantalar/db";
-import { createFileQuality, KeptAnswers, keptSetting } from "./kept-lists.js";
+import { fileBluRayRemux, remuxField, type FileSource } from "./file-sources.js";
+import { fileVideoCodec, type MediaProbeDetail } from "./media-probe.js";
+import { createFileFacts, KeptAnswers, keptSetting } from "./kept-lists.js";
 import { VersionProfiles } from "./version-profiles.js";
 import { customArtworkVersion, ManagedArtworkStore, versionedArtworkUrl, type ArtworkVariant } from "./managed-artwork.js";
 
@@ -22,11 +24,12 @@ const objectOf = (value: unknown): Record<string, unknown> | null =>
 const imageTag = (value: string | Buffer) => `"${createHash("sha256").update(value).digest("hex").slice(0, 32)}"`;
 
 /** Shared provider snapshots and artwork for Control and authorized library items. */
-export function createMovieMetadataService(container: ServiceContainer, db?: Kysely<Db>) {
+export function createMovieMetadataService(container: ServiceContainer, db?: Kysely<Db>, probeDetail?: (fileId: string) => MediaProbeDetail | undefined,
+  importedSource?: (fileId: string) => FileSource | undefined) {
   const customArtwork = db ? new ManagedArtworkStore(db) : null;
   const versionProfiles = db && keptSetting(db, () => new VersionProfiles(db).list());
   const artworkVersions = db && keptSetting(db, () => customArtwork!.versions());
-  const fileQuality = db && createFileQuality(db);
+  const fileFacts = db && createFileFacts(db);
   const metadataProvider = () => container.resolve("dev.tantalar.capability.metadata-provider");
   const artworkSources = new Map<string, string>();
   /** The newest images, for one hour: provider images by address, custom images by title and version. */
@@ -459,15 +462,33 @@ export function createMovieMetadataService(container: ServiceContainer, db?: Kys
     });
   };
 
-  /** `enrichItems`, and the catalog quality of each file. */
+  const codecOf = (fileId: string, facts?: { path: string }) => facts && fileVideoCodec(probeDetail?.(fileId), facts.path, importedSource?.(fileId)?.videoCodec);
+  /** The known video formats of catalog files. A file without a known one is left out. */
+  const videoCodecs = async (fileIds: readonly string[]): Promise<ReadonlyMap<string, VideoCodecName>> => {
+    const files = await fileFacts?.(fileIds);
+    return new Map(fileIds.flatMap(fileId => {
+      const codec = codecOf(fileId, files?.get(fileId));
+      return codec ? [[fileId, codec] as const] : [];
+    }));
+  };
+
+  const isRemux = (fileId: string, facts?: { path: string }) => facts !== undefined && fileBluRayRemux(importedSource?.(fileId), facts.path);
+  /** The catalog files that come from a Blu-ray remux. */
+  const bluRayRemuxes = async (fileIds: readonly string[]): Promise<ReadonlySet<string>> => {
+    const files = await fileFacts?.(fileIds);
+    return new Set(fileIds.filter(fileId => isRemux(fileId, files?.get(fileId))));
+  };
+
+  /** `enrichItems`, and the catalog quality, the video format and the Blu-ray remux source of each file. */
   const enrichFiles: typeof enrichItems = async (items, versionBadgeItemKeys, options) => {
-    const [enriched, qualities] = await Promise.all([
+    const [enriched, files] = await Promise.all([
       enrichItems(items, versionBadgeItemKeys, options),
-      fileQuality?.(items.map(item => item.fileId)),
+      fileFacts?.(items.map(item => item.fileId)),
     ]);
     return enriched.map(item => {
-      const quality = qualities?.get(item.fileId);
-      return quality && quality !== "unknown" ? { ...item, qualityProfile: quality } : item;
+      const file = files?.get(item.fileId);
+      const videoCodec = codecOf(item.fileId, file);
+      return { ...item, ...(file && file.quality !== "unknown" ? { qualityProfile: file.quality } : {}), ...(videoCodec ? { videoCodec } : {}), ...remuxField(isRemux(item.fileId, file)) };
     });
   };
 
@@ -522,5 +543,5 @@ export function createMovieMetadataService(container: ServiceContainer, db?: Kys
     return taggedArtwork(`https://image.tmdb.org/t/p/w185${path}`, held);
   };
 
-  return { safeArtworkSource, artworkSources, artworkPath, fetchArtwork, normalizeCandidate, publicMovieSnapshot, publicEpisode, episodeArtwork, resolveMovieSnapshot, savedSnapshot, savedSnapshots, artworkSource, enrichItems, enrichFiles, itemArtwork, personHeadshot };
+  return { safeArtworkSource, artworkSources, artworkPath, fetchArtwork, normalizeCandidate, publicMovieSnapshot, publicEpisode, episodeArtwork, resolveMovieSnapshot, savedSnapshot, savedSnapshots, artworkSource, enrichItems, enrichFiles, videoCodecs, bluRayRemuxes, itemArtwork, personHeadshot };
 }

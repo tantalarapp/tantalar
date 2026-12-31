@@ -61,6 +61,8 @@ export function humanReason(code: string, detail?: { quality?: string }): string
       return "Rejected: size is below the quality minimum for this runtime";
     case "runtime_unknown":
       return "Rejected: runtime is unavailable; size cannot be checked";
+    case "bluray_remux_required":
+      return "Rejected: this profile requires a release labelled Blu-ray Remux";
     case "not_quality_upgrade":
       return "Rejected: installed quality meets the cutoff, upgrades are disabled, or this release is not better";
     case "seeders_below_minimum":

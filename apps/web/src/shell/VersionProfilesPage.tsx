@@ -19,6 +19,7 @@ function ProfileQuality({ profile }: { profile: VersionProfile }) {
   return <span className="tantalar-version-quality">
     {quality.preferredQualities.map(value => <QualityTag key={value} value={value} />)}
     {quality.preferredQualities.length > 1 ? <Text component="span" size="xs" c="dimmed">{quality.upgradeAllowed ? `Upgrades until ${quality.cutoff}` : "No upgrades"}</Text> : null}
+    {quality.remuxOnly ? <Text component="span" size="xs" c="dimmed">Blu-ray Remux only</Text> : null}
   </span>;
 }
 

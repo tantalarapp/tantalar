@@ -11,7 +11,9 @@
 import { relative, sep } from "node:path";
 import type { Kysely } from "kysely";
 import type { Db } from "@tantalar/db";
-import { seriesOfItemKey } from "@tantalar/contracts";
+import { seriesOfItemKey, type VideoCodecName } from "@tantalar/contracts";
+import { remuxField } from "./file-sources.js";
+import { videoCodecsOf } from "./media-probe.js";
 import { catalogIdentity, SEASON_FOLDER } from "./catalog-identification.js";
 
 export interface SeriesFile {
@@ -226,7 +228,7 @@ export function seriesRow<T extends Item>(group: SeriesGroup<T>): Record<string,
   const named = group.members.find(member => MANAGED.test(member.item.itemKey))?.item ?? first;
   const poster = group.members.find(member => member.item.artworkUrl)?.item.artworkUrl;
   const backdrop = group.members.find(member => member.item.backdropUrl)?.item.backdropUrl;
-  const { episode: _episode, artworkUrl: _poster, backdropUrl: _backdrop, watched: _watched, watchedAt: _at, unwatchedAt: _unwatchedAt, ...rest } = named;
+  const { episode: _episode, artworkUrl: _poster, backdropUrl: _backdrop, watched: _watched, watchedAt: _at, unwatchedAt: _unwatchedAt, videoCodec: _codec, bluRayRemux: _remux, ...rest } = named;
   const tracked = group.members.some(member => typeof member.item.watched === "boolean");
   const watchedCount = group.members.filter(member => member.item.watched === true).length;
   return {
@@ -236,6 +238,8 @@ export function seriesRow<T extends Item>(group: SeriesGroup<T>): Record<string,
     ...(poster ? { artworkUrl: poster } : {}),
     ...(backdrop ? { backdropUrl: backdrop } : {}),
     episodeCount: group.members.length,
+    ...videoCodecsOf(files.map(file => file.videoCodec as VideoCodecName | undefined)),
+    ...remuxField(files.some(file => file.bluRayRemux === true)),
     ...(tracked ? { watched: watchedCount === group.members.length, watchedCount } : {}),
   };
 }

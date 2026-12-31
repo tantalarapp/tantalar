@@ -8,6 +8,8 @@ import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { MediaArtwork, movieSummary } from "../components/MovieMetadata";
 import { MovieVersionSelect } from "../components/MovieVersionSelect";
+import { CodecTag, distinctCodecs } from "../components/CodecTag";
+import { RemuxTag } from "../components/RemuxTag";
 import { QualityTag } from "../components/QualityTag";
 import { VersionBadge } from "../components/VersionBadge";
 import { metadataLabel } from "../state-label";
@@ -451,6 +453,8 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
           <div className="manage-hero__tags" aria-label="Status and quality">
             <span className="tantalar-metadata-tag" data-kind="state">{managedState(item)}</span>
             {qualities.length ? qualities.map(quality => <QualityTag key={quality} value={quality} />) : <span className="tantalar-metadata-tag">No file</span>}
+            {distinctCodecs([...item.videoCodecs ?? [], ...files.map(file => file.videoCodec)]).map(codec => <CodecTag key={codec} value={codec} />)}
+            <RemuxTag value={item.bluRayRemux || files.some(file => file.bluRayRemux)} />
             {item.qualityProfile ? <QualityTag value={item.qualityProfile} role="target" /> : null}
           </div>
           {destination ? <Text size="sm">Saves to {destination}</Text> : null}
@@ -558,7 +562,7 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
               {files.map(file => {
                 const targets = moveTargets(file);
                 return <div key={file.fileId} id={`managed-file-${file.fileId}`} className="tantalar-managed-file" role="group" tabIndex={-1} aria-label={`File ${fileName(file.path)}`}>
-                  <QualityTag value={file.quality} />
+                  <span className="tantalar-file-tags"><QualityTag value={file.quality} /><CodecTag value={file.videoCodec} /><RemuxTag value={file.bluRayRemux} /></span>
                   <span className="manage-files__name" title={file.path}>{fileName(file.path)}</span>
                   <span className="manage-files__library">{libraryName(file.libraryId)}{kind === "series" ? ` · ${file.itemKey.split(":")[1] ?? ""}` : ""}</span>
                   <VersionBadge {...file} />

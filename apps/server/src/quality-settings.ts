@@ -2,21 +2,30 @@ import { VersionProfiles } from "./version-profiles.js";
 import { Type } from "@sinclair/typebox";
 import { PluginDocumentStore, type Db } from "@tantalar/db";
 import type { Kysely } from "kysely";
-import type { QualityProfile } from "@tantalar/contracts";
+import type { QualityProfile, VideoCodecName } from "@tantalar/contracts";
 
 import { QualityProfileBody, qualityLabels, validateQualityProfile } from "./quality-profile.js";
 export { QualityProfileBody, qualityLabels, validateQualityProfile } from "./quality-profile.js";
 const size = Type.Number({ minimum: 0, maximum: 10000 });
 const nullableSize = Type.Unsafe<number | null>({ type: ["number", "null"], minimum: 0, maximum: 10000 });
+const sizeRules = (labels: readonly string[]) => Type.Object(Object.fromEntries(["movie", "series"].map(kind => [
+  kind, Type.Object(Object.fromEntries(labels.map(q => [
+    q, Type.Object({ min: size, preferred: nullableSize, max: nullableSize }, { additionalProperties: false }),
+  ])), { additionalProperties: false }),
+])), { additionalProperties: false });
 export const QualitySettingsBody = Type.Object({
   profiles: Type.Array(QualityProfileBody, { minItems: 3, maxItems: 3 }),
-  sizes: Type.Object(Object.fromEntries(["movie", "series"].map(kind => [kind, Type.Object(Object.fromEntries(qualityLabels.map(q => [q, Type.Object({ min: size, preferred: nullableSize, max: nullableSize }, { additionalProperties: false })])), { additionalProperties: false })])), { additionalProperties: false }),
+  sizes: sizeRules(qualityLabels),
+  remuxSizes: Type.Optional(sizeRules(["1080p", "2160p"])),
+  preferredVideoCodec: Type.Optional(Type.Union([Type.Literal("hevc"), Type.Literal("h264")])),
   recycleBinDays: Type.Integer({ minimum: 0, maximum: 3650 }),
 }, { additionalProperties: false });
 
 export interface QualityConfiguration {
   profiles: Array<QualityProfile & { upgradeAllowed: boolean; cutoff: string; preferProperRepack: boolean }>;
   sizes: Record<"movie" | "series", Record<string, { min: number; preferred: number | null; max: number | null }>>;
+  remuxSizes?: Record<"movie" | "series", Record<"1080p" | "2160p", QualityConfiguration["sizes"]["movie"][string]>>;
+  preferredVideoCodec?: VideoCodecName;
   recycleBinDays: number;
 }
 export function defaultQualityConfiguration(): QualityConfiguration {
@@ -26,7 +35,7 @@ export function defaultQualityConfiguration(): QualityConfiguration {
       { name: "hd", preferredQualities: ["1080p", "720p"], upgradeAllowed: true, cutoff: "1080p", preferProperRepack: true },
       { name: "uhd", preferredQualities: ["2160p", "1080p"], upgradeAllowed: true, cutoff: "2160p", preferProperRepack: true },
     ],
-    // Resolution-level adaptation of Arr WEB defaults. Source-specific qualities remain a separate model extension.
+    // Existing profiles keep the same limits until separate remux rules are enabled.
     sizes: {
       movie: { "480p": { min: 0, preferred: 95, max: 100 }, "720p": { min: 0, preferred: 95, max: 100 }, "1080p": { min: 0, preferred: 95, max: 100 }, "2160p": { min: 0, preferred: null, max: null } },
       series: { "480p": { min: 2, preferred: 95, max: 100 }, "720p": { min: 3, preferred: 95, max: 130 }, "1080p": { min: 4, preferred: 95, max: 130 }, "2160p": { min: 35, preferred: 95, max: null } },
@@ -49,7 +58,7 @@ export class QualitySettings {
       throw Object.assign(new Error("Each profile needs a unique name and an allowed cutoff quality."), { statusCode: 400 });
     }
     value.profiles.forEach(validateQualityProfile);
-    for (const definitions of Object.values(value.sizes)) for (const rule of Object.values(definitions)) {
+    for (const definitions of [...Object.values(value.sizes), ...Object.values(value.remuxSizes ?? {})]) for (const rule of Object.values(definitions)) {
       if ((rule.max !== null && rule.max < rule.min) || (rule.preferred !== null && (rule.preferred < rule.min || rule.max !== null && rule.preferred > rule.max))) {
         throw Object.assign(new Error("Size values must satisfy minimum ≤ preferred ≤ maximum."), { statusCode: 400 });
       }
@@ -59,7 +68,12 @@ export class QualitySettings {
   async effective(profile: QualityProfile, kind: "movie" | "series", runtimeMinutes?: number, inheritGlobalProfile = true): Promise<QualityProfile> {
     const settings = await this.read();
     const configured = inheritGlobalProfile && settings.profiles.find(p => p.name === profile.name);
-    return { ...profile, ...configured, sizeDefinitions: settings.sizes[kind], ...(runtimeMinutes && runtimeMinutes > 0 ? { runtimeMinutes } : {}) };
+    return {
+      ...profile, ...configured, sizeDefinitions: settings.sizes[kind],
+      ...(settings.remuxSizes ? { remuxSizeDefinitions: settings.remuxSizes[kind] } : {}),
+      ...(settings.preferredVideoCodec ? { preferredVideoCodec: settings.preferredVideoCodec } : {}),
+      ...(runtimeMinutes && runtimeMinutes > 0 ? { runtimeMinutes } : {}),
+    };
   }
 }
 

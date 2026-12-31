@@ -1,4 +1,6 @@
 import { ffmpegAdvice } from "../ffmpeg-status";
+import { CodecTag } from "../components/CodecTag";
+import { RemuxTag } from "../components/RemuxTag";
 import { QualityTag } from "../components/QualityTag";
 /**
  * Product Settings page. Sections: Appearance, Libraries, Downloads,
@@ -992,7 +994,7 @@ function ImportSection({ isAdmin }: { isAdmin: boolean }) {
           <Stack gap={4}>
             {catalog.data.items.slice(0, 20).map((item) => (
               <Text key={item.fileId} size="xs" c="var(--tantalar-color-text-dimmed)" lineClamp={1}>
-                {item.itemKey} · <QualityTag value={item.quality} /> · {item.method}
+                {item.itemKey} · <QualityTag value={item.quality} /> <CodecTag value={item.videoCodec} /> <RemuxTag value={item.bluRayRemux} /> · {item.method}
               </Text>
             ))}
             {catalog.data.items.length > 20 ? (

@@ -39,6 +39,8 @@ import { MediaArtwork, MovieDetails, mediaLabelColumns, mediaLabelFilters } from
 import { ErrorBoundary } from "./ErrorBoundary";
 import { MatchSummaryLink } from "./LocalCatalogFiles";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
+import { CodecTag, codecColumn, codecFilter, titleCodecs } from "../components/CodecTag";
+import { RemuxTag, remuxColumn, remuxFilter } from "../components/RemuxTag";
 import { QualityTag } from "../components/QualityTag";
 import { DiscoverShelves, type AddedSuggestion } from "./DiscoverShelves";
 import { DiscoverResult, libraryStatus } from "./DiscoverResult";
@@ -1929,6 +1931,8 @@ function MediaManagementPanel({
           artwork={item => <MediaArtwork src={item.artworkUrl} title={item.title} />}
           filters={[
             ...mediaLabelFilters(managed.data?.facets),
+            ...codecFilter(managed.data?.facets?.videoCodec),
+            ...remuxFilter(managed.data?.facets?.bluRayRemux),
             { id: "kind", label: "Types", options: [{ value: "movie", label: "Movies" }, { value: "series", label: "Series" }] },
             { id: "tags", label: "Tags", options: (managed.data?.tags ?? []).map(value => ({ value, label: value })) },
             { id: "acquisitionState", label: "States", options: (managed.data?.facets?.acquisitionState ?? []).map(value => ({ value, label: value })) },
@@ -1942,6 +1946,8 @@ function MediaManagementPanel({
               cell: ({ row }) => row.original.fileQualities?.length || row.original.localFileCount
                 ? <Group gap={6} wrap="wrap">{(row.original.fileQualities?.length ? row.original.fileQualities : ["unknown"]).map(quality => <QualityTag key={quality} value={quality} />)}</Group>
                 : <Text span size="sm" c="dimmed">No file</Text> },
+            codecColumn<ManagedMediaItem>(titleCodecs),
+            ...remuxColumn<ManagedMediaItem>(managed.data?.facets?.bluRayRemux?.includes("true")),
             // The profile is a target. It says nothing about the file on disk, so it gets its own label after the file quality.
             { id: "qualityProfile", header: "Target", accessorFn: item => item.qualityProfile, size: 110, meta: { compact: true, compactLabel: "Target", rawCell: true },
               cell: ({ row }) => row.original.qualityProfile ? <QualityTag value={row.original.qualityProfile} role="target" labelled /> : "—" },
@@ -2096,6 +2102,8 @@ function MediaManagementPanel({
             {quick.fileQualities?.length || quick.localFileCount
               ? (quick.fileQualities?.length ? quick.fileQualities : ["unknown"]).map(quality => <QualityTag key={quality} value={quality} />)
               : <span className="tantalar-metadata-tag">No file</span>}
+            {titleCodecs(quick).map(codec => <CodecTag key={codec} value={codec} />)}
+            <RemuxTag value={quick.bluRayRemux} />
             {quick.qualityProfile ? <QualityTag value={quick.qualityProfile} role="target" /> : null}
           </div>
           <dl className="managed-quick__facts">

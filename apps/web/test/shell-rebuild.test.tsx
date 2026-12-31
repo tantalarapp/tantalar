@@ -364,7 +364,6 @@ describe("Media and Control shell", () => {
 
     expect(screen.queryByTestId("nav-settings")).toBeNull();
     expect(screen.queryByTestId("nav-discover")).toBeNull();
-    expect(screen.queryByTestId("nav-admin")).toBeNull();
     await screen.findByText("0.0.1 Alpha");
 
     fireEvent.click(screen.getByTestId("nav-activity"));
@@ -383,7 +382,7 @@ describe("Media and Control shell", () => {
     expect(window.location.hash).toBe("#/activity");
 
     fireEvent.click(await screen.findByRole("button", { name: /Edit profile for/ }));
-    fireEvent.click(await screen.findByTestId("nav-admin"));
+    fireEvent.click(await screen.findByTestId("open-control"));
     await screen.findByTestId("control-page-overview");
     expect(screen.getByRole("navigation", { name: "Control navigation" })).toBeTruthy();
     for (const area of ["overview", "media", "acquisition", "extensions", "people", "audit", "system"]) {
@@ -512,7 +511,7 @@ describe("Media and Control shell", () => {
     expect(screen.getByTestId("nav-home").textContent).toBe("");
 
     fireEvent.click(screen.getByRole("button", { name: /Edit profile for/ }));
-    fireEvent.click(await screen.findByTestId("nav-admin"));
+    fireEvent.click(await screen.findByTestId("open-control"));
     await screen.findByTestId("control-page-overview");
     const railGroup = screen.getByTestId("control-nav-acquisition");
     fireEvent.click(railGroup);

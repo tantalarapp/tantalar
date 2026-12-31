@@ -9,17 +9,18 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ActionIcon, Button, Menu } from "@mantine/core";
 import { IconChevronDown, IconChevronLeft, IconHeart, IconHeartFill, IconPlayFill } from "symbols-react";
 import { api, type LibraryItem, type RelatedItem } from "../api";
-import "../components/quality-tag.css";
+import { CodecTag, distinctCodecs, titleCodecs } from "../components/CodecTag";
+import { RemuxTag } from "../components/RemuxTag";
 import { MediaArtwork, movieSummary } from "../components/MovieMetadata";
 import { VersionBadge } from "../components/VersionBadge";
-import { metadataLabel } from "../state-label";
+import { codecLabel, metadataLabel } from "../state-label";
 import { EpisodeList, useSeriesEpisodes } from "./EpisodeList";
 import { kindLabel } from "./items";
 import { MediaCardMenu } from "./MediaCardMenu";
 import { favouriteKey } from "./lists";
 import { useMediaLists } from "./MediaLists";
 import { WatchedToggle } from "./watched";
-import { playbackCapabilities } from "../player/versions";
+import { namesCodec, playbackCapabilities, remuxVersion } from "../player/versions";
 import { leaveTitle, openTitle, titleHref, titleQueryKey, titleReturn } from "./title-link";
 import { CastRail, personHref } from "./people";
 import "./title-page.css";
@@ -88,10 +89,15 @@ function useVersions(item: LibraryItem) {
   });
 }
 
-/** Shown when a file of this film or episode has an HDR picture. */
-function HdrTag({ item }: { item: LibraryItem }) {
+/** The video codecs of this film or episode, Blu-ray Remux when a file has that label, and HDR when one of its files has an HDR picture. */
+function PictureTags({ item }: { item: LibraryItem }) {
   const { data } = useVersions(item);
-  return data?.versions.some((version) => version.hdr) ? <> <span className="tantalar-hdr-tag">HDR</span></> : null;
+  const codecs = distinctCodecs([...titleCodecs(item), ...data?.versions.map((version) => version.videoCodec) ?? []]);
+  return <>
+    {codecs.map((codec) => <Fragment key={codec}> <CodecTag quiet value={codec} /></Fragment>)}
+    {item.bluRayRemux || data?.versions.some(remuxVersion) ? <> <RemuxTag quiet value /></> : null}
+    {data?.versions.some((version) => version.hdr) ? <> <span className="tantalar-hdr-tag">HDR</span></> : null}
+  </>;
 }
 
 /** The files of a film that has more than one. Each entry starts its own file, and the player's address keeps that choice. */
@@ -111,7 +117,7 @@ function VersionsMenu({ item }: { item: LibraryItem }) {
         {data.versions.map((version) => (
           <Menu.Item key={version.id} component="a" href={`#/watch/${encodeURIComponent(item.fileId)}?version=${encodeURIComponent(version.id)}`}
             leftSection={<IconPlayFill width={14} height={14} fill="currentColor" aria-hidden="true" />}>
-            {version.profileName} · {version.quality}{version.hdr && !version.detail ? <> <span className="tantalar-hdr-tag">HDR</span></> : null}
+            {version.profileName} · {version.quality}{codecLabel(version.videoCodec) && !namesCodec(version) ? <> <CodecTag quiet value={version.videoCodec} /></> : null}{remuxVersion(version) ? <> <RemuxTag quiet value /></> : null}{version.hdr && !version.detail ? <> <span className="tantalar-hdr-tag">HDR</span></> : null}
             {version.detail ? <> <span className="tantalar-title__version-detail">{version.detail}</span></> : null}
           </Menu.Item>
         ))}
@@ -297,7 +303,7 @@ export function MediaTitlePage({ fileId, onWatch, onBack }: {
             <span className="tantalar-title__kind">{kindLabel(item)}</span>
             <h1 id={`title-${item.fileId}`} ref={headingRef} tabIndex={-1} className="tantalar-title__name">{item.title}</h1>
             {item.episode ? <p className="tantalar-title__episode">{item.episode.episodeKey} · {item.episode.title}</p> : null}
-            <p className="tantalar-title__meta tantalar-tabular">{movieSummary(item)}{snapshot?.certification ? ` · ${snapshot.certification}` : ""}{item.kind === "movie" && item.watched ? " · Watched" : ""}{item.kind === "movie" || item.episode ? <HdrTag item={item} /> : null}</p>
+            <p className="tantalar-title__meta tantalar-tabular">{movieSummary(item)}{snapshot?.certification ? ` · ${snapshot.certification}` : ""}{item.kind === "movie" && item.watched ? " · Watched" : ""}{item.kind === "movie" || item.episode ? <PictureTags item={item} /> : null}</p>
             <div className="tantalar-title__actions">
               <Button size="md" className="tantalar-media-button--light" leftSection={<IconPlayFill fill="currentColor" width={14} height={14} aria-hidden="true" />}
                 data-watch={item.fileId} aria-label={`${action} ${item.title}`} onClick={() => onWatch(item.fileId)}>

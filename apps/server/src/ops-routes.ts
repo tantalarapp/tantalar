@@ -42,7 +42,7 @@ import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { sql, type Kysely } from "kysely";
 import { DownloadJobStore, LibraryRepository, currentSpaceWait, importFailure, isReplaceable, ReleaseDecisionStore, PluginDocumentStore, humanReason, jsonText, type Db } from "@tantalar/db";
-import { API_KEY_SCOPES, type ApiKeyScope, uuidv7, EventTypes, SPACE_WAIT_WARNING_PREFIX, parseEpisodeItemKey, isDownloadClientError, validateDownloadRequest, type BrowserCapabilities, type MediaMetadataSnapshot, type DownloadJobRecord, type DownloadStatus, type PlaybackPolicy, type QualityProfile } from "@tantalar/contracts";
+import { API_KEY_SCOPES, detectVideoCodec, isBlurayRemux, type ApiKeyScope, type VideoCodecName, uuidv7, EventTypes, SPACE_WAIT_WARNING_PREFIX, parseEpisodeItemKey, isDownloadClientError, validateDownloadRequest, type BrowserCapabilities, type MediaMetadataSnapshot, type DownloadJobRecord, type DownloadStatus, type PlaybackPolicy, type QualityProfile } from "@tantalar/contracts";
 import { API_KEY_PREFIX, AuthService, type Role } from "./auth.js";
 import { getInternalApiKey } from "./internal-api-key.js";
 import type { Supervisor } from "./supervisor.js";
@@ -81,7 +81,8 @@ import { AMBIGUOUS_DOWNLOAD_REASON, isUnknownDownload, LOST_DOWNLOAD_REASON, not
 import { usageDay, type DiskReading, type DownloadUsageRecorder } from "./download-usage.js";
 import type { SystemLoadMonitor } from "./system-load.js";
 import { registerDownloadSettingsRoutes } from "./download-settings-routes.js";
-import { videoQuality, type MediaProbeDetail } from "./media-probe.js";
+import { fileBluRayRemux, remuxField, type FileSource } from "./file-sources.js";
+import { fileVideoCodec, videoCodecsOf, videoQuality, type MediaProbeDetail } from "./media-probe.js";
 import { acknowledgedIssues, listIssues, type OpenIssue } from "./issue-acknowledgements.js";
 import { INCIDENT_DISMISSALS_KEY, readIncidentDismissals, type IncidentDismissals } from "./incident-dismissals.js";
 import { preferencesText } from "./ui-preferences.js";
@@ -129,6 +130,8 @@ export async function readDownloadDisk(disk: DownloadDisk | null): Promise<DiskR
 
 export interface OpsDeps {
   probeDetail?: (fileId: string) => MediaProbeDetail | undefined;
+  /** What the release name of the import said about this catalog file. */
+  importedSource?: (fileId: string) => FileSource | undefined;
   /** Names the state of every input of the list of managed titles. Null: unknown, so no list is kept. */
   managedRevision?: () => Promise<string | null>;
   pluginInstallations?: PluginInstallationManager;
@@ -324,6 +327,12 @@ function releaseBlockable(j: DownloadJobRecord, removeOnly: boolean): boolean {
   return !removeOnly && !j.itemKey.startsWith("manual:") && /^sha256:[0-9a-f]{64}$/.test(j.sourceRef);
 }
 
+/** The video format and the source that a release name states. */
+const releaseLabels = (title: string) => {
+  const videoCodec = detectVideoCodec(title);
+  return { ...(videoCodec ? { videoCodec } : {}), ...remuxField(isBlurayRemux(title)) };
+};
+
 function queueJobJson(j: DownloadJobRecord) {
   // Queue actions address the failed import. The stored transfer remains complete.
   const state = importFailure(j) ? "failed" : j.state;
@@ -334,6 +343,8 @@ function queueJobJson(j: DownloadJobRecord) {
     itemKey: j.itemKey,
     versionId: j.versionId,
     title: j.title,
+    // From the release name. A download that is not in a library has no measured file.
+    ...releaseLabels(j.title),
     source: j.source,
     enginePluginId: j.providerPluginId,
     state,
@@ -882,7 +893,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
   });
   if (deps.scheduler && deps.library) {
     const maintenance = new FileMaintenance(db, deps.library, deps.container, deps.scheduler, deps.bus);
-    registerDuplicateRecycleRoutes(app, { db, library: deps.library, container: deps.container, versions: versionProfiles, requireAdmin, audit });
+    registerDuplicateRecycleRoutes(app, { db, library: deps.library, container: deps.container, versions: versionProfiles, probeDetail: deps.probeDetail, importedSource: deps.importedSource, requireAdmin, audit });
     const failure = (reply: any, error: unknown) => reply.code((error as { statusCode?: number }).statusCode ?? 409).send({ error: (error as Error).message });
     const libraryQuery = Type.Object({ libraryId: Type.String({ minLength: 1, maxLength: 200 }) }, { additionalProperties: false });
     const renameSettingsBody = Type.Object({ libraryId: Type.String({ minLength: 1, maxLength: 200 }), enabled: Type.Boolean(),
@@ -1189,6 +1200,15 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
   const displayQuality = (file: { fileId: string; quality: string }) =>
     videoQuality(deps.probeDetail?.(file.fileId)) ?? (file.quality || "unknown");
 
+  const codecOf = (file: { fileId: string; path: string }) => fileVideoCodec(deps.probeDetail?.(file.fileId), file.path, deps.importedSource?.(file.fileId)?.videoCodec);
+
+  const isRemux = (file: { fileId: string; path: string }) => fileBluRayRemux(deps.importedSource?.(file.fileId), file.path);
+
+  const fileLabels = (file: { fileId: string; path: string }) => {
+    const videoCodec = codecOf(file);
+    return { ...(videoCodec ? { videoCodec } : {}), ...remuxField(isRemux(file)) };
+  };
+
   const managedRecords = async () => {
     const [movieResponse, seriesResponse] = await Promise.all([
       moviesProvider().invoke("list-movies", {}),
@@ -1218,16 +1238,20 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     const [tags, snapshotOf] = await Promise.all([allTags(), savedSnapshots(records, incomplete)]);
     const movieItems = movies.map(item => ({ item, tags: tags.get(`movie:${String(item.movieId)}`) ?? [], snapshot: snapshotOf("movie", item) }));
     const seriesItems = series.map(item => ({ item, tags: tags.get(`series:${String(item.seriesId)}`) ?? [], snapshot: snapshotOf("series", item) }));
-    const localFiles = await db.selectFrom("media_catalog").select(["fileId", "itemKey", "quality", "libraryId"]).execute();
+    const localFiles = await db.selectFrom("media_catalog").select(["fileId", "itemKey", "quality", "libraryId", "path"]).execute();
     const custom = await managedArtwork.versions();
     const fileCounts = new Map<string, number>();
     const fileLibraries = new Map<string, Set<string>>();
     const fileQualities = new Map<string, Set<string>>();
+    const fileCodecs = new Map<string, Set<VideoCodecName | undefined>>();
+    const remuxTitles = new Set<string>();
     for (const file of localFiles) {
       const key = file.itemKey.split(":")[0]!;
       fileCounts.set(key, (fileCounts.get(key) ?? 0) + 1);
       fileLibraries.set(key, (fileLibraries.get(key) ?? new Set()).add(file.libraryId));
       fileQualities.set(key, (fileQualities.get(key) ?? new Set()).add(displayQuality(file)));
+      fileCodecs.set(key, (fileCodecs.get(key) ?? new Set()).add(codecOf(file)));
+      if (isRemux(file)) remuxTitles.add(key);
     }
     const qualitiesOf = (id: string) => [...fileQualities.get(id) ?? []].sort();
     const items = [
@@ -1237,6 +1261,8 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         localFileCount: fileCounts.get(String(item.movieId)) ?? 0,
         localLibraryIds: [...fileLibraries.get(String(item.movieId)) ?? []].sort(),
         fileQualities: qualitiesOf(String(item.movieId)),
+        ...videoCodecsOf(fileCodecs.get(String(item.movieId)) ?? []),
+        ...remuxField(remuxTitles.has(String(item.movieId))),
         title: String(item.title ?? "").slice(0, 300),
         kind: "movie" as const,
         wantedVersionProfileIds: wantedVersionProfileIds(item),
@@ -1263,6 +1289,8 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         localFileCount: fileCounts.get(String(item.seriesId)) ?? 0,
         localLibraryIds: [...fileLibraries.get(String(item.seriesId)) ?? []].sort(),
         fileQualities: qualitiesOf(String(item.seriesId)),
+        ...videoCodecsOf(fileCodecs.get(String(item.seriesId)) ?? []),
+        ...remuxField(remuxTitles.has(String(item.seriesId))),
         title: String(item.name ?? "").slice(0, 300),
         kind: "series" as const,
         monitored: item.monitored === true,
@@ -1316,7 +1344,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
           tags: item => item.tags, qualityProfile: item => item.qualityProfile,
           localFileCount: item => item.localFileCount,
           acquisitionState: managedState,
-        }, { fuzzy: true }),
+        }, { filterOnly: ["videoCodec", "bluRayRemux"], fuzzy: true }),
         ...titles.choices(),
       };
     } catch {
@@ -1382,6 +1410,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
             ...(kind === "movie" ? await versionProfiles.presentation(id, file.versionId, wantedVersionProfileIds(record)) : {}),
             ...(actor.isApiKey ? {} : { path: file.path }),
             quality: displayQuality(file),
+            ...fileLabels(file),
           }))),
         };
       } catch {
@@ -2120,6 +2149,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
               ...(candidate.release.seeders !== undefined ? { seeders: candidate.release.seeders } : {}),
               ...(candidate.release.language ? { language: candidate.release.language } : {}),
               quality: candidate.quality,
+              ...releaseLabels(candidate.release.title),
               accepted: assessments.get(candidate.release.guid)?.accepted ?? false,
               overridable: isOverridable(result.context.profile, candidate, assessments.get(candidate.release.guid)),
               reasons: (assessments.get(candidate.release.guid)?.reasons ?? []).map((code) => ({
@@ -2801,9 +2831,11 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       priority: (job: typeof enriched[number]) => job.priority,
       failure: (job: typeof enriched[number]) => job.failureReason ?? job.spaceWait,
       handoff: (job: typeof enriched[number]) => job.importHandoffPath,
+      videoCodec: (job: typeof enriched[number]) => job.videoCodec,
+      bluRayRemux: (job: typeof enriched[number]) => job.bluRayRemux,
     };
-    const page = collectionPage(enriched, request.query, fields);
-    return { jobs: await Promise.all(page.items.map(withVersion)), total: page.total, facets: collectionFacets(enriched, { state: fields.state, source: fields.source }) };
+    const page = collectionPage(enriched, request.query, fields, { filterOnly: ["videoCodec", "bluRayRemux"] });
+    return { jobs: await Promise.all(page.items.map(withVersion)), total: page.total, facets: collectionFacets(enriched, { state: fields.state, source: fields.source, videoCodec: fields.videoCodec, bluRayRemux: fields.bluRayRemux }) };
   });
 
   app.post("/api/v1/queue", async (request: Req, reply: any) => {
@@ -3680,13 +3712,14 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       ? base.orderBy(sql`case when ${sql.ref("itemKey")} like ${`${UNMATCHED_PREFIX}%`} then 0 else 1 end`, sortDir).orderBy("importedAt", "desc")
       : byQuality ? base : base.orderBy(`${sortKey} ${sortDir}` as never)).orderBy("fileId");
     let total: number, items: Awaited<ReturnType<typeof ordered.execute>>;
-    if (duplicateOnly || search || q["quality"] || byQuality) {
+    const videoCodec = q["videoCodec"], remuxOnly = q["bluRayRemux"] === "true";
+    if (duplicateOnly || search || q["quality"] || videoCodec || remuxOnly || byQuality) {
       // These filters apply before pagination: filter the ordered IDs, then read one page of rows.
       // SQL cannot compare text without accents and separators, so the search runs here.
       const found = searchMatcher(search), code = search.toLowerCase();
       const baseRows = (await ordered.clearSelect().select(["fileId", "itemKey", "path", "quality"]).execute())
         .map(row => ({ ...row, quality: displayQuality(row) }))
-        .filter(row => (!duplicateOnly || groups.has(row.fileId)) && (!q["quality"] || row.quality === q["quality"]));
+        .filter(row => (!duplicateOnly || groups.has(row.fileId)) && (!q["quality"] || row.quality === q["quality"]) && (!videoCodec || codecOf(row) === videoCodec) && (!remuxOnly || isRemux(row)));
       let rowsFound = search ? baseRows.filter(row => row.itemKey.toLowerCase().includes(code) || found(row.path)) : baseRows;
       if (search && rowsFound.length === 0) {
         const fuzzy = fuzzyMatcher(search);
@@ -3715,7 +3748,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       items: resolvedItems.map(item => {
         const duplicateGroup = groups.get(item.fileId);
         const { path: rawPath, ...rest } = item;
-        return { ...rest, ...(actor.isApiKey ? {} : { path: rawPath }), quality: displayQuality(item), matched: !item.itemKey.startsWith(UNMATCHED_PREFIX), ...(duplicateGroup ? { duplicateGroup } : {}) };
+        return { ...rest, ...(actor.isApiKey ? {} : { path: rawPath }), quality: displayQuality(item), ...fileLabels(item), matched: !item.itemKey.startsWith(UNMATCHED_PREFIX), ...(duplicateGroup ? { duplicateGroup } : {}) };
       }),
       page,
       pageSize,

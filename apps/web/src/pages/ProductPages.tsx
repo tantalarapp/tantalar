@@ -1,3 +1,5 @@
+import { codecColumn, codecFilter, titleCodecs } from "../components/CodecTag";
+import { remuxColumn, remuxFilter } from "../components/RemuxTag";
 import { VersionBadge } from "../components/VersionBadge";
 /**
  * Media pages: Home (a featured title, continue watching and poster
@@ -586,9 +588,12 @@ export function CatalogPage({
   const before = useSentinel(pages.loadBefore, pages.hasBefore && !pages.error, revision);
   const after = useSentinel(pages.loadAfter, pages.hasAfter && !pages.error, revision);
 
+  const hasRemux = pages.latest?.facets?.bluRayRemux?.includes("true");
   const columns = useMemo<ColumnDef<LibraryItem, unknown>[]>(() => [
           { id: "title", header: "Title", accessorKey: "title", size: 320, cell: ({ row }) => <div>{row.original.title} <VersionBadge {...row.original} />{row.original.watched ? <Text span size="sm" c="dimmed" className="tantalar-media-watched-label"> · Watched</Text> : null}{row.original.episode ? <Text size="sm" c="dimmed" lineClamp={1}>{row.original.episode.episodeKey} · {row.original.episode.title}</Text> : row.original.episodeCount !== undefined ? <Text size="sm" c="dimmed" className="tantalar-tabular">{row.original.episodeCount} {row.original.episodeCount === 1 ? "episode" : "episodes"}</Text> : null}</div> },
           ...mediaLabelColumns<LibraryItem>(),
+          codecColumn<LibraryItem>(titleCodecs),
+          ...remuxColumn<LibraryItem>(hasRemux),
           { id: "kind", header: "Type", accessorKey: "kind", size: 110 },
           { id: "actions", header: "Actions", enableHiding: false, size: 220, cell: ({ row }) => <Group gap={4} className="tantalar-media-actions">
             <Button variant="default" className="tantalar-media-play" leftSection={<IconPlayFill fill="currentColor" width={12} height={12} aria-hidden="true" />} data-testid={`catalog-${row.original.fileId}`} data-watch={row.original.fileId} aria-label={`Play ${row.original.title}`} onClick={() => onWatch(row.original.fileId)}>Play</Button>
@@ -596,7 +601,7 @@ export function CatalogPage({
               aria-label={`Details for ${row.original.title}`} onClick={(event) => open(event, row.original, `details:${row.original.fileId}`)}>Details</Button>
             <MediaCardMenu item={row.original} />
           </Group> },
-        ], [onWatch, open]);
+        ], [onWatch, open, hasRemux]);
   const artwork = useCallback((item: LibraryItem) => (
     // The Details and Play buttons are the keyboard and screen reader routes; the poster is a larger pointer target.
     <span className="tantalar-media-poster-frame">
@@ -632,7 +637,7 @@ export function CatalogPage({
             }}
             onQueryChange={setQuery} artwork={artwork}
             emptyMessage={`No matching ${heading.toLowerCase()}.`}
-            filters={[WATCHED_FILTER, ...mediaLabelFilters(pages.latest?.facets)]}
+            filters={[WATCHED_FILTER, ...mediaLabelFilters(pages.latest?.facets), ...codecFilter(pages.latest?.facets?.videoCodec), ...remuxFilter(pages.latest?.facets?.bluRayRemux)]}
             columns={columns}
           />
         </div>

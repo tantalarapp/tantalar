@@ -139,6 +139,24 @@ describe("release comparison engine (deep module, external behavior)", () => {
     expect(out.reasons).toContain("best_quality_available");
   });
 
+  it("uses a codec preference after resolution and proper status without rejecting other codecs", () => {
+    const avc = release({ guid: "avc", title: "Show 1080p x264", seeders: 90 });
+    const unspecified = release({ guid: "other", title: "Show 1080p" });
+    const hevc = release({ guid: "hevc", title: "Show 1080p H.265", kind: "nzb", sizeBytes: 2048 });
+    const candidates = [avc, unspecified, hevc];
+    const profile = { ...BASE_PROFILE, preferredVideoCodec: "hevc" as const };
+    expect(compareReleases({ candidates, profile: BASE_PROFILE }).rankedGuids).toEqual(["avc", "other", "hevc"]);
+    expect(compareReleases({ candidates, profile }).rankedGuids).toEqual(["hevc", "avc", "other"]);
+    expect(compareReleases({ candidates, profile, blacklistedGuids: ["hevc"] }).winnerGuid).toBe("avc");
+    expect(compareReleases({ candidates, profile: { ...profile, installedQuality: "1080p", upgradeAllowed: true } }).rankedGuids).toEqual([]);
+    for (const title of ["Show 2160p AVC", "Show 1080p PROPER AVC"]) {
+      const better = release({ guid: "better", title });
+      expect(compareReleases({ candidates: [...candidates, better], profile: {
+        ...profile, preferredQualities: ["2160p", "1080p"],
+      } }).winnerGuid).toBe("better");
+    }
+  });
+
   it("does not prefer a torrent over Usenet because of its seeders, and keeps one order for each input order", () => {
     const seeded = release({ guid: "seeded", title: "Show 1080p", seeders: 500, sizeBytes: 4_000 });
     const usenet = release({ guid: "usenet", title: "Show 1080p", kind: "nzb", seeders: undefined, sizeBytes: 3_000 });

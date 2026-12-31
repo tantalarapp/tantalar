@@ -1,8 +1,10 @@
+import { detectVideoCodec, hasAvcOrHevcLabel } from "@tantalar/contracts";
+
 /** Facts that a release name states, for the file name template of an import. A field that the name does not state is absent. */
 export interface ReleaseNameParts { codec?: string; language?: string; releaseGroup?: string; edition?: string }
 
-const CODECS: ReadonlyArray<[RegExp, string]> = [
-  [/\b(?:[xh] ?265|hevc)\b/i, "HEVC"], [/\b(?:[xh] ?264|avc)\b/i, "H264"], [/\bav1\b/i, "AV1"],
+const OTHER_CODECS: ReadonlyArray<[RegExp, string]> = [
+  [/\bav1\b/i, "AV1"],
   [/\bvc-?1\b/i, "VC1"], [/\bmpeg-?2\b/i, "MPEG2"], [/\bxvid\b/i, "XviD"], [/\bdivx\b/i, "DivX"],
 ];
 const EDITIONS: ReadonlyArray<[RegExp, string]> = [
@@ -20,7 +22,8 @@ const labelOf = (list: ReadonlyArray<[RegExp, string]>, text: string) => list.fi
 
 export function releaseNameParts(title: string): ReleaseNameParts {
   const raw = title.trim().replace(EXTENSION, "");
-  const name = raw.replace(/[._]+/g, " ");
+  const compact = raw.replace(/[._]+/g, ".");
+  const name = compact.replace(/\./g, " ");
   const resolution = name.search(RESOLUTION);
   const episode = /\bS\d{1,3} ?E\d{1,4}(?:-?E?\d{1,4})?\b/i.exec(name);
   const year = [...(resolution < 0 ? name : name.slice(0, resolution)).matchAll(/\b(?:19|20)\d{2}\b/g)].filter(match => match.index > 0).at(-1);
@@ -30,13 +33,17 @@ export function releaseNameParts(title: string): ReleaseNameParts {
   const tail = name.slice(start);
   // An episode title can follow the episode number. Its words count only from the resolution on, or directly after the number.
   const facts = episode ? `${/^ \S+(?: cut| edition)?/i.exec(tail)?.[0] ?? ""} ${resolution < 0 ? "" : name.slice(resolution)}` : tail;
-  const codec = labelOf(CODECS, tail), edition = labelOf(EDITIONS, facts);
+  // Keep the dots between channel numbers and in codec names.
+  const codecTail = compact.slice(start);
+  const video = detectVideoCodec(codecTail);
+  const codec = video ? video.toUpperCase() : hasAvcOrHevcLabel(codecTail) ? undefined : labelOf(OTHER_CODECS, tail);
+  const edition = labelOf(EDITIONS, facts);
   const language = LANGUAGE.exec(facts)?.[1]?.toLowerCase();
   const group = /-([A-Za-z0-9]{2,20})(?:\[[^\]]*\])?$/.exec(raw);
   return {
     ...(codec ? { codec } : {}),
     ...(language ? { language: language[0]!.toUpperCase() + language.slice(1) } : {}),
-    ...(group && group.index >= start && !NOT_A_GROUP.test(group[1]!) ? { releaseGroup: group[1]! } : {}),
+    ...(group && group.index >= start && !NOT_A_GROUP.test(group[1]!) && !detectVideoCodec(group[1]!) ? { releaseGroup: group[1]! } : {}),
     ...(edition ? { edition } : {}),
   };
 }

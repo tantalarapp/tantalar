@@ -54,7 +54,7 @@ export const MEDIA_TAGS_OWNER = "dev.tantalar.core.media-tags";
 /** The core rows that shape the list of managed titles in Control. */
 const MANAGED_ROWS: readonly WatchedRows[] = [
   { table: "plugin_documents", owners: [MEDIA_TAGS_OWNER, MANAGED_ARTWORK_OWNER] },
-  { table: "media_catalog", columns: ["file_id", "library_id", "item_key", "quality"] },
+  { table: "media_catalog", columns: ["file_id", "library_id", "item_key", "path", "quality"] },
 ];
 
 /** The state of those rows. `data_version` sees the commits of other connections. PostgreSQL, an open transaction and a failed read are unknown. */
@@ -96,31 +96,32 @@ function keptRead<T>(db: Kysely<Db>, counter: string, rows: readonly WatchedRows
 /** A read of `SETTING_ROWS` that runs again only after one of them changed. */
 export const keptSetting = <T>(db: Kysely<Db>, read: () => Promise<T>) => keptRead(db, "setting_changes", SETTING_ROWS, read);
 
-/** The catalog quality of files. A file is read again only after a change of the catalog. */
-export function createFileQuality(db: Kysely<Db>): (fileIds: readonly string[]) => Promise<ReadonlyMap<string, string>> {
-  const current = keptRead(db, "list_changes", LIST_ROWS, async () => new Map<string, string>());
+/** The catalog quality and the path of files. A file is read again only after a change of the catalog. */
+export function createFileFacts(db: Kysely<Db>): (fileIds: readonly string[]) => Promise<ReadonlyMap<string, { readonly quality: string; readonly path: string }>> {
+  const current = keptRead(db, "list_changes", LIST_ROWS, async () => new Map<string, { quality: string; path: string }>());
   return async (fileIds) => {
     const kept = await current();
     const missing = fileIds.filter(fileId => !kept.has(fileId));
     if (missing.length > 0) {
-      const query = db.selectFrom("media_catalog").select(["fileId", "quality"]);
+      const query = db.selectFrom("media_catalog").select(["fileId", "quality", "path"]);
       // A small page reads only its own rows. More files need one table read, not thousands of bound values.
       const files = await (missing.length <= 500 ? query.where("fileId", "in", missing) : query).execute();
-      for (const file of files) kept.set(file.fileId, file.quality);
+      for (const file of files) kept.set(file.fileId, { quality: file.quality, path: file.path });
     }
     return kept;
   };
 }
 
-/** The revision of every list input outside the serving provider, or null when one is unknown. */
-export function createListRevision(db: Kysely<Db>, container: ServiceContainer): () => Promise<string | null> {
-  return revisionOf(rowRevision(db, "list_changes", LIST_ROWS), container);
+/** The revision of every list input outside the serving provider, or null when one is unknown. `probes` counts the changes of the measured files. */
+export function createListRevision(db: Kysely<Db>, container: ServiceContainer, probes: () => number = () => 0): () => Promise<string | null> {
+  return revisionOf(withProbes(rowRevision(db, "list_changes", LIST_ROWS), probes), container);
 }
 
-/** The revision of every input of the list of managed titles. `probes` counts the changes of the measured file qualities. */
+const withProbes = (rows: () => string | null, probes: () => number) => () => { const core = rows(); return core === null ? null : `${core}:${probes()}`; };
+
+/** The revision of every input of the list of managed titles. `probes` counts the changes of the measured files. */
 export function createManagedRevision(db: Kysely<Db>, container: ServiceContainer, probes: () => number): () => Promise<string | null> {
-  const rows = rowRevision(db, "managed_changes", MANAGED_ROWS);
-  return revisionOf(() => { const core = rows(); return core === null ? null : `${core}:${probes()}`; }, container);
+  return revisionOf(withProbes(rowRevision(db, "managed_changes", MANAGED_ROWS), probes), container);
 }
 
 function revisionOf(rows: () => string | null, container: ServiceContainer): () => Promise<string | null> {

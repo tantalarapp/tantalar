@@ -13,6 +13,8 @@
  */
 import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
+import { fileBluRayRemux, remuxField, type FileSource } from "./file-sources.js";
+import { fileVideoCodec, type MediaProbeDetail } from "./media-probe.js";
 import { LibraryError, type LibraryService } from "./library.js";
 import { browseFolders, FolderBrowseError, mediaRootsFromEnv } from "./library-folders.js";
 import type { LibraryScans } from "./library-scans.js";
@@ -20,6 +22,10 @@ import type { CatalogRematch, RematchStatus } from "./catalog-rematch.js";
 
 export interface LibraryDeps {
   service: LibraryService;
+  /** Cached ffprobe streams of a catalog file. */
+  probeDetail?: (fileId: string) => MediaProbeDetail | undefined;
+  /** What the release name of the import said about this file. */
+  importedSource?: (fileId: string) => FileSource | undefined;
   requireUser: (
     request: unknown,
     reply: unknown,
@@ -77,6 +83,11 @@ export function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): 
   /** Removing a library or changing its root or type is unsafe while a scan runs. */
   const scanRunning = async (libraryId: string): Promise<boolean> =>
     deps.scans ? deps.scans.isRunning(libraryId) : deps.service.isBusy(libraryId);
+
+  const mediaLabels = (file: { fileId: string; path: string }) => {
+    const videoCodec = fileVideoCodec(deps.probeDetail?.(file.fileId), file.path, deps.importedSource?.(file.fileId)?.videoCodec);
+    return { ...(videoCodec ? { videoCodec } : {}), ...remuxField(fileBluRayRemux(deps.importedSource?.(file.fileId), file.path)) };
+  };
 
   const requireScope = (request: unknown, reply: unknown, scope: "library.read" | "library.write") =>
     deps.requireLibraryScope
@@ -313,7 +324,7 @@ export function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): 
     try {
       const record = await deps.service.catalogFile((request.params as { fileId: string }).fileId);
       const { sourceHash: _sourceHash, path: rawPath, ...rest } = record;
-      return { item: { ...rest, ...(auth.isApiKey ? {} : { path: rawPath }), matched: !record.itemKey.startsWith("existing:") } };
+      return { item: { ...rest, ...(auth.isApiKey ? {} : { path: rawPath }), ...mediaLabels(record), matched: !record.itemKey.startsWith("existing:") } };
     } catch (err) {
       return reply.code(statusOf(err)).send({ error: (err as Error).message });
     }
@@ -323,6 +334,6 @@ export function registerLibraryRoutes(app: FastifyInstance, deps: LibraryDeps): 
   app.get("/api/v1/catalog", async (request: any, reply: any) => {
     const auth = await deps.requireAdmin(request, reply);
     if (!auth) return;
-    return { items: await deps.service.catalogList(request.query?.["libraryId"]) };
+    return { items: (await deps.service.catalogList(request.query?.["libraryId"])).map(record => ({ ...record, ...mediaLabels(record) })) };
   });
 }

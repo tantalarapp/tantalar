@@ -130,10 +130,8 @@ describe("Media profile page", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(within(page).getByRole("heading", { level: 1, name: "Your account" })).toBeTruthy();
     expect(within(page).getByText("Administrator")).toBeTruthy();
-    const account = within(page).getByRole("region", { name: "Administration" });
-    expect(within(account).getByRole("button", {
-      name: "Go to Control", description: "Manage libraries, downloads and users",
-    })).toBeTruthy();
+    // The header has the one switch to Control.
+    expect(screen.getAllByRole("button", { name: /Control$/ })).toHaveLength(1);
     const start = await within(page).findByRole("combobox", { name: "Start page" }) as HTMLSelectElement;
     await waitFor(() => expect(start.value).toBe("media"));
     fireEvent.change(start, { target: { value: "control" } });
@@ -156,7 +154,7 @@ describe("Media profile page", () => {
     renderApp("#/profile");
     const page = await screen.findByTestId("profile-page");
     expect(within(page).getByText("Viewer")).toBeTruthy();
-    expect(screen.queryByTestId("nav-admin")).toBeNull();
+    expect(screen.queryByTestId("open-control")).toBeNull();
     expect(within(page).queryByRole("combobox", { name: "Start page" })).toBeNull();
     expect(within(page).getByRole("radiogroup", { name: "Media glass" })).toBeTruthy();
   });
@@ -173,7 +171,7 @@ describe("Media profile page", () => {
     for (const name of ["Picture", "Sign-in", "Preferences", "Watch history"]) expect(within(page).getByRole("region", { name })).toBeTruthy();
     expect(within(page).getByRole("radiogroup", { name: "Media glass" })).toBeTruthy();
     expect(await within(page).findByRole("combobox", { name: "Start page" })).toBeTruthy();
-    expect(within(page).queryByRole("button", { name: "Go to Control" })).toBeNull();
+    expect(screen.queryByTestId("open-control")).toBeNull();
     // A second click on the footer must not replace the return page.
     fireEvent.click(screen.getByRole("button", { name: "Edit profile for admin" }));
     fireEvent.click(within(page).getByRole("button", { name: "Back" }));
@@ -243,7 +241,7 @@ describe("Profile appearance", () => {
     const paper = BUILT_IN_THEMES.find(preset => preset.scheme === "light")!;
     fireEvent.click(within(themes).getByRole("button", { name: `Use ${paper.name} theme` }));
     await waitFor(() => expect(theme.activatePreset).toHaveBeenCalledWith(paper.scheme, paper.tokens));
-    expect(screen.queryByTestId("nav-admin")).toBeNull();
+    expect(screen.queryByTestId("open-control")).toBeNull();
   });
 
   it("shows a refreshed avatar without overwriting an unsaved upload", async () => {
@@ -290,7 +288,7 @@ describe("Profile appearance", () => {
     renderApp("#/profile");
     const page = await screen.findByTestId("profile-page");
     expect(within(page).queryByRole("group", { name: "Theme" })).toBeNull();
-    fireEvent.click(within(page).getByRole("button", { name: "Go to Control" }));
+    fireEvent.click(within(page).getByRole("button", { name: "Open themes" }));
     expect(await screen.findByTestId("control-page")).toBeTruthy();
   });
 
@@ -523,42 +521,50 @@ describe("Media light and dark switch", () => {
     expect(bell.getAttribute("aria-current")).toBe("page");
   });
 
-  it("opens Control from a fourth account button for administrators only", async () => {
+  it("switches between Media and Control with one header button on each side", async () => {
     renderApp("#/home");
     await screen.findByTestId("home-page");
     const footer = document.querySelector(".tantalar-account-footer") as HTMLElement;
-    const names = within(footer).getAllByRole("button").map((button) => button.getAttribute("aria-label"));
-    expect(names.slice(1)).toEqual(["Switch to light mode", "Notifications", "Open Control", "Sign out"]);
-    expect(footer.dataset.actions).toBe("4");
-    const control = within(footer).getByRole("button", { name: "Open Control" });
+    expect(within(footer).getAllByRole("button").map((button) => button.getAttribute("aria-label")).slice(1)).toEqual(["Switch to light mode", "Notifications", "Sign out"]);
+    const control = screen.getByRole("button", { name: "Open Control" });
+    expect(control.closest("header")).toBeTruthy();
     expect(control.getAttribute("title")).toBe("Open Control");
+    expect(control.textContent).toBe("");
     // Keyboard: the button takes focus and Enter opens the Control overview.
     control.focus();
     expect(document.activeElement).toBe(control);
     await userEvent.setup().keyboard("{Enter}");
     await screen.findByTestId("control-page");
     expect(window.location.hash).toBe("#/admin");
-    // Control keeps its own footer without this button.
     expect(screen.queryByRole("button", { name: "Open Control" })).toBeNull();
+    const header = screen.getByRole("banner");
+    expect(within(header).queryByText("Setup")).toBeNull();
+    const media = screen.getByRole("button", { name: "Back to Media" });
+    expect(header.contains(media)).toBe(true);
+    expect(media.getAttribute("title")).toBe("Back to Media");
+    expect(media.textContent).toBe("");
+    fireEvent.click(media);
+    await screen.findByTestId("home-page");
   });
 
-  it("keeps Open Control in the collapsed rail", async () => {
-    storage.set("tantalar.navigation.collapsed.admin-1", "true");
-    renderApp("#/home");
-    await screen.findByTestId("home-page");
-    expect(screen.getByRole("button", { name: "Expand navigation" })).toBeTruthy();
-    const footer = document.querySelector(".tantalar-account-footer") as HTMLElement;
-    expect(footer.dataset.collapsed).toBe("true");
-    expect(within(footer).getByRole("button", { name: "Open Control" })).toBeTruthy();
+  it("offers no switch to Media while Media is disabled", async () => {
+    vi.mocked(api.onboarding).mockResolvedValue({ steps: {}, complete: true, mediaEnabled: false });
+    renderApp("#/admin");
+    await screen.findByTestId("control-page");
+    expect(screen.queryByRole("button", { name: "Back to Media" })).toBeNull();
+  });
+
+  it("hides the switch in the player", async () => {
+    renderApp("#/watch/f-1");
+    await screen.findByText("Player");
+    expect(screen.queryByRole("button", { name: "Open Control" })).toBeNull();
   });
 
   it("never shows Open Control to viewers", async () => {
     vi.mocked(api.me).mockResolvedValue({ user: { id: "viewer-1", username: "viewer", role: "viewer" } });
     renderApp("#/home");
     await screen.findByTestId("home-page");
-    const footer = document.querySelector(".tantalar-account-footer") as HTMLElement;
-    expect(within(footer).queryByRole("button", { name: "Open Control" })).toBeNull();
-    expect(footer.dataset.actions).toBe("3");
+    expect(screen.queryByRole("button", { name: "Open Control" })).toBeNull();
   });
 
   it("reports a scheme that could not be saved", async () => {

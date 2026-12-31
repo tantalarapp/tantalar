@@ -229,6 +229,37 @@ describe("converted stream decode failure", () => {
     expect(api.negotiate).toHaveBeenCalledTimes(2);
   });
 
+  it("names the codec of the version when the server did not probe the file", async () => {
+    vi.mocked(api.negotiate).mockResolvedValue({ ...direct("plain"), versionId: "hd", mediaInfo: { videoCodec: "unknown", audioCodec: "aac", height: 1080 },
+      versions: [{ id: "hd", fileId: "file", profileName: "Default", quality: "1080p", directPlay: true, videoCodec: "hevc" }] });
+    await open("/stream/plain");
+    expect(infoValue("Source")).toBe("HEVC · AAC");
+  });
+
+  it("names the Blu-ray Remux label of the version that plays", async () => {
+    const versions = [
+      { id: "uhd", fileId: "file", profileName: "4K", quality: "2160p", directPlay: true, videoCodec: "hevc", bluRayRemux: true },
+      { id: "hd", fileId: "other", profileName: "Default", quality: "1080p", directPlay: true, videoCodec: "h264" },
+    ] as PlaybackNegotiation["versions"];
+    vi.mocked(api.negotiate).mockResolvedValue({ ...direct("plain"), versionId: "uhd", mediaInfo: { videoCodec: "hevc", audioCodec: "aac", height: 2160 }, versions });
+    await open("/stream/plain");
+    expect(infoValue("Source")).toBe("Blu-ray Remux · HEVC · AAC");
+    expect(settingRow("Version").getAttribute("aria-label")).toBe("Version: 4K · 2160p · HEVC · Blu-ray Remux");
+  });
+
+  it("names the label of the open file when the title has one file, but not for another version", async () => {
+    vi.mocked(api.lookupLibrary).mockResolvedValue({ items: [{ fileId: "file", itemKey: "film", kind: "movie", title: "Film", year: 2025, bluRayRemux: true }], collections: [], continueWatching: [] } as never);
+    vi.mocked(api.negotiate).mockResolvedValue({ ...direct("plain"), mediaInfo: { videoCodec: "hevc", audioCodec: "aac", height: 2160 } });
+    await open("/stream/plain");
+    await waitFor(() => expect(infoValue("Source")).toBe("Blu-ray Remux · HEVC · AAC"));
+    cleanup(); client.clear();
+    vi.mocked(api.negotiate).mockResolvedValue({ ...direct("plain"), versionId: "hd", mediaInfo: { videoCodec: "h264", audioCodec: "aac", height: 1080 },
+      versions: [{ id: "hd", fileId: "other", profileName: "Default", quality: "1080p", directPlay: true }] });
+    await open("/stream/plain");
+    await screen.findByRole("heading", { name: "Film" });
+    expect(infoValue("Source")).toBe("H.264 · AAC");
+  });
+
   it("converts a GPU stream once in software and keeps the position and audio track", async () => {
     vi.mocked(api.resumePoint).mockResolvedValue({ resumePoint: { positionMs: 120_000 } } as never);
     vi.mocked(api.negotiate).mockResolvedValue(converted("gpu", { videoEncoder: "h264_nvenc", streamOffsetMs: 120_000 }));
@@ -343,6 +374,9 @@ describe("converted stream decode failure", () => {
       mediaInfo: { videoCodec: "hevc", audioCodec: "dts", height: 2160 } });
     const video = await open("/hls/gpu");
     expect(infoValue("Resolution")).toBe("1920 × 1080");
+    // The source keeps its own codec while the server encodes to another one.
+    expect(infoValue("Source")).toBe("HEVC · AAC");
+    expect(infoValue("Playback")).toBe("Converted · h264_nvenc");
     Object.defineProperty(video, "videoWidth", { configurable: true, value: 1916 });
     Object.defineProperty(video, "videoHeight", { configurable: true, value: 1076 });
     fireEvent.resize(video);

@@ -33,9 +33,7 @@ test("product navigation exposes the full information architecture", async ({ pa
     await page.getByTestId(`nav-${name.toLowerCase()}`).click();
     await expect(page.getByTestId(`${name.toLowerCase()}-page`)).toBeVisible();
   }
-  await expect(page.getByTestId("nav-admin")).toHaveCount(0);
-  await page.getByRole("button", { name: /Edit profile for/ }).click();
-  await page.getByRole("button", { name: "Go to Control", exact: true }).click();
+  await page.getByTestId("open-control").click();
   await expect(page.getByTestId("control-overview-dashboard")).toBeVisible();
 });
 
@@ -190,7 +188,7 @@ if (process.env.TANTALAR_E2E_FFMPEG) {
   });
 }
 
-test("Media shows playback from another tab as a job and the account gear opens Control", async ({ page }) => {
+test("Media shows playback from another tab as a job and the header gear opens Control", async ({ page }) => {
   await signIn(page);
   // The autoplay test can leave its own session of this file open until it expires.
   const csrf = (await page.context().cookies()).find(cookie => cookie.name === "tantalar_csrf")!.value;
@@ -216,7 +214,7 @@ test("Media shows playback from another tab as a job and the account gear opens 
     await expect(job).toHaveCount(0);
     await expect(media.getByTestId("activity-panel")).toBeVisible();
     await media.keyboard.press("Escape");
-    await media.getByTestId("nav-open-control").click();
+    await media.getByTestId("open-control").click();
     await expect(media.getByTestId("control-overview-dashboard")).toBeVisible();
   } finally {
     await media.close();

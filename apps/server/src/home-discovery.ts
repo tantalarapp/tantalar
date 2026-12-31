@@ -11,8 +11,11 @@
  * New in your library recommends a title the viewer has finished. All input comes from
  * the viewer's authorized browse result. No request leaves the server.
  */
+import type { VideoCodecName } from "@tantalar/contracts";
 import type { Kysely } from "kysely";
 import type { Db } from "@tantalar/db";
+import { remuxField } from "./file-sources.js";
+import { videoCodecsOf } from "./media-probe.js";
 import { groupSeries, playsFirst, showFiles, type SeriesFile } from "./series-groups.js";
 
 /** A browse row. `watched` and `watchedAt` are present when the serving plugin reports watch state. */
@@ -30,6 +33,10 @@ export interface DiscoveryDeps {
   readonly day?: string;
   readonly seriesFiles?: (fileIds: readonly string[]) => Promise<ReadonlyMap<string, SeriesFile>>;
   readonly importedAt?: (fileIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
+  /** The known video formats of catalog files. */
+  readonly videoCodecs?: (fileIds: readonly string[]) => Promise<ReadonlyMap<string, VideoCodecName>>;
+  /** The catalog files that come from a Blu-ray remux. */
+  readonly bluRayRemuxes?: (fileIds: readonly string[]) => Promise<ReadonlySet<string>>;
   readonly enrichItems?: (items: Row[], versionBadgeItemKeys?: ReadonlySet<string>, options?: { includeEpisodes?: boolean }) => Promise<Array<Record<string, unknown>>>;
 }
 
@@ -104,7 +111,11 @@ export async function libraryTitles(rows: readonly Row[], seriesFiles?: Discover
 export const representative = (title: Title) => title.kind === "series"
   ? title.members.find(row => MANAGED.test(row.itemKey)) ?? title.members[0]!
   : title.members[0]!;
-export function titleCard(title: Title, row: Record<string, unknown>): Record<string, unknown> {
+export function titleCard(title: Title, enriched: Record<string, unknown>, codecs?: ReadonlyMap<string, VideoCodecName>, remuxes?: ReadonlySet<string>): Record<string, unknown> {
+  const { videoCodec, bluRayRemux, ...plain } = enriched;
+  // The format and the source of one file do not describe a show, or a film with more files.
+  const row = title.kind === "movie" && title.members.length === 1 ? enriched
+    : { ...plain, ...videoCodecsOf(title.members.map(member => codecs?.get(member.fileId))), ...remuxField(title.members.some(member => remuxes?.has(member.fileId))) };
   if (title.kind === "movie") return row;
   // One episode's watch times do not describe the show.
   const { episode: _episode, watched: _watched, watchedAt: _watchedAt, unwatchedAt: _unwatchedAt, ...show } = row;
@@ -186,7 +197,9 @@ export async function homeDiscovery(rows: readonly Row[], continueWatching: Read
   const enriched = deps.enrichItems
     ? await deps.enrichItems(lookups, new Set(lookups.filter(row => versioned.has(row.itemKey)).map(row => row.itemKey)), { includeEpisodes: false })
     : lookups;
-  const cards = new Map(pool.map((title, index) => [title.key, titleCard(title, enriched[index] ?? lookups[index]!)]));
+  const poolFiles = pool.flatMap(title => title.members.map(row => row.fileId));
+  const [codecs, remuxes] = await Promise.all([deps.videoCodecs?.(poolFiles), deps.bluRayRemuxes?.(poolFiles)]);
+  const cards = new Map(pool.map((title, index) => [title.key, titleCard(title, enriched[index] ?? lookups[index]!, codecs, remuxes)]));
   const info = new Map(pool.map(title => [title.key, facts(cards.get(title.key)!)]));
 
   const used = new Set<string>();

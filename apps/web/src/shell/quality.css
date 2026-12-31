@@ -49,6 +49,32 @@
   .quality-order-handle { min-height: calc(var(--tantalar-space-unit) * 11); }
 }
 
+/* The presets are far above the end of the page, so the save actions stay in view. */
+.quality-save-bar { position: sticky; bottom: 0; z-index: 3; padding-block: calc(var(--tantalar-space-unit) * 3); border-top: 1px solid var(--tantalar-color-border); background: var(--tantalar-color-bg); }
+.quality-codec { max-width: 65ch; }
+.quality-codec .mantine-Select-wrapper { max-width: calc(var(--tantalar-space-unit) * 60); }
+
+/* Size presets: the choice, then the saved and selected sizes with a storage estimate. */
+.quality-presets { display: grid; gap: calc(var(--tantalar-space-unit) * 3); margin-bottom: calc(var(--tantalar-space-unit) * 3); }
+.quality-presets-choice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: calc(var(--tantalar-space-unit) * 3); }
+.quality-preset-preview { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--mantine-font-size-sm); font-variant-numeric: tabular-nums; }
+.quality-preset-preview th,
+.quality-preset-preview td { padding: calc(var(--tantalar-space-unit) * 2) var(--tantalar-space-unit); border-bottom: 1px solid var(--tantalar-color-border); text-align: start; vertical-align: top; }
+.quality-preset-preview tbody tr:last-child > * { border-bottom: 0; }
+.quality-preset-preview tbody th { font-weight: 400; }
+.quality-preset-preview thead th { color: var(--tantalar-color-text-dimmed); font-size: var(--mantine-font-size-xs); font-weight: 400; }
+.quality-preset-preview th:first-child { width: calc(var(--tantalar-space-unit) * 19); }
+.quality-preset-preview td:nth-child(2) { color: var(--tantalar-color-text-dimmed); }
+.quality-preset-value,
+.quality-preset-limit { display: block; }
+.quality-preset-limit { color: var(--tantalar-color-text-dimmed); font-size: var(--mantine-font-size-xs); }
+.quality-preset-preview [data-changed] .quality-preset-value { font-weight: 600; }
+
+/* Remux sizes: the switch, then one list for movies and one for episodes. */
+.quality-remux { display: grid; gap: calc(var(--tantalar-space-unit) * 4); }
+.quality-remux-choice { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: calc(var(--tantalar-space-unit) * 3); }
+.quality-remux-choice > .mantine-Checkbox-root { flex: 1 1 0; max-width: 65ch; }
+
 /* Size definitions: one bar per quality. Min and max are the ends of the filled range, preferred is the dot. */
 .quality-size-definitions { border-top: 1px solid var(--tantalar-color-border); }
 .quality-size-row {
@@ -192,6 +218,8 @@
   .quality-size-thumb::before { transition: none; }
 }
 @media (max-width: 47.99em) {
+  .quality-presets-choice > * { width: 100%; }
+  .quality-remux-choice > :is(.mantine-Checkbox-root, .mantine-Button-root) { flex: 1 1 100%; }
   .quality-size-head { display: none; }
   .quality-size-row { grid-template-columns: minmax(0, 1fr); row-gap: calc(var(--tantalar-space-unit) * 3); }
   .quality-size-range { grid-column: 1; grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -207,3 +235,5 @@
     font-weight: 400;
   }
 }
+/* Keeps a focused control above the save actions. */
+.quality-size-range :is(input, [role="slider"]) { scroll-margin-bottom: calc(var(--tantalar-space-unit) * 20); }

@@ -180,16 +180,20 @@
 }
 :root[data-mantine-color-scheme="light"] .manage-savebar[data-dirty] { box-shadow: 0 8px 24px rgb(16 18 26 / 12%); }
 
-.manage-files { display: grid; margin: 0; padding: 0; list-style: none; }
+/* One set of columns for all rows, so the file names start on one line whatever tags a file has. */
+.manage-files { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; column-gap: calc(var(--u) * 3); margin: 0; padding: 0; list-style: none; }
 .manage-files > div {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-  gap: calc(var(--u) * 1) calc(var(--u) * 3);
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
   padding-block: calc(var(--u) * 3);
   border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
   font-size: 0.875rem;
 }
+.manage-files > div > :not(.manage-files__name) { justify-self: start; }
+/* The move button keeps the last column, also in a row without a version tag. */
+.manage-files > div > button { grid-column: -2 / -1; }
 .manage-files__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .manage-files__library { color: var(--tantalar-color-text-dimmed, #9aa0b4); font-variant-numeric: tabular-nums; }
 
@@ -215,8 +219,10 @@
   .manage-hero__title.mantine-Title-root { font-size: 1.375rem; }
   .manage-fields, .manage-artwork { grid-template-columns: minmax(0, 1fr); }
   .manage-artwork__slot[data-variant="poster"] .manage-artwork__frame { max-width: 12rem; }
-  .manage-files > div { grid-template-columns: auto minmax(0, 1fr); }
-  .manage-files__library { grid-column: 2; }
+  /* The tags get their own line, so the file name keeps the full width. */
+  .manage-files { grid-template-columns: minmax(0, 1fr); }
+  .manage-files > div { row-gap: calc(var(--u) * 1); }
+  .manage-files > div > button { grid-column: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .manage-nav__link, .manage-artwork__frame { transition: none; }

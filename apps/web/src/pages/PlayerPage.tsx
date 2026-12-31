@@ -16,12 +16,13 @@ import { PlayerSurface } from "../player/PlayerSurface";
 import { PlayerFailure, PlayerWaiting, type PlaybackFailure } from "../player/PlayerStatus";
 import { trackInLanguage, type AudioTrack, type PlaybackNegotiation, type PlaybackTrackPreferences, type PlaybackVersion } from "@tantalar/contracts";
 import type { PlayerSetting, SubtitleOption } from "../player/PlayerPanels";
-import { hdrScreen, playbackCapabilities, probeBrowserCodecs } from "../player/versions";
+import { hdrScreen, namesCodec, playbackCapabilities, probeBrowserCodecs, remuxVersion } from "../player/versions";
 import { movieSummary } from "../components/MovieMetadata";
 import { useMediaLists } from "../media/MediaLists";
 import { nextInPlaylist, previousInPlaylist } from "../media/lists";
 import { chunks, playlistBlock, useLookups } from "../media/lookups";
 import { keepVersion, replacePlayer } from "../player/return";
+import { codecLabel, REMUX_LABEL } from "../state-label";
 
 const RESUME_END_MARGIN_SECONDS = 5;
 /** The server counts a title as finished from this share of its duration. */
@@ -831,7 +832,12 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
     chooseSubtitle(selectedTrackId ? "" : preferred?.trackId ?? "");
   };
   const currentVersion = negotiation?.versions?.find(version => version.id === negotiation.versionId);
-  const versionLabel = (version: PlaybackVersion) => `${version.profileName} · ${version.quality}`;
+  // The server says "unknown" for a file that it did not probe. The version can still name its codec.
+  const probedCodec = negotiation?.mediaInfo?.videoCodec;
+  const sourceCodec = probedCodec && probedCodec !== "unknown" ? probedCodec : currentVersion?.videoCodec;
+  // A title with one file has no list of versions, so its label is on the open file.
+  const remux = negotiation?.versions?.length ? remuxVersion(currentVersion) : item?.bluRayRemux === true;
+  const versionLabel = (version: PlaybackVersion, codec = true) => [version.profileName, version.quality, codec ? codecLabel(version.videoCodec) : null, remuxVersion(version) ? REMUX_LABEL : null].filter(Boolean).join(" · ");
   const audioLabel = (track: AudioTrack, index: number) => `Track ${index + 1} · ${languageLabel(track.lang)} · ${track.codec.toUpperCase()}${track.default ? " · Default" : ""}`;
   const hlsDecision = decision?.mode === "hls" ? decision : undefined;
   const actualEncoder = startedEncoder ?? hlsDecision?.videoEncoder;
@@ -874,7 +880,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
   const settings: PlayerSetting[] = [
     ...(negotiation?.versions && negotiation.versions.length > 1 ? [{
       id: "version", label: "Version", value: negotiation.versionId ?? "",  valueLabel: currentVersion ? versionLabel(currentVersion) : "Default",
-      disabled: switching, options: negotiation.versions.map(version => ({ value: version.id, label: `${versionLabel(version)}${version.directPlay ? "" : " · Converted"}`, detail: version.detail })),
+      disabled: switching, options: negotiation.versions.map(version => ({ value: version.id, label: `${versionLabel(version, !namesCodec(version))}${version.directPlay ? "" : " · Converted"}`, detail: version.detail })),
       onSelect: (id: string) => { if (!switching && id !== negotiation.versionId) void switchPlayback(id); },
     }] : []),
     { id: "audio", label: "Audio", value: selectedAudio ? String(selectedAudio.streamIndex) : "", valueLabel: selectedAudio ? `${languageLabel(selectedAudio.lang)} · ${selectedAudio.codec.toUpperCase()}` : "Default",
@@ -934,8 +940,8 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
     { label: "Version", value: currentVersion?.profileName ?? "Default" },
     { label: "Resolution", value: videoSize || (plannedSize ? `${plannedSize[1]} × ${plannedSize[2]}`
       : hlsDecision && actualHeight ? `${actualHeight}p` : currentVersion?.quality || (sourceHeight ? `${sourceHeight}p` : "Unavailable")) },
-    { label: "Source", value: [negotiation?.mediaInfo?.videoCodec, selectedAudio?.codec ?? negotiation?.mediaInfo?.audioCodec]
-      .map(codec => codec?.toUpperCase() ?? "Unknown").join(" · ") },
+    { label: "Source", value: [...(remux ? [REMUX_LABEL] : []), ...[sourceCodec, selectedAudio?.codec ?? negotiation?.mediaInfo?.audioCodec]
+      .map(codec => codecLabel(codec) ?? codec?.toUpperCase() ?? "Unknown")].join(" · ") },
     ...(hdrSource && decision ? [{ label: "Dynamic range", value: hdrPicture ? hdrSource : `SDR, from ${hdrSource}` }] : []),
   ];
   const codecs = useMemo(() => probeBrowserCodecs(), []);

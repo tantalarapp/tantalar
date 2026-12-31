@@ -23,7 +23,7 @@ let status: Map<string, DownloadStatus>, files: Map<string, string>, sequence: n
 const movies = () => kernel.container.resolve(movieCap);
 const importer = () => kernel.container.resolve(importerCap);
 const path = () => `/api/v1/acquisition/managed/movie/${movieId}`;
-const request = (method: "GET" | "POST" | "PATCH", url: string, payload?: unknown) => app.inject({ method, url, headers, ...(payload ? { payload } : {}) });
+const request = (method: "GET" | "POST" | "PATCH" | "PUT", url: string, payload?: unknown) => app.inject({ method, url, headers, ...(payload ? { payload } : {}) });
 const manifest = (id: string, capability: string, entry: string) => ({ id, version: "0.1.0", protocolVersion: 1,
   provides: [capability], requires: [], subscriptions: [], entry: { command: `node ${resolve(entry)}` } });
 
@@ -104,6 +104,70 @@ async function complete(...ids: string[]) {
 const catalog = () => new MediaCatalogRepository(kernel.db).findByItemKey(movieId);
 
 describe("movie version acquisition", () => {
+  it("applies the saved codec to interactive and automatic searches and supports clearing it", async () => {
+    await movies().invoke("update-movie", { movieId, wantedVersionProfileIds: ["default"] });
+    releases = [release("1080p x265", "first"), release("1080p AVC", "second")];
+    const url = "/api/v1/quality";
+    const original = (await request("GET", url)).json();
+    const first = async () => (await request("GET", `${path()}/releases`)).json().releases[0].title;
+    expect(await first()).toBe(releases[0]!.title);
+    expect((await request("PUT", url, { ...original, preferredVideoCodec: "invalid" })).statusCode).toBe(400);
+    expect((await request("PUT", url, { ...original, preferredVideoCodec: "h264" })).statusCode).toBe(200);
+    expect((await request("GET", url)).json().preferredVideoCodec).toBe("h264");
+    expect(await first()).toBe(releases[1]!.title);
+    expect(await runAutomaticAcquisition(kernel.container, decisions, jobs, kernel.bus, 20, undefined, quality)).toMatchObject({ grabbed: 1 });
+    expect(await jobs.list()).toMatchObject([{ title: releases[1]!.title }]);
+    expect((await request("PUT", url, original)).statusCode).toBe(200);
+    expect(await quality.read()).toEqual(original);
+  });
+
+  it("never swaps a named version for the preferred codec at the same resolution below cutoff", async () => {
+    releases = [release("1080p x264", "original")];
+    await complete(await grab(versionId));
+    const before = await catalog();
+    await quality.save({ ...defaultQualityConfiguration(), preferredVideoCodec: "hevc" });
+    releases = [release("1080p HEVC", "same")];
+    const result = await runUpgradeSearch(kernel.db, kernel.container, jobs, decisions, kernel.bus, quality, "codec-check");
+    expect(result.counts).toMatchObject({ searched: 1, grabbed: 0, failed: 0 });
+    expect(sequence).toBe(1);
+    expect(await catalog()).toEqual(before);
+  });
+
+  it("saves remux rules separately and applies the same source restriction on manual and automatic searches", async () => {
+    await movies().invoke("update-movie", { movieId, wantedVersionProfileIds: ["default"] });
+    const url = "/api/v1/quality";
+    const original = defaultQualityConfiguration();
+    const settings = { ...original, profiles: original.profiles.map(profile => ({ ...profile, remuxOnly: profile.name === "hd" })) };
+    releases = [release("1080p BluRay x264", "encode"), { ...release("1080p BluRay REMUX AVC", "disc"), sizeBytes: 32_000_000_000 }];
+    const search = async () => (await request("GET", `${path()}/releases`)).json().releases;
+    expect((await request("PUT", url, settings)).statusCode).toBe(200);
+    expect(await search()).toMatchObject([
+      { title: releases[1]!.title, accepted: true },
+      { title: releases[0]!.title, accepted: false, overridable: false, reasons: [{ code: "bluray_remux_required" }] },
+    ]);
+    const rules = { min: 0, preferred: 200, max: 250 };
+    const movie = { "1080p": rules, "2160p": rules };
+    const series = { ...movie, "1080p": { ...rules, max: 500 } };
+    const save = (max: number) => request("PUT", url, { ...settings, remuxSizes: { movie: { ...movie, "1080p": { ...rules, max } }, series } });
+    expect((await save(10)).statusCode).toBe(400);
+    expect((await save(250)).statusCode).toBe(200);
+    expect(await search()).toEqual(expect.arrayContaining([expect.objectContaining({ title: releases[1]!.title, accepted: false })]));
+    expect((await quality.effective(original.profiles[1]!, "series", 45)).remuxSizeDefinitions).toEqual(series);
+    expect((await save(400)).statusCode).toBe(200);
+    expect(await runAutomaticAcquisition(kernel.container, decisions, jobs, kernel.bus, 20, undefined, quality)).toMatchObject({ grabbed: 1 });
+    expect(await jobs.list()).toMatchObject([{ title: releases[1]!.title }]);
+    expect((await quality.read()).sizes).toEqual(original.sizes);
+  });
+
+  it("includes the codec and disc source in an automatic search result", async () => {
+    await movies().invoke("update-movie", { movieId, wantedVersionProfileIds: ["default"] });
+    releases = [release("1080p BluRay REMUX AVC", "disc")];
+    const response = await request("POST", `${path()}/auto-search`, { versionId: "default" });
+    expect(response.json().attempts).toMatchObject([{
+      outcome: "grabbed", release: { quality: "1080p", videoCodec: "h264", bluRayRemux: true },
+    }]);
+  });
+
   it("does not import a job removed while waiting for the library", async () => {
     const id = await grab();
     const [job] = await jobs.list();

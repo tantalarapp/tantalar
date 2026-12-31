@@ -1,4 +1,6 @@
+import type { PlaybackVersion } from "@tantalar/contracts";
 import { WEB_CAPABILITIES, type PlaybackPreferences, type PlayerCapabilities } from "../api";
+import type { RemuxLabelled } from "../components/RemuxTag";
 import { airplayPickerSupported, playsNativeHls } from "./engine";
 
 /** MIME probes for each codec name the server understands. A codec counts when any probe passes. */
@@ -147,3 +149,11 @@ export async function playbackCapabilities(preferences?: PlaybackPreferences, pl
     ...(playback ? { playback } : {}),
   };
 }
+
+/** The server adds the label of the file name to a version. */
+export const remuxVersion = (version: PlaybackVersion | Omit<PlaybackVersion, "directPlay"> | undefined): boolean =>
+  (version as RemuxLabelled | undefined)?.bluRayRemux === true;
+
+/** The detail of a version can name its codec already, for example "MKV · HEVC". */
+export const namesCodec = (version: Pick<PlaybackVersion, "detail" | "videoCodec">): boolean =>
+  Boolean(version.videoCodec && version.detail?.split(" · ").includes(version.videoCodec.toUpperCase()));

@@ -7,30 +7,29 @@ export type SizeField = keyof SizeRule;
 const fields = ["min", "preferred", "max"] as const;
 const fieldNames = { min: "minimum", preferred: "preferred", max: "maximum" } as const;
 const fieldTitles = { min: "Minimum", preferred: "Preferred", max: "Maximum" } as const;
-/** Snap points in GB at the reference runtime; the last track slot stands for no limit. */
-const sizePresetsGb = [0, 0.25, 0.5, 1, 2, 3, 5, 8, 10, 15, 20, 30, 40, 60, 80, 100];
-const labelledGb = new Set([0, 1, 5, 10, 20, 40, 100]);
-const limitSlot = sizePresetsGb.length;
+/** Snap points in GB at the reference runtime, and the ones with a label. One more track slot after the last point stands for no limit. */
+export interface SizeScale { readonly gb: readonly number[]; readonly labels: readonly number[] }
+const standardScale: SizeScale = { gb: [0, 0.25, 0.5, 1, 2, 3, 5, 8, 10, 15, 20, 30, 40, 60, 80, 100], labels: [0, 1, 5, 10, 20, 40, 100] };
 /** Server limit for any size, in MB per minute. */
 const sizeCap = 10000;
 
 /** Rules are stored in MB per minute; the view converts to GB at the reference runtime. */
 export const sizeFactor = (runtime: number) => runtime * 1048576 / 1_000_000_000;
 const roundGb = (mb: number, factor: number) => Number((mb * factor).toFixed(Number.isInteger(mb) ? 2 : 6));
-const formatSize = (field: SizeField, value: number | null, factor: number) =>
+export const formatSize = (field: SizeField, value: number | null, factor: number) =>
   value === null ? field === "max" ? "Unlimited" : "No target" : `${roundGb(value, factor)} GB`;
 
-function slotOf(gb: number, capGb: number) {
+function slotOf(gb: number, capGb: number, points: readonly number[]) {
   if (gb <= 0) return 0;
-  for (let i = 1; i < sizePresetsGb.length; i++) {
-    const below = sizePresetsGb[i - 1]!, above = sizePresetsGb[i]!;
+  for (let i = 1; i < points.length; i++) {
+    const below = points[i - 1]!, above = points[i]!;
     if (gb <= above) return i - 1 + (gb - below) / (above - below);
   }
-  const last = sizePresetsGb.length - 1, top = sizePresetsGb[last]!;
+  const last = points.length - 1, top = points[last]!;
   return last + 0.5 * Math.min(1, (gb - top) / Math.max(1, capGb - top));
 }
 /** Track position from 0 to 1; no target and unlimited sit at the right end. */
-const positionOf = (value: number | null, factor: number) => value === null ? 1 : slotOf(value * factor, sizeCap * factor) / limitSlot;
+const positionOf = (value: number | null, factor: number, scale: SizeScale) => value === null ? 1 : slotOf(value * factor, sizeCap * factor, scale.gb) / scale.gb.length;
 
 function bounds(field: SizeField, rule: SizeRule): [number, number | null] {
   if (field === "min") return [0, rule.preferred ?? rule.max];
@@ -39,10 +38,10 @@ function bounds(field: SizeField, rule: SizeRule): [number, number | null] {
 }
 
 /** Values a handle can snap to: GB presets inside its bounds plus the exact saved values, so nothing loses precision. */
-export function sizeStops(field: SizeField, rule: SizeRule, factor: number): Array<number | null> {
+export function sizeStops(field: SizeField, rule: SizeRule, factor: number, scale: SizeScale = standardScale): Array<number | null> {
   const [lower, upper] = bounds(field, rule);
   const value = rule[field];
-  const finite = [...new Set([...sizePresetsGb.map(gb => gb / factor), ...(value === null ? [] : [value]), lower, ...(upper === null ? [] : [upper])])]
+  const finite = [...new Set([...scale.gb.map(gb => gb / factor), ...(value === null ? [] : [value]), lower, ...(upper === null ? [] : [upper])])]
     .filter(n => n >= lower && (upper === null || n <= upper) && n <= sizeCap).sort((a, b) => a - b);
   return field === "min" ? finite : [...finite, null];
 }
@@ -64,16 +63,17 @@ export function parseSize(text: string, field: SizeField, rule: SizeRule, factor
   return { value };
 }
 
-const nearest = (stops: Array<number | null>, at: number, factor: number) =>
-  stops.reduce((best, stop) => Math.abs(positionOf(stop, factor) - at) < Math.abs(positionOf(best, factor) - at) ? stop : best, stops[0] ?? null);
+const nearest = (stops: Array<number | null>, at: number, position: (value: number | null) => number) =>
+  stops.reduce((best, stop) => Math.abs(position(stop) - at) < Math.abs(position(best) - at) ? stop : best, stops[0] ?? null);
 
 /** One size range for one quality: min and max are the ends of the bar, preferred is the dot between them. */
-export function QualitySizeRange({ label, rule, runtime, texts, setText, change }: {
-  label: string; rule: SizeRule; runtime: number;
+export function QualitySizeRange({ label, rule, runtime, scale = standardScale, texts, setText, change }: {
+  label: string; rule: SizeRule; runtime: number; scale?: SizeScale;
   texts: Partial<Record<SizeField, string>>; setText: (field: SizeField, text: string | undefined) => void;
   change: (rule: SizeRule) => void;
 }) {
   const factor = sizeFactor(runtime);
+  const position = (value: number | null) => positionOf(value, factor, scale);
   const rail = useRef<HTMLDivElement>(null);
   const thumbs = useRef<Partial<Record<SizeField, HTMLDivElement | null>>>({});
   const drag = useRef<{ pointer: number; x: number; field: SizeField | null; tied: SizeField[] } | null>(null);
@@ -106,12 +106,12 @@ export function QualitySizeRange({ label, rule, runtime, texts, setText, change 
     const box = rail.current!.getBoundingClientRect();
     return box.width ? Math.min(1, Math.max(0, (x - box.left) / box.width)) : 0;
   };
-  const moveTo = (field: SizeField, x: number) => set(field, nearest(sizeStops(field, rule, factor), fractionAt(x), factor));
+  const moveTo = (field: SizeField, x: number) => set(field, nearest(sizeStops(field, rule, factor, scale), fractionAt(x), position));
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || !event.isPrimary || !rail.current) return;
     const at = fractionAt(event.clientX), width = rail.current.getBoundingClientRect().width || 1;
-    const distance = (field: SizeField) => Math.abs(positionOf(rule[field], factor) - at) * width;
+    const distance = (field: SizeField) => Math.abs(position(rule[field]) - at) * width;
     const closest = Math.min(...fields.map(distance));
     // Handles at the same spot are chosen by the first movement: left takes the lower handle, right the upper one.
     const tied = fields.filter(field => distance(field) - closest <= 1);
@@ -141,28 +141,28 @@ export function QualitySizeRange({ label, rule, runtime, texts, setText, change 
     setActive(null);
   };
   const onKeyDown = (field: SizeField) => (event: KeyboardEvent<HTMLDivElement>) => {
-    const stops = sizeStops(field, rule, factor), index = Math.max(0, stops.indexOf(rule[field]));
+    const stops = sizeStops(field, rule, factor, scale), index = Math.max(0, stops.indexOf(rule[field]));
     const step = ({ ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -3, PageUp: 3, Home: -stops.length, End: stops.length } as Record<string, number>)[event.key];
     if (step === undefined) return;
     event.preventDefault();
     set(field, stops[Math.min(stops.length - 1, Math.max(0, index + step))] ?? null);
   };
 
-  const low = positionOf(rule.min, factor), high = positionOf(rule.max, factor);
+  const low = position(rule.min), high = position(rule.max);
   return <div className="quality-size-range" role="group" aria-label={`${label} size range`}>
     <div className="quality-size-track">
       <div ref={rail} className="quality-size-rail" data-testid="quality-size-rail" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}>
         <div className="quality-size-fill" style={{ left: `${low * 100}%`, width: `${(high - low) * 100}%` }} />
         {fields.map(field => {
-          const stops = sizeStops(field, rule, factor), text = formatSize(field, rule[field], factor);
+          const stops = sizeStops(field, rule, factor, scale), text = formatSize(field, rule[field], factor);
           return <div key={field} ref={node => { thumbs.current[field] = node; }} role="slider" tabIndex={0} className="quality-size-thumb" data-field={field}
-            data-empty={rule[field] === null || undefined} data-dragging={active === field || undefined} style={{ left: `${positionOf(rule[field], factor) * 100}%` }}
+            data-empty={rule[field] === null || undefined} data-dragging={active === field || undefined} style={{ left: `${position(rule[field]) * 100}%` }}
             aria-label={`${label} ${fieldNames[field]}`} aria-orientation="horizontal" aria-valuemin={0} aria-valuemax={Math.max(0, stops.length - 1)}
             aria-valuenow={Math.max(0, stops.indexOf(rule[field]))} aria-valuetext={text} title={`${fieldTitles[field]}: ${text}`} onKeyDown={onKeyDown(field)} />;
         })}
       </div>
       <div className="quality-size-scale" aria-hidden="true">
-        {sizePresetsGb.map((gb, slot) => <span key={gb} data-label={labelledGb.has(gb) || undefined} style={{ left: `${slot / limitSlot * 100}%` }}>{labelledGb.has(gb) ? gb : ""}</span>)}
+        {scale.gb.map((gb, slot) => <span key={gb} data-label={scale.labels.includes(gb) || undefined} style={{ left: `${slot / scale.gb.length * 100}%` }}>{scale.labels.includes(gb) ? gb : ""}</span>)}
         <span data-label style={{ left: "100%" }}>∞</span>
       </div>
     </div>

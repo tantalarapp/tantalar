@@ -4,7 +4,8 @@
  * features (for example Jellyfin MediaStreams) without a schema change.
  */
 import { execFile } from "node:child_process";
-import type { LibraryEntry } from "@tantalar/contracts";
+import { basename } from "node:path";
+import { detectVideoCodec, hasVideoCodecLabel, type LibraryEntry, type VideoCodecName } from "@tantalar/contracts";
 
 export type ProbedMedia = Pick<LibraryEntry, "videoCodec" | "audioCodec" | "audioTracks" | "height" | "bitrateKbps" | "hdr" | "hdrKind" | "durationMs" | "width" | "videoPixelFormat">;
 
@@ -379,11 +380,38 @@ export function probeMedia(filePath: string, command = "ffprobe"): Promise<Media
   });
 }
 
-/** Display the measured video class without changing automatic upgrade eligibility. */
-export function videoQuality(detail: MediaProbeDetail | undefined): string | undefined {
+/** The one video stream that is the picture of the file, or undefined when more than one can be. */
+function primaryVideo(detail: MediaProbeDetail | undefined): MediaProbeStream | undefined {
   const streams = detail?.streams.filter(stream => stream.type === "video") ?? [];
   const defaults = streams.filter(stream => stream.isDefault);
-  const primary = defaults.length === 1 ? defaults[0] : streams.length === 1 ? streams[0] : undefined;
+  return defaults.length === 1 ? defaults[0] : streams.length === 1 ? streams[0] : undefined;
+}
+
+/**
+ * The video format of a library file. A measured format always wins over the file name, also when it is
+ * one that Tantalar does not name here, such as AV1. The name counts only without a measurement.
+ * `imported` is the format that the release name of the import states. It counts only when the file name states none.
+ */
+export function fileVideoCodec(detail: MediaProbeDetail | undefined, path: string, imported?: VideoCodecName): VideoCodecName | undefined {
+  const measured = new Set(detail?.streams.flatMap(stream => stream.type === "video" && stream.codec ? [stream.codec] : []));
+  if (measured.size === 0) {
+    const name = basename(path);
+    return imported && !hasVideoCodecLabel(name) ? imported : detectVideoCodec(name);
+  }
+  const primary = primaryVideo(detail);
+  const codec = primary ? primary.codec : measured.size === 1 ? [...measured][0] : undefined;
+  return codec === "hevc" || codec === "h264" ? codec : undefined;
+}
+
+/** `videoCodecs` for a row that stands for several files: each known format one time. Without a known format, nothing. */
+export function videoCodecsOf(codecs: Iterable<VideoCodecName | undefined>): { videoCodecs?: VideoCodecName[] } {
+  const known = [...new Set(codecs)].filter(codec => codec !== undefined).sort();
+  return known.length ? { videoCodecs: known } : {};
+}
+
+/** Display the measured video class without changing automatic upgrade eligibility. */
+export function videoQuality(detail: MediaProbeDetail | undefined): string | undefined {
+  const primary = primaryVideo(detail);
   if (!primary?.height || !Number.isSafeInteger(primary.height) || primary.height < 1) return;
   const { width, height, isInterlaced } = primary;
   // A widescreen film can omit black bars. Recognise full-width encodes

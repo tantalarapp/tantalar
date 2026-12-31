@@ -39,6 +39,7 @@ import { buildServer } from "./http.js";
 import { registerMcpBridge } from "./mcp-bridge.js";
 import { configuredFfmpegCommand, verifyHardwareEncoders } from "./ffmpeg-command.js";
 import { catalogPath, catalogProbes } from "./catalog-probes.js";
+import { fileSources } from "./file-sources.js";
 import { CatalogRematch, rematchFile, rematchFinish, rematchSettle, scanBatchFull, showOf, type RematchFileDeps } from "./catalog-rematch.js";
 import { probeMedia, type MediaProbeDetail } from "./media-probe.js";
 import { type ServingDeps } from "./serving.js";
@@ -360,7 +361,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
 
   // Serving support shared by the Control serving routes (8790) and the
   // Jellyfin listener: one fail-closed grant resolver, one metadata service.
-  const movieMetadata = createMovieMetadataService(container, db);
+  const movieMetadata = createMovieMetadataService(container, db, fileId => probes.detail(fileId), fileId => sources.get(fileId));
   const enabledLibraries = keptSetting(db, async () => (await libraries.list()).filter((library) => library.enabled).map((library) => library.id));
   const keptAccess = keptSetting(db, async () => new Map<string, readonly string[]>());
   const readLibraryAccess = async (userId: string): Promise<readonly string[]> => {
@@ -392,7 +393,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     if (!item) throw new Error("artwork unavailable");
     return movieMetadata.itemArtwork(item.itemKey, variant, held);
   };
-  const listRevision = createListRevision(db, container);
+  const listRevision = createListRevision(db, container, () => probes.changes() + sources.changes());
   const invokeServing = createServingInvoke(container);
   const sharedServing = (): JellyfinServing | null => container.hasProviders(SERVING_CAPABILITY)
     ? {
@@ -406,6 +407,13 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     : null;
 
   const probes = catalogProbes(db, documents);
+  const holdsImport = async (path: string, sourceHash: string): Promise<boolean> => {
+    // Another importer can lack this operation. Then nothing proves the file.
+    try { return (await container.resolve(CapabilityNames.Importer).invoke("holds-import", { path, sourceHash }) as { holds?: unknown } | null)?.holds === true; }
+    catch { return false; }
+  };
+  const sources = fileSources(db, documents, holdsImport);
+  await sources.restore();
   let batchRestore = false;
   let scanSnapshots = false;
   const catalogEntry = (record: MediaCatalogRecord, library: LibraryRecord, saved = probes.get(record.fileId)): LibraryEntry => {
@@ -498,6 +506,8 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     const path = await catalogPath(library, record);
     const saved = await probes.read(record.fileId, path, true);
     if (!saved) return;
+    await sources.check(record.fileId, path, replaces);
+    if (mode === "scan") await sources.recover(record, path);
     // The film file can have taken the match of this extra since the scan read its row.
     if (mode === "scan" && !record.itemKey.startsWith("existing:") && movieExtra(path, library.rootPath)) {
       record = await mediaCatalog.get(record.fileId) ?? record;
@@ -544,6 +554,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
 
   const removeCatalogRecord = async (fileId: string): Promise<void> => {
     await probes.remove(fileId);
+    await sources.remove(fileId);
     if (!container.hasProviders(SERVING_CAPABILITY)) return;
     try {
       await container.resolve(SERVING_CAPABILITY).invoke("remove-entry", { fileId });
@@ -570,6 +581,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
       return batch.errors;
     },
     onScanEnd: async () => {
+      sources.scanEnded();
       if (scanSnapshots && container.hasProviders(SERVING_CAPABILITY)) {
         // The catalog and probes are already durable. A provider restart
         // during the final snapshot must not mask a file or validation error.
@@ -1018,7 +1030,8 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
         ops: {
           indexerSettings,
           probeDetail: probes.detail,
-          managedRevision: createManagedRevision(db, container, probes.changes),
+          importedSource: sources.get,
+          managedRevision: createManagedRevision(db, container, () => probes.changes() + sources.changes()),
           backups,
           pluginInstallations,
           scheduler,
@@ -1096,6 +1109,8 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
                 resolveSegmentPath,
                 resolveLibraryAccess,
                 enrichItems: movieMetadata.enrichFiles,
+                videoCodecs: movieMetadata.videoCodecs,
+                bluRayRemuxes: movieMetadata.bluRayRemuxes,
                 artwork,
                 seriesFiles: (fileIds) => catalogSeriesFiles(db, fileIds),
                 upcoming: (viewer, from) => upcomingReleases(db, container, viewer, from),
@@ -1550,6 +1565,11 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
       method: result.method,
       sourceHash: result.sourceHash,
     });
+    // The new file name can lack the source that the release name states. An earlier import proves the file only when it
+    // did not change since then. The import is complete without this record, and the next scan tries again.
+    try {
+      if (result.deduplicated !== true || await holdsImport(destinationPath, result.sourceHash)) await sources.imported(catalog.record, job.title);
+    } catch (err) { log.warn({ fileId: catalog.record.fileId, err }, "the source of an imported file was not recorded"); }
     await registerCatalogRecord(catalog.record, library);
     await container.resolve(kind === "movie"
       ? "dev.tantalar.capability.automation.movies"

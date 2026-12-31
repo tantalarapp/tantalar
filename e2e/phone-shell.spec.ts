@@ -58,14 +58,18 @@ for (const scheme of ["dark", "light"]) {
     });
     await page.setViewportSize({ width: 430, height: 900 });
     await signIn(page);
-    await check("home");
+    for (const width of [320, 360, 430]) {
+      await page.setViewportSize({ width, height: 900 });
+      await check("home-" + width);
+      await expect(page.getByTestId("open-control")).toBeInViewport({ ratio: 1 });
+    }
     await page.goto("/#/admin");
     await expect(page.getByTestId("control-overview-dashboard")).toBeVisible();
     await expect(page.getByTestId("activity-indicator")).toBeVisible();
     for (const width of [1280, 320, 390, 430]) {
       await page.setViewportSize({ width, height: 900 });
       await check("overview-" + width);
-      await expect(page.locator("header").getByText("Setup", { exact: true })).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId("back-to-media")).toBeInViewport({ ratio: 1 });
     }
     await page.getByRole("button", { name: "Navigation menu" }).click();
     const group = page.getByTestId("control-nav-acquisition");

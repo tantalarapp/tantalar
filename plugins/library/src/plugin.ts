@@ -1008,6 +1008,13 @@ const plugin: PluginDefinition = definePlugin({
             return { registered: true };
           });
         }
+        case "holds-import": {
+          // Does this file still have the bytes of that import? The answer needs no read: a hardlink keeps its identity, and
+          // the hash of a copy is known until the file changes. False also means that nothing proves it.
+          const path = String(payload.path ?? ""), hash = String(payload.sourceHash ?? "");
+          try { return { holds: hardlinkIdentity(sourceState(path)) === hash || hashCache.lookup(path) === hash }; }
+          catch { return { holds: false }; }
+        }
         case "rename-file": {
           const deadlineAt = performance.now() + recoveryWaitMs(payload.waitMs);
           if (payload.recovery) {

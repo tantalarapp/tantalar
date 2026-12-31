@@ -13,7 +13,7 @@
  */
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { normalizeIpAddress } from "@tantalar/config";
-import { seriesOfItemKey, trackInLanguage, type PlaybackNegotiation, type PlaybackVersion } from "@tantalar/contracts";
+import { seriesOfItemKey, trackInLanguage, type PlaybackNegotiation, type PlaybackVersion, type VideoCodecName } from "@tantalar/contracts";
 import { searchLibrary } from "./library-search.js";
 import { homeDiscovery, libraryTitles, representative, titleCard } from "./home-discovery.js";
 import { relatedTitles } from "./related-titles.js";
@@ -26,7 +26,8 @@ import { extname, resolve as pathResolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { createMovieMetadataService, TaggedImage } from "./movie-metadata.js";
 import { registerWatchSyncRoutes, type WatchSyncOptions } from "./watch-sync/routes.js";
-import type { MediaProbeDetail } from "./media-probe.js";
+import { remuxField } from "./file-sources.js";
+import { videoCodecsOf, type MediaProbeDetail } from "./media-probe.js";
 import { listMediaSubtitles, readSubtitleVtt, type SubtitleLocation } from "./media-subtitles.js";
 import type { UpcomingRelease } from "./upcoming.js";
 import { usageDay } from "./download-usage.js";
@@ -38,6 +39,10 @@ export interface ServingDeps {
   /** Cached ffprobe streams of a catalog file, for embedded text subtitles. */
   probeDetail?: (fileId: string) => MediaProbeDetail | undefined;
   versionNames?: () => Promise<Record<string, string>>;
+  /** The known video formats of catalog files: measured, or else from the file name. */
+  videoCodecs?: (fileIds: readonly string[]) => Promise<ReadonlyMap<string, VideoCodecName>>;
+  /** The catalog files that come from a Blu-ray remux, from the release name of the import or else from the file name. */
+  bluRayRemuxes?: (fileIds: readonly string[]) => Promise<ReadonlySet<string>>;
   enrichItems?: ReturnType<typeof createMovieMetadataService>["enrichItems"];
   /** `held` is the browser's If-None-Match header. */
   artwork?: (fileId: string, variant: "poster" | "backdrop" | "logo", held?: string) => Promise<TaggedImage>;
@@ -510,7 +515,9 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
       const lookups = own.map(representative);
       const versioned = new Set(own.flatMap(title => title.members).filter(row => (row.versionId ?? "default") !== "default").map(row => row.itemKey));
       const enriched = deps.enrichItems ? await deps.enrichItems(lookups, versioned, { includeEpisodes: false, incomplete }) : lookups;
-      return own.map((title, index) => ({ title, card: titleCard(title, enriched[index]!) }));
+      const files = own.flatMap(title => title.members.map(row => row.fileId));
+      const [codecs, remuxes] = await Promise.all([deps.videoCodecs?.(files), deps.bluRayRemuxes?.(files)]);
+      return own.map((title, index) => ({ title, card: titleCard(title, enriched[index]!, codecs, remuxes) }));
     });
     return { titles, cards };
   };
@@ -526,7 +533,7 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
       const { rows, fields, facets } = await keptLists.get(viewer.userId, revision, name, read);
       const shown = filterByWatched(filterByInitial(rows, query.filter_initial), query.filter_watched);
       // No page of the library shows these codes, so a search does not match them.
-      return { ...orderCollection(shown, query, fields, { index: true, filterOnly: ["kind", "libraryId"], fuzzy: true }), facets };
+      return { ...orderCollection(shown, query, fields, { index: true, filterOnly: ["kind", "libraryId", "videoCodec", "bluRayRemux"], fuzzy: true }), facets };
     });
     return { ...pageOf(ordered, query), collections: [], continueWatching: [] };
   };
@@ -633,7 +640,7 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
         const home = await keptLists.get(viewer.userId, revision, `discover ${day} ${inProgress?.map(entry => entry.fileId).join(" ")}`, async (incomplete) => {
           const all = await deps.invoke("browse", { userId: viewer.userId }) as { items: Array<{ fileId: string; itemKey: string; kind: string }>; continueWatching?: Array<{ fileId: string }> };
           return homeDiscovery(all.items, inProgress ?? all.continueWatching ?? [], {
-            userId: viewer.userId, day, seriesFiles: deps.seriesFiles, importedAt: deps.importedAt,
+            userId: viewer.userId, day, seriesFiles: deps.seriesFiles, importedAt: deps.importedAt, videoCodecs: deps.videoCodecs, bluRayRemuxes: deps.bluRayRemuxes,
             enrichItems: deps.enrichItems && ((rows, versioned, options) => deps.enrichItems!(rows, versioned, { ...options, incomplete })),
           });
         });
@@ -739,8 +746,12 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
         }
         const shown = new Map(rows.map(row => [row.fileId, row]));
         const answer = new Map([...picked.keys()].map(fileId => [fileId as unknown, shown.get(fileId)!]));
+        const cardFiles = cards.flatMap(({ title }) => title.members.map(row => row.fileId));
+        const [codecs, remuxes] = cardFiles.length
+          ? await Promise.all([deps.videoCodecs?.(cardFiles), deps.bluRayRemuxes?.(cardFiles)])
+          : [];
         for (const { title, savedAs } of cards) {
-          const card = titleCard(title, shown.get(representative(title).fileId)!);
+          const card = titleCard(title, shown.get(representative(title).fileId)!, codecs, remuxes);
           answer.set(card.fileId, { ...card, savedAs });
         }
         return { items: [...answer.values()], collections: [], continueWatching: [] };
@@ -816,13 +827,27 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
       return explorerPage(viewer, request.query, "files", async (incomplete) => {
         // A second copy of a film has the same title and version as the first file. The player
         // chooses between such files itself, so one card stands for them. Each version keeps its card.
-        const cards = new Set<string>();
+        const cards = new Map<string, string[]>();
+        const copies = new Map<string, string[]>();
         const items = (await browse()).items.filter(item => {
           if (item.kind !== "movie") return true;
           const card = JSON.stringify([item.libraryId, item.itemKey, item.versionId ?? "default"]);
-          return !cards.has(card) && cards.add(card);
+          const files = cards.get(card);
+          if (files) { files.push(item.fileId); copies.set(files[0]!, files); return false; }
+          cards.set(card, [item.fileId]);
+          return true;
         });
-        const rows = (deps.enrichItems ? await deps.enrichItems(items, undefined, { incomplete }) : items) as Row[];
+        const [enriched, codecs, remuxes] = await Promise.all([
+          (deps.enrichItems ? deps.enrichItems(items, undefined, { incomplete }) : items) as Promise<Row[]> | Row[],
+          copies.size ? deps.videoCodecs?.([...copies.values()].flat()) : undefined,
+          copies.size ? deps.bluRayRemuxes?.([...copies.values()].flat()) : undefined,
+        ]);
+        const rows = enriched.map(row => {
+          const files = copies.get(String(row.fileId));
+          if (!files) return row;
+          const { videoCodec: _one, bluRayRemux: _source, ...card } = row;
+          return { ...card, ...videoCodecsOf(files.map(fileId => codecs?.get(fileId))), ...remuxField(files.some(fileId => remuxes?.has(fileId))) };
+        });
         return { rows, fields: { ...mediaCollectionFields, libraryId: item => item.libraryId }, facets: collectionFacets(rows, mediaCollectionFields) };
       });
     }, reply);
@@ -903,15 +928,19 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
     );
   });
 
-  /** Files that still have the same name also get their folder, or else their file name. */
-  const nameVersions = async <T extends Omit<PlaybackVersion, "directPlay">>(versions: readonly T[]): Promise<T[]> => {
+  /** Add the video format and the Blu-ray remux source of each file. Files that still have the same name also get their folder, or else their file name. */
+  const nameVersions = async <T extends Omit<PlaybackVersion, "directPlay">>(listed: readonly T[]): Promise<T[]> => {
+    const fileIds = listed.map(version => version.fileId);
+    const [codecs, remuxes] = await Promise.all([deps.videoCodecs?.(fileIds), deps.bluRayRemuxes?.(fileIds)]);
+    const versions = listed.map(version => ({ ...version, ...(codecs?.has(version.fileId) ? { videoCodec: codecs.get(version.fileId) } : {}),
+      ...remuxField(remuxes?.has(version.fileId)) }));
     const groups = new Map<string, T[]>();
     for (const version of versions) {
       const name = JSON.stringify([version.profileName, version.quality, version.detail]);
       groups.set(name, [...groups.get(name) ?? [], version]);
     }
     const twins = [...groups.values()].filter(group => group.length > 1);
-    if (!twins.length) return [...versions];
+    if (!twins.length) return versions;
     const files = await deps.seriesFiles?.(twins.flat().map(version => version.fileId));
     const details = new Map<string, string>();
     for (const group of twins) {

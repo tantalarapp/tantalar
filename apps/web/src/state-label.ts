@@ -5,12 +5,22 @@ export function stateLabel(value: unknown): string {
   return words ? words[0]!.toUpperCase() + words.slice(1) : "—";
 }
 
-export function labelKind(field: string): "type" | "quality" | "state" | null {
+export function labelKind(field: string): "type" | "quality" | "state" | "codec" | "remux" | null {
   const key = field.replace(/[^a-z]/gi, "").toLowerCase();
   if (["kind", "type", "mediatype"].includes(key)) return "type";
   if (["quality", "qualityprofile"].includes(key)) return "quality";
   if (["state", "status", "acquisitionstate"].includes(key)) return "state";
+  if (key === "videocodec") return "codec";
+  if (key === "blurayremux") return "remux";
   return null;
+}
+
+/** The one name of this label. A filter sends the value "true". */
+export const REMUX_LABEL = "Blu-ray Remux";
+
+/** Short name of a video codec, or null for a value without one, such as "unknown". */
+export function codecLabel(value: unknown): string | null {
+  return ({ hevc: "HEVC", h264: "H.264", av1: "AV1", vp9: "VP9", vp8: "VP8" } as Record<string, string>)[String(value ?? "")] ?? null;
 }
 
 /** Display aliases only. Queries and actions continue to use the original value. */
@@ -22,6 +32,8 @@ export function metadataLabel(field: string, value: unknown): string {
     case "type": return ({ movie: "Movie", movies: "Movie", film: "Movie", films: "Movie", tv: "Series", tvshow: "Series", tvshows: "Series", television: "Series", show: "Series", series: "Series", episode: "Episode", mixed: "Mixed", nzb: "Usenet", usenet: "Usenet", torrent: "Torrent" } as Record<string, string>)[key] ?? stateLabel(text);
     case "quality": return ({ sd: "SD", hd: "HD", fullhd: "Full HD", fhd: "Full HD", uhd: "UHD", ultrahd: "UHD", "4k": "UHD", any: "Any quality", unknown: "Unknown" } as Record<string, string>)[key] ?? (/^(480|576|720|1080|1440|2160|4320)p?$/i.test(text) ? `${parseInt(text, 10)}p` : text);
     case "state": return stateLabel(text);
+    case "codec": return codecLabel(text) ?? text;
+    case "remux": return text === "true" ? REMUX_LABEL : text;
     default: return text;
   }
 }

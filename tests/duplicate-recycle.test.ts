@@ -102,8 +102,8 @@ describe("duplicate recycle", () => {
 
   it("recycles an additional matched copy and keeps the primary file", async () => {
     const movieId = await movie("Copy Keeper");
-    const installed = await file("Copy Keeper (2026) 2160p.mkv", movieId);
-    const copy = await file("Copy Keeper (2026) Remux.mkv", movieId);
+    const installed = await file("Copy Keeper (2026) 2160p x264.mkv", movieId);
+    const copy = await file("Copy Keeper (2026) BluRay Remux HEVC.mkv", movieId);
     await acquire(movieId, installed);
     await refused(installed.fileId, /primary file/, copy.fileId);
     await refused(installed.fileId, /primary file|No related copy/);
@@ -115,7 +115,12 @@ describe("duplicate recycle", () => {
     })).status).toBe(409);
     const { status, body } = await preview(copy.fileId);
     expect(status).toBe(200);
-    expect(body).toMatchObject({ reason: "item", keep: { fileId: installed.fileId }, canSwap: false });
+    expect(body).toMatchObject({
+      reason: "item", canSwap: false,
+      keep: { fileId: installed.fileId, videoCodec: "h264" },
+      remove: { fileId: copy.fileId, videoCodec: "hevc", bluRayRemux: true },
+    });
+    expect(body.keep).not.toHaveProperty("bluRayRemux");
     const done = await post("catalog/duplicates/recycle", { fileId: copy.fileId, keepFileId: installed.fileId, token: body.token });
     expect(done.status).toBe(200);
     expect(await catalog.get(installed.fileId)).toBeTruthy();

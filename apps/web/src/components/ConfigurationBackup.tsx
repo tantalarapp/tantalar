@@ -118,6 +118,11 @@ export function ConfigurationBackup() {
       <TextInput label="Server backup path" value={restorePath} onChange={event => setRestorePath(event.currentTarget.value)} placeholder="/data/backups/tantalar-config-….json" />
       <Group><Button variant="default" disabled={busy || !restorePath.trim()} onClick={() => setConfirmRestore(true)}>Validate and restore</Button></Group>
     </Stack></Disclosure>
+    <Stack gap="sm">
+      <Title order={2}>Setup</Title>
+      <Text size="sm">Go through the first setup steps again to check or change your account, theme, libraries, downloads and metadata.</Text>
+      <Group><Button component="a" href="#/setup" variant="default">Open setup</Button></Group>
+    </Stack>
     <ConfirmDialog opened={confirmRestore} title="Restore this server backup?" confirmLabel="Validate and restore" onCancel={() => setConfirmRestore(false)}
       onConfirm={() => { setConfirmRestore(false); void run(async () => (await api.restore(restorePath.trim())).note); }}>
       {CONSEQUENCE}

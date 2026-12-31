@@ -114,10 +114,6 @@ button:focus-visible,
   color: var(--tantalar-color-text, #eef0f6);
 }
 
-.tantalar-back-to-media__compact {
-  display: none;
-}
-
 .tantalar-brand {
   display: flex;
   align-items: center;
@@ -392,16 +388,6 @@ button:focus-visible,
 
   .tantalar-activity-poster {
     width: 40px;
-  }
-}
-
-@media (max-width: 35.99em) {
-  .tantalar-back-to-media__full {
-    display: none;
-  }
-
-  .tantalar-back-to-media__compact {
-    display: inline;
   }
 }
 

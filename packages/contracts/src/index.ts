@@ -1009,6 +1009,11 @@ export interface QualityProfile {
   readonly preferProperRepack?: boolean;
   readonly upgradeAllowed?: boolean;
   readonly cutoff?: string;
+  /** Global tie-breaker for otherwise comparable releases. */
+  readonly preferredVideoCodec?: VideoCodecName;
+  /** Require explicit Blu-ray remux evidence in the release name. */
+  readonly remuxOnly?: boolean;
+  readonly remuxSizeDefinitions?: QualityProfile["sizeDefinitions"];
   readonly sizeDefinitions?: Readonly<Record<string, { min: number; preferred: number | null; max: number | null }>>;
   /** Effective runtime supplied by the managed-media context, not by a release. */
   readonly runtimeMinutes?: number;
@@ -1054,6 +1059,7 @@ export type ComparisonReason =
   | "size_exceeds_limit"
   | "size_below_minimum"
   | "runtime_unknown"
+  | "bluray_remux_required"
   | "not_quality_upgrade"
   | "seeders_below_minimum"
   | "seeders_not_reported"
@@ -1087,6 +1093,47 @@ export function parseQualityLabel(title: string): string {
   const qualities = ["2160p", "1080p", "720p", "480p"];
   for (const q of qualities) if (t.includes(q)) return q;
   return "unknown";
+}
+
+/** The video formats that Tantalar names. x265 and x264 are encoders of these formats, not formats of their own. */
+export type VideoCodecName = "hevc" | "h264";
+
+// Audio channels can come directly before, as in 5.1x264. A number of bits can follow directly, as in HEVC10.
+const HEVC_NAME = /(?:(?<![\p{L}\p{N}])|(?<=\d\.\d))(?:hevc|h[ ._-]?265|x[ ._-]?265|hvc1|hev1)(?:(?:8|10|12)(?:bits?)?)?(?![\p{L}\p{N}])/iu;
+const H264_NAME = /(?:(?<![\p{L}\p{N}])|(?<=\d\.\d))(?:avc1?|h[ ._-]?264|x[ ._-]?264)(?:(?:8|10)(?:bits?)?)?(?![\p{L}\p{N}])/iu;
+const OTHER_CODEC_NAME = /(?<![\p{L}\p{N}])(?:av1|vp[89]|vc[ ._-]?1|h[ ._-]?26[36]|vvc|x[ ._-]?266|mpeg[ ._-]?2|xvid|divx)(?![\p{L}\p{N}])/iu;
+
+/**
+ * The video format that a release name or a file name states: HEVC, H.265 and x265 give "hevc"; AVC, H.264 and x264
+ * give "h264". A name without a format, or with more than one, gives undefined. A resolution or a source proves no format.
+ */
+export function detectVideoCodec(name: string): VideoCodecName | undefined {
+  const hevc = HEVC_NAME.test(name), h264 = H264_NAME.test(name);
+  if (hevc === h264 || OTHER_CODEC_NAME.test(name)) return undefined;
+  return hevc ? "hevc" : "h264";
+}
+
+/** Also true when a conflicting label prevents a reliable choice for a file name. */
+export function hasAvcOrHevcLabel(name: string): boolean {
+  return HEVC_NAME.test(name) || H264_NAME.test(name);
+}
+
+/** Any explicit video format prevents a fallback to an older release name. */
+export function hasVideoCodecLabel(name: string): boolean {
+  return hasAvcOrHevcLabel(name) || OTHER_CODEC_NAME.test(name);
+}
+
+/** A source label, not a measurement. Neither a codec nor a resolution proves disc origin. */
+export function isBlurayRemux(name: string): boolean {
+  const clean = name.replace(/[._\s-]+/g, " ");
+  // Ignore a title before its year or episode number, but keep a later reissue year.
+  const start = clean.search(/\b(?:(?:19|20)\d\d|S\d{1,3}E\d{1,4}|\d{3,4}p)\b/i);
+  const words = start < 0 || /^\d{3,4}p\b/i.test(clean.slice(start)) ? clean : clean.slice(start);
+  if (/\b(?:web ?(?:dl|rip|remux)|(?:blu ?ray|bd|br|dvd) ?rip|hdtv|dvd|(?:re ?|b[dr] ?)?encoded?|cam|hdcam|telesync|hdts)\b/i.test(words)) return false;
+  // A standalone "Web" before the resolution can be an episode title.
+  if (/\bweb\b/i.test(words.slice(Math.max(0, words.search(/\b\d{3,4}p\b/i))))) return false;
+  return /\b(?:blu ?ray|(?:uhd ?)?bd) ?remux\b/i.test(words)
+    || (/\bblu ?ray\b/i.test(words) && /\bremux\b/i.test(words));
 }
 
 const FILE_RESOLUTION = /(?<![a-z0-9])(2160|1080|720|480)p(?![a-z0-9])/g;
@@ -1598,6 +1645,10 @@ export interface PlaybackVersion {
   readonly detail?: string;
   /** The file has an HDR picture. */
   readonly hdr?: boolean;
+  /** Measured in the file, or else from its name or the release name of its import. Absent for another format and when it is not known. */
+  readonly videoCodec?: VideoCodecName;
+  /** The release or the file name says Blu-ray remux. Absent when nothing says so. */
+  readonly bluRayRemux?: boolean;
   readonly directPlay: boolean;
 }
 

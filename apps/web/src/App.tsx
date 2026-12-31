@@ -631,7 +631,6 @@ function ProductApp() {
             onBack={accountReturn.current ? () => { window.location.hash = accountReturn.current!; } : undefined}
             onThemes={isAdmin ? () => navigate({ name: "admin", area: "system", child: "appearance" }) : undefined}
             onNotifications={openNotifications}
-            onControl={isAdmin && !isControl ? () => navigate({ name: "admin", area: "overview" }) : undefined}
             onSignOut={() => setSignOutOpen(true)}
           />
         ) : null;
@@ -762,12 +761,17 @@ function ProductApp() {
             <Group gap="xs" wrap="nowrap">
               {isControl ? <ActivityIndicator playbackPage={route.name === "admin" && route.area === "playback"} /> : <MediaActivityIndicator isAdmin={isAdmin} />}
               {isControl && mediaEnabled ? (
-                <Button aria-label="Back to Media" variant="subtle" size="compact-sm" data-testid="back-to-media" onClick={() => navigate({ name: "home" })}>
-                  <span className="tantalar-back-to-media__full">Back to Media</span>
-                  <span className="tantalar-back-to-media__compact" aria-hidden="true">Media</span>
-                </Button>
+                <ActionIcon variant="subtle" size="lg" className="tantalar-surface-switch" aria-label="Back to Media" title="Back to Media" data-testid="back-to-media"
+                  onClick={() => navigate({ name: "home" })}>
+                  <IconPlayRectangleFill className="tantalar-nav-icon" aria-hidden="true" />
+                </ActionIcon>
               ) : null}
-              {isControl ? <Button variant="subtle" size="compact-sm" onClick={() => navigate({ name: "setup" })}>Setup</Button> : null}
+              {!isControl && isAdmin ? (
+                <ActionIcon variant="subtle" size="lg" className="tantalar-surface-switch" aria-label="Open Control" title="Open Control" data-testid="open-control"
+                  onClick={() => navigate({ name: "admin", area: "overview" })}>
+                  <IconGearshapeFill className="tantalar-nav-icon" aria-hidden="true" />
+                </ActionIcon>
+              ) : null}
             </Group>
           </Group>
           </AppShell.Header>
@@ -811,7 +815,6 @@ function ProductApp() {
           <div
             className="tantalar-navigation-footer tantalar-account-footer"
             data-collapsed={railCollapsed || undefined}
-            data-actions={!isControl && isAdmin ? 4 : 3}
           >
             <button
               type="button"
@@ -843,12 +846,6 @@ function ProductApp() {
             >{isControl
               ? <IconBell className="tantalar-nav-icon" fill="currentColor" aria-hidden="true" />
               : <IconBellFill className="tantalar-nav-icon" aria-hidden="true" />}</ActionIcon>
-            {!isControl && isAdmin ? (
-              <ActionIcon variant="subtle" size="lg" aria-label="Open Control" title="Open Control" data-testid="nav-open-control"
-                onClick={() => navigate({ name: "admin", area: "overview" })}>
-                <IconGearshapeFill className="tantalar-nav-icon" aria-hidden="true" />
-              </ActionIcon>
-            ) : null}
             <ActionIcon variant="subtle" size="lg" aria-label="Sign out" title="Sign out" onClick={() => setSignOutOpen(true)}>
               {isControl
                 ? <IconRectanglePortraitAndArrowRight className="tantalar-nav-icon" aria-hidden="true" />

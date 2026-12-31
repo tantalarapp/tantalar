@@ -15,3 +15,7 @@
   .tantalar-library-search:not([data-overlay]) { margin-inline-start: auto; }
   .tantalar-library-search .tantalar-global-search__panel { bottom: auto; height: calc(100dvh - 64px); }
 }
+/* Narrow phones: the logo stays, and the surface name makes room for the switch to Control. */
+@media (max-width: 23.99em) {
+  .tantalar-shell-header:has(.tantalar-library-search):has(.tantalar-surface-switch) .tantalar-surface-name { display: none; }
+}

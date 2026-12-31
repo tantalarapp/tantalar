@@ -27,6 +27,12 @@ it("shows saved daily settings and persists an operator's changes", async () => 
   await waitFor(() => expect(mock.updateBackupSettings).toHaveBeenCalledWith({ directory: "/data/backups", retention: 7, enabled: false, schedule: "every 48h" }));
 });
 
+it("links to the setup steps", async () => {
+  mount(<ConfigurationBackup />);
+  expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Open setup" }).getAttribute("href")).toBe("#/setup");
+});
+
 it("validates an uploaded file and shows a persistent restart requirement", async () => {
   mount(<ConfigurationImport />);
   await screen.findByLabelText("Configuration file");

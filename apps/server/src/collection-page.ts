@@ -170,6 +170,9 @@ export const mediaCollectionFields: Record<string, (item: Record<string, unknown
   directors: item => (item.metadataSnapshot as Record<string, unknown> | undefined)?.directors,
   genres: item => (item.metadataSnapshot as Record<string, unknown> | undefined)?.genres,
   qualityProfile: item => item.qualityProfile,
+  // A row for several files has a list. A caller puts this field and the next one in `filterOnly`, because the values are not words of a title.
+  videoCodec: item => item.videoCodecs ?? item.videoCodec,
+  bluRayRemux: item => item.bluRayRemux,
 };
 export function collectionFacets<T>(items: readonly T[], fields: Record<string, (item: T) => unknown>) {
   const out: Record<string, string[]> = {};
