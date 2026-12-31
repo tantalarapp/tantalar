@@ -26,6 +26,8 @@ import {
   Title,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
+import { show } from "../notifications";
+import { indexerTestFailure, usenetTestFailure } from "../connection-test";
 import { describeAllowance, REQUEST_LIMITS, requestLimitsToSave, savedRequestLimits, type RequestLimitFields } from "./indexer-limits";
 import { api, type ApiError, type DestinationChoice, type IndexerRecord, type LibraryItem, type ManagedIdentity, type ManagedMediaItem, type ManagedMediaPolicy, type MediaSearchCandidate, type PlaybackPolicy, type SiteFileSummary, type SiteFileValues, type UsenetServerConfig, type UsenetServerWrite, type VpnStatus, type WantedLedgerItem } from "../api";
 import { MovieVersionSelect } from "../components/MovieVersionSelect";
@@ -178,7 +180,13 @@ export function IndexersPanel() {
   const [busy, setBusy] = useState(false);
   const [workingIndexer, setWorkingIndexer] = useState<string | null>(null);
   const [notice, setNotice] = useState<IndexerNotice | null>(null);
-  const [testResult, setTestResult] = useState<Awaited<ReturnType<typeof api.testIndexer>> | null>(null);
+  const [testResult, setTestResult] = useState<{ id: string; editor: boolean; failure?: string; result?: Awaited<ReturnType<typeof api.testIndexer>> } | null>(null);
+  const testRevision = useRef(0);
+  const clearTest = () => {
+    if (testResult) setNotice(null);
+    testRevision.current++;
+    setTestResult(null);
+  };
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [site, setSite] = useState<SiteFileSummary | null>(null);
   const [siteError, setSiteError] = useState<string | null>(null);
@@ -207,7 +215,7 @@ export function IndexersPanel() {
   const resetEditor = () => {
     setShowForm(false);
     setEditing(null);
-    setTestResult(null);
+    clearTest();
     setConfirmDelete(false);
   };
 
@@ -220,7 +228,7 @@ export function IndexersPanel() {
     setForm(NEW_INDEXER);
     setSite(null);
     setSiteError(null);
-    setTestResult(null);
+    clearTest();
     setConfirmDelete(false);
     setShowForm(true);
   };
@@ -247,13 +255,15 @@ export function IndexersPanel() {
     });
     setSite(indexer.site ?? null);
     setSiteError(null);
-    setTestResult(null);
+    clearTest();
     setConfirmDelete(false);
     setShowForm(true);
   };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (busy || workingIndexer) return;
+    clearTest();
     setBusy(true);
     setNotice(null);
     try {
@@ -290,22 +300,63 @@ export function IndexersPanel() {
     }
   };
 
-  const runTest = (indexer: IndexerRecord, showDetails = false) => {
+  const runTest = async (indexer: IndexerRecord, editor = false) => {
+    if (busy || workingIndexer) return;
+    const revision = ++testRevision.current;
     setNotice(null);
-    if (showDetails) setTestResult(null);
+    setTestResult({ id: indexer.id, editor });
     setWorkingIndexer(`test:${indexer.id}`);
-    void api.testIndexer(indexer.id)
-      .then((result) => {
-        if (showDetails) setTestResult(result);
-        setNotice({
-          tone: result.ok ? "success" : "error",
-          message: result.ok
-            ? `${indexer.name} is reachable.`
-            : `${indexer.name} could not be reached: ${result.detail ?? result.code ?? "Connection test failed."}`,
-        });
-      })
-      .catch((error: Error) => setNotice({ tone: "error", message: `Could not test ${indexer.name}: ${error.message}` }))
-      .finally(() => setWorkingIndexer(null));
+    let result: Awaited<ReturnType<typeof api.testIndexer>>;
+    let failure: string | undefined;
+    try {
+      result = await api.testIndexer(indexer.id);
+      if (result?.ok !== true) {
+        failure = indexerTestFailure(indexer.name, result);
+        result = { ok: false };
+      }
+    } catch (error) {
+      result = { ok: false };
+      failure = indexerTestFailure(indexer.name, error);
+    }
+    setWorkingIndexer(null);
+    if (revision !== testRevision.current) return;
+    setTestResult({ id: indexer.id, editor, result, failure });
+    if (failure) show({ key: `indexer-test:${indexer.id}`, title: "Indexers", severity: "error", message: failure, inline: true });
+    if (result.ok) setNotice({ tone: "success", message: `${indexer.name} is reachable.` });
+  };
+
+  const testFeedback = (indexer: IndexerRecord, editor = false) => {
+    const current = testResult?.id === indexer.id && testResult.editor === editor ? testResult : null;
+    // Closing the editor discards the reply. The saved probe still uses the provider's request budget.
+    const finishing = !editor && !testResult && workingIndexer === `test:${indexer.id}`;
+    const result = current?.result;
+    const modes = Array.isArray(result?.searchModes)
+      ? result.searchModes.filter(mode => ["search", "movie-search", "tv-search"].includes(mode)) : [];
+    const message = finishing ? "Finishing the saved settings test…"
+      : !current ? null
+      : !result ? (editor ? "Testing saved settings…" : "Testing connection…")
+      : result.ok ? (editor ? "Saved settings work." : "Connection successful.") : null;
+    const Icon = !result ? null : result.ok ? IconCheckmarkCircle : IconXmarkCircle;
+    const tone = !result ? (message ? "pending" : undefined) : result.ok ? "success" : "error";
+    return (
+      <div className="tantalar-pane-result" data-tone={tone}
+        style={{ position: tone ? undefined : "absolute", width: 0, minWidth: tone ? "100%" : 0, whiteSpace: "normal" }}>
+        {Icon ? <Icon className="tantalar-pane-result__icon" aria-hidden="true" /> : null}
+        <span role="status" aria-atomic="true">
+          {message}
+          {result?.ok && (!indexer.enabled || indexer.searchModes?.automatic === false)
+            ? " Automatic searches are off."
+            : result?.ok && indexer.allowance?.reason ? " A test does not end a search pause." : null}
+          {editor && result?.ok ? (
+            <Text component="span" display="block" size="xs" c="dimmed">
+              {modes.length ? `Search types: ${modes.join(", ")}. ` : null}
+              {Number.isInteger(result.categoryCount) ? `Categories: ${result.categoryCount}` : null}
+            </Text>
+          ) : null}
+        </span>
+        {current?.failure ? <span role="alert">{current.failure}</span> : null}
+      </div>
+    );
   };
 
   const remove = async () => {
@@ -336,7 +387,7 @@ export function IndexersPanel() {
       {indexers.length > 0 ? (
         <Group justify="space-between" align="center">
           <Text size="sm" c="dimmed">{indexers.length} {indexers.length === 1 ? "indexer" : "indexers"}</Text>
-          <Button onClick={openNew}>Add indexer</Button>
+          <Button disabled={busy || workingIndexer !== null} onClick={openNew}>Add indexer</Button>
         </Group>
       ) : null}
 
@@ -347,7 +398,7 @@ export function IndexersPanel() {
         closeLabel="Close indexer editor"
         title={editing ? `Edit ${editing.name}` : "Add indexer"}
       >
-        <form aria-label={editing ? "Edit indexer" : "Add indexer"} onSubmit={(event) => void submit(event)}>
+        <form onChange={() => { if (testResult?.result) clearTest(); }} aria-label={editing ? "Edit indexer" : "Add indexer"} onSubmit={(event) => void submit(event)}>
           <Stack gap="sm">
             <NativeSelect
               label="Protocol"
@@ -434,27 +485,24 @@ export function IndexersPanel() {
               </Stack>
             </Disclosure>
 
-            {testResult ? (
-              testResult.ok ? <Text size="xs" c="dimmed">Search types: {testResult.searchModes?.join(", ") || "not reported"} · Categories: {testResult.categoryCount ?? 0}</Text> : null
-            ) : null}
-
             <PaneFooter justify="space-between">
+              {editing ? testFeedback(indexers.find(item => item.id === editing.id) ?? editing, true) : null}
               {editing ? (
-                <Button color="red" variant="subtle" disabled={busy} onClick={() => setConfirmDelete(true)}>Remove</Button>
-              ) : <span />}
-              <Group gap="xs">
-                {editing ? (
+                <Group w="100%" justify="space-between" gap="xs">
                   <Button
                     variant="default"
                     loading={workingIndexer === `test:${editing.id}`}
                     disabled={busy || workingIndexer !== null}
-                    onClick={() => runTest(editing, true)}
+                    onClick={() => void runTest(editing, true)}
                   >
                     Test saved settings
                   </Button>
-                ) : null}
+                  <Button color="red" variant="subtle" disabled={busy || workingIndexer !== null} onClick={() => setConfirmDelete(true)}>Remove</Button>
+                </Group>
+              ) : null}
+              <Group gap="xs" justify="flex-end" w="100%">
                 <Button variant="default" disabled={busy} onClick={closeEditor}>Cancel</Button>
-                <Button type="submit" loading={busy} disabled={readingSite || (form.protocol === "site" && !site)}>Save indexer</Button>
+                <Button type="submit" loading={busy} disabled={workingIndexer !== null || readingSite || (form.protocol === "site" && !site)}>Save indexer</Button>
               </Group>
             </PaneFooter>
           </Stack>
@@ -487,25 +535,27 @@ export function IndexersPanel() {
             accessorFn: (indexer: IndexerRecord) => describeAllowance(indexer)?.text,
             cell: ({ row }: { row: { original: IndexerRecord } }) => { const state = describeAllowance(row.original); return state ? <span className="tantalar-indexer-allowance" data-tone={state.tone}>{state.text}</span> : null; },
           }] : []),
-          { id: "actions", header: "Actions", enableHiding: false, size: 280, cell: ({ row }) => { const indexer = row.original; return (                <Group gap="sm">
+          { id: "actions", header: "Actions", enableHiding: false, size: 280, cell: ({ row }) => { const indexer = row.original; return (
+                <Group gap="sm">
                   <Button
                     variant="default"
-                    size="compact-sm"
+                    size="compact-sm" mih={wide ? undefined : 40}
                     loading={workingIndexer === `test:${indexer.id}`}
-                    disabled={workingIndexer !== null}
-                    onClick={() => runTest(indexer)}
+                    disabled={busy || workingIndexer !== null}
+                    onClick={() => void runTest(indexer)}
                   >
                     Test
                   </Button>
-                  <Button variant="default" size="compact-sm" disabled={workingIndexer !== null} onClick={() => openEdit(indexer)}>
+                  <Button variant="default" size="compact-sm" mih={wide ? undefined : 40} disabled={busy || workingIndexer !== null} onClick={() => openEdit(indexer)}>
                     Edit
                   </Button>
                   <Switch
                     label="Enabled"
                     checked={indexer.enabled}
-                    disabled={workingIndexer !== null}
+                    disabled={busy || workingIndexer !== null}
                     onChange={(event) => {
                       const enabled = event.currentTarget.checked;
+                      clearTest();
                       setNotice(null);
                       setWorkingIndexer(`enabled:${indexer.id}`);
                       void api.setIndexerEnabled(indexer.id, event.currentTarget.checked)
@@ -517,6 +567,7 @@ export function IndexersPanel() {
                         .finally(() => setWorkingIndexer(null));
                     }}
                   />
+                  {testFeedback(indexer)}
                 </Group>); } },
         ]}
       />}
@@ -627,31 +678,20 @@ function sentence(text: string) {
   return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
 }
 
-function replyText(reply: { error?: unknown; message?: unknown }) {
-  for (const value of [reply.error, reply.message]) {
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  return undefined;
-}
-
 /**
  * The editor's test or save result. It sits in the pinned footer beside the
- * buttons, so it stays in view while the form scrolls. The live region stays
- * mounted, so screen readers announce each new result.
+ * buttons, so it stays in view while the form scrolls. The status region stays
+ * mounted, so screen readers announce progress and success. A failure is an alert.
  */
 function PaneResultLine({ result }: { readonly result: PaneResult | null }) {
   const Icon = result?.tone === "success" ? IconCheckmarkCircle : result?.tone === "error" ? IconXmarkCircle : null;
+  const failed = result?.tone === "error";
   return (
-    <p
-      className="tantalar-pane-result"
-      data-testid="usenet-pane-result"
-      data-tone={result?.tone}
-      role="status"
-      aria-live={result?.tone === "error" ? "assertive" : "polite"}
-      aria-atomic="true"
-    >
-      {result ? <>{Icon ? <Icon className="tantalar-pane-result__icon" aria-hidden="true" /> : null}<span>{result.text}</span></> : null}
-    </p>
+    <div className="tantalar-pane-result" data-testid="usenet-pane-result" data-tone={result?.tone}>
+      {Icon ? <Icon className="tantalar-pane-result__icon" aria-hidden="true" /> : null}
+      <span role="status" aria-atomic="true">{failed ? null : result?.text}</span>
+      {failed ? <span role="alert">{result.text}</span> : null}
+    </div>
   );
 }
 
@@ -742,7 +782,11 @@ function UsenetSettingsPanel({ degraded = false }: { readonly degraded?: boolean
       ...(removePassword ? { removePassword: true } : {}),
     };
   };
-  const test = () => {
+  const test = (form: HTMLFormElement | null) => {
+    if (form && !form.reportValidity()) {
+      setPaneResult({ tone: "error", text: "Complete the required fields, then test again." });
+      return;
+    }
     const token = ++attempt.current;
     const next = server();
     const target = `${next.host || "the server"}:${next.port}`;
@@ -751,13 +795,12 @@ function UsenetSettingsPanel({ degraded = false }: { readonly degraded?: boolean
     void api.testUsenetServer(next)
       .then((result) => {
         // Only an explicit ok:true is a success. ok:false, or a reply without it, is a failure.
-        const reply = (result ?? {}) as { ok?: unknown; error?: unknown; message?: unknown };
-        if (reply.ok === false) throw new Error(replyText(reply) ?? "The server did not accept the connection.");
-        if (reply.ok !== true) throw new Error("Tantalar got an unexpected reply. Test again.");
+        const reply = (result ?? {}) as { ok?: unknown };
+        if (reply.ok !== true) throw reply.ok === false ? reply : new Error("unexpected reply");
         if (token === attempt.current) setPaneResult({ tone: "success", text: `Connected to ${target}. Save the server to use it.` });
       })
-      .catch((error: Error) => {
-        if (token === attempt.current) setPaneResult({ tone: "error", text: `Connection failed: ${sentence(error.message)}` });
+      .catch((error: unknown) => {
+        if (token === attempt.current) setPaneResult({ tone: "error", text: usenetTestFailure(error) });
       })
       .finally(() => {
         if (token === attempt.current) setTesting(false);
@@ -940,7 +983,13 @@ function UsenetSettingsPanel({ degraded = false }: { readonly degraded?: boolean
             </fieldset>
             <PaneFooter justify="space-between">
               <PaneResultLine result={paneResult} />
-              <Button variant="default" loading={testing} disabled={busy || mismatch || stale} onClick={test}>Test connection</Button>
+              {stale ? (
+                <div className="tantalar-pane-result" role="status">
+                  <span>Test and save are off until the server list loads. Your changes are still here.</span>
+                  <Button variant="default" size="compact-sm" loading={query.isFetching} onClick={() => void query.refetch()}>Load again</Button>
+                </div>
+              ) : null}
+              <Button variant="default" loading={testing} disabled={busy || mismatch || stale} onClick={(event) => test(event.currentTarget.form)}>Test connection</Button>
               <Group gap="xs">
                 <Button variant="default" disabled={busy} onClick={closeEditor}>Cancel</Button>
                 <Button type="submit" loading={busy} disabled={mismatch || stale}>Save server</Button>

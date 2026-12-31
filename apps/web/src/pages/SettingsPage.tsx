@@ -16,7 +16,12 @@ import { QualityTag } from "../components/QualityTag";
  * - Every section reads real APIs — no placeholder toggles.
  */
 import { useEffect, useRef, useState } from "react";
+import { failureReason, noAnswerReason, wasRefused } from "../components/action-failure";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
+import { ActionProgress } from "../components/ActionProgress";
+import { indexerTestFailure } from "../connection-test";
+import { formatUpcomingTime } from "../date";
+import { pausedIndexers } from "../shell/indexer-health";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
@@ -43,6 +48,7 @@ import {
 import { IconSquareAndArrowUp, IconTrayAndArrowDown } from "symbols-react";
 import {
   api,
+  type IndexerRecord,
   type McpConfiguration,
   type McpConnectionTestResult,
   type McpStatus,
@@ -730,20 +736,10 @@ function DownloadsSection({ isAdmin }: { isAdmin: boolean }) {
 function IndexersSection({ isAdmin }: { isAdmin: boolean }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["settings", "indexers"], queryFn: () => api.indexers(), retry: false });
-  const [testNote, setTestNote, testNoteSeverity, testNoteRevision] = useActionFeedback();
   if (!isAdmin) return <AdminOnly isAdmin={false}>{null}</AdminOnly>;
   if (q.isPending) return <div aria-busy="true">Loading indexers…</div>;
-  if (q.isError) return <Alert role="alert" color="red">{(q.error as Error).message}</Alert>;
-
-  const test = async (id: string) => {
-    setTestNote(null);
-    try {
-      const res = await api.testIndexer(id);
-      setTestNote(res.ok ? `${id}: connection OK.` : `${id}: ${res.detail ?? "test failed"}.`, res.ok ? "success" : "error");
-    } catch (err) {
-      setTestNote(`${id}: ${(err as Error).message}`, "error");
-    }
-  };
+  // A failed refresh keeps the list, because a row can hold a test result.
+  if (!q.data) return <Alert role="alert" color="red">Could not load the indexers. {failureReason(q.error)}</Alert>;
 
   const toggle = async (id: string, enabled: boolean) => {
     try {
@@ -756,6 +752,7 @@ function IndexersSection({ isAdmin }: { isAdmin: boolean }) {
 
   return (
     <Stack gap="sm" data-testid="settings-indexers">
+      {q.isError ? <Alert role="alert" color="red">Could not refresh the indexers. {failureReason(q.error)}</Alert> : null}
       <Text size="sm" c="var(--tantalar-color-text-dimmed)">
         Provider keys stay on the server; they are never shown or sent back to your browser.
       </Text>
@@ -766,33 +763,84 @@ function IndexersSection({ isAdmin }: { isAdmin: boolean }) {
         </Group>
       ) : (
         q.data.indexers.map((ix) => (
-          <Paper
+          <IndexerRow
             key={ix.id}
-            p="sm"
-            radius="md"
-            style={{ background: "var(--tantalar-color-surface)", border: "1px solid var(--tantalar-color-border)" }}
-          >
-            <Group justify="space-between" wrap="wrap">
-              <div>
-                <Text size="sm">{ix.name}</Text>
-                <Text size="xs" c="var(--tantalar-color-text-dimmed)">
-                  {ix.protocol} · priority {ix.priority} · {ix.hasApiKey ? "key stored" : "no key"}
-                </Text>
-              </div>
-              <Group gap="xs">
-                <Switch
-                  aria-label={`${ix.name} enabled`}
-                  checked={ix.enabled}
-                  onChange={(e) => void toggle(ix.id, e.currentTarget.checked)}
-                />
-                <Button variant="light" size="xs" onClick={() => void test(ix.id)}>Test</Button>
-              </Group>
-            </Group>
-          </Paper>
+            indexer={ix}
+            onToggle={(enabled) => void toggle(ix.id, enabled)}
+            onTested={() => void qc.invalidateQueries({ queryKey: ["settings", "indexers"] })}
+          />
         ))
       )}
-      <ActionNotice message={testNote} title="Indexer test" severity={testNoteSeverity} revision={testNoteRevision} />
     </Stack>
+  );
+}
+
+/** Why searches can still skip or wait for an indexer that passed its test. */
+function searchLimit(indexer: IndexerRecord): string | null {
+  if (!indexer.enabled) return "This indexer is off, so searches skip it.";
+  const [pause] = pausedIndexers([indexer]);
+  if (!pause) return null;
+  const time = formatUpcomingTime(pause.recoverAt);
+  const until = time ? ` until ${time}` : "";
+  const cause = pause.reason === "provider" ? `The indexer paused all searches${until}.`
+    : pause.reason === "window" ? `All searches are paused${until}, because this indexer is at its search limit.`
+    : `Automatic searches are paused${until}, because this indexer is at its ${pause.reason === "hour" ? "hourly" : "daily"} limit.`;
+  return `${cause} They start again automatically. A test does not change this.`;
+}
+
+function IndexerRow({ indexer, onToggle, onTested }: {
+  readonly indexer: IndexerRecord;
+  readonly onToggle: (enabled: boolean) => void;
+  readonly onTested: () => void;
+}) {
+  const [testing, setTesting] = useState(false);
+  const [note, setNote, severity, revision] = useActionFeedback();
+  const limit = note ? searchLimit(indexer) : null;
+
+  const test = async () => {
+    if (testing) return;
+    setNote(null);
+    setTesting(true);
+    try {
+      const result = await api.testIndexer(indexer.id);
+      if (result.ok === true) setNote(`${indexer.name}: connection successful.`);
+      else setNote(indexerTestFailure(indexer.name, result), "error");
+    } catch (error) {
+      setNote(indexerTestFailure(indexer.name, error), "error");
+    } finally {
+      setTesting(false);
+      onTested();
+    }
+  };
+
+  return (
+    <Paper
+      p="sm"
+      radius="md"
+      data-testid="settings-indexer"
+      style={{ background: "var(--tantalar-color-surface)", border: "1px solid var(--tantalar-color-border)" }}
+    >
+      <Group justify="space-between" wrap="wrap">
+        <div>
+          <Text size="sm">{indexer.name}</Text>
+          <Text size="xs" c="var(--tantalar-color-text-dimmed)">
+            {indexer.protocol} · priority {indexer.priority} · {indexer.hasApiKey ? "key stored" : "no key"}
+          </Text>
+        </div>
+        <Group gap="xs">
+          <Switch
+            aria-label={`${indexer.name} enabled`}
+            checked={indexer.enabled}
+            onChange={(e) => onToggle(e.currentTarget.checked)}
+          />
+          <Button variant="light" size="xs" aria-label={`Test ${indexer.name}`} loading={testing} onClick={() => void test()}>Test</Button>
+        </Group>
+      </Group>
+      <Stack gap="xs" mt={testing || note ? "sm" : 0}>
+        <ActionProgress>{testing && `Testing ${indexer.name}…`}</ActionProgress>
+        <ActionNotice message={limit ? `${note} ${limit}` : note} title="Indexer test" severity={severity} revision={revision} inlineSuccess />
+      </Stack>
+    </Paper>
   );
 }
 
@@ -1139,11 +1187,18 @@ const MCP_TEST_FAILURE_COPY: Readonly<Record<string, string>> = {
   transport_disabled: "Streamable HTTP is disabled. Enable it, apply the configuration, then run the test again.",
 };
 
+function validMcpTest(result: McpConnectionTestResult): boolean {
+  return typeof result?.ok === "boolean" && Array.isArray(result.checks)
+    && result.checks.every(check => typeof check?.ok === "boolean")
+    && (!result.ok || MCP_TEST_METHODS.every(method => result.checks.some(check => check.name === method && check.ok)));
+}
+
 function mcpTestFailure(code: string | null): string {
-  return MCP_TEST_FAILURE_COPY[code ?? ""] ?? "The MCP module did not complete the protocol test.";
+  return MCP_TEST_FAILURE_COPY[code ?? ""] ?? "The MCP module did not complete the protocol test. Open MCP Audit for the cause, then run the test again.";
 }
 
 const MCP_CONFIG_RECOVERY_COPY: Readonly<Record<string, string>> = {
+  configuration_unavailable: "Restart Tantalar, then apply the configuration again.",
   module_absent: "Restore or enable the MCP module, then apply the configuration again.",
   port_conflict: "Choose an unused port, then apply the configuration again.",
   restart_failed: "Open MCP Audit, correct the configuration, then apply the last working settings again.",
@@ -1161,14 +1216,15 @@ function mcpConfigErrorMessage(error: McpConfigError): string {
     : error.rolledBack === false
       ? "Automatic recovery did not complete."
       : null;
-  const recovery = MCP_CONFIG_RECOVERY_COPY[error.code ?? ""];
-  return [error.message, rollback, recovery].filter(Boolean).join(" ");
+  const recovery = MCP_CONFIG_RECOVERY_COPY[error.code ?? ""]
+    ?? (wasRefused(error) ? null : "The settings can still have changed. Select Refresh to see which settings are active.");
+  return [failureReason(error, "Tantalar could not apply the configuration."), rollback, recovery].filter(Boolean).join(" ");
 }
 
 export function McpSettings({ onOpenAudit }: { readonly onOpenAudit: () => void }) {
   const status = useQuery({ queryKey: ["settings", "mcp"], queryFn: () => api.mcpStatus(), retry: false });
   if (status.isPending) return <div aria-busy="true">Loading MCP setup…</div>;
-  const failure = status.isError ? <Alert role="alert" color="red">{(status.error as Error).message}</Alert> : null;
+  const failure = status.isError ? <Alert role="alert" color="red">Could not load the MCP setup. {failureReason(status.error)}</Alert> : null;
   if (!status.data) return failure;
   // A failed refresh keeps the page: it can hold a new key value that shows only once.
   return <Stack gap="lg">{failure}<McpSetup status={status.data} onOpenAudit={onOpenAudit} /></Stack>;
@@ -1180,14 +1236,34 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [creatingKey, setCreatingKey] = useState(false);
-  const [note, setNote, noteSeverity, noteRevision] = useActionFeedback();
-  const [configFailure, setConfigFailure] = useState<string | null>(null);
+  const [configNote, setConfigNote, configSeverity, configRevision] = useActionFeedback();
+  const [keyNote, setKeyNote, keySeverity, keyRevision] = useActionFeedback();
+  const [keyCopy, setKeyCopy, keyCopySeverity, keyCopyRevision] = useActionFeedback();
+  const [copyNote, setCopyNote, copySeverity, copyRevision] = useActionFeedback();
+  const [testNote, setTestNote, testSeverity, testRevision] = useActionFeedback();
   const [keyName, setKeyName] = useState("MCP client");
   const [keyExpiry, setKeyExpiry] = useState("");
   const [keyScopes, setKeyScopes] = useState<string[]>([...MCP_DEFAULT_READ_SCOPES]);
   const [secretOnce, setSecretOnce] = useState<string | null>(null);
   const [testKey, setTestKey] = useState("");
   const [testResult, setTestResult] = useState<McpConnectionTestResult | null>(null);
+  // A result belongs to the key and the settings that were tested. A change of either one makes it stale.
+  const latestTest = useRef(0);
+  const dropTest = () => {
+    latestTest.current += 1;
+    setTesting(false);
+    setTestResult(null);
+    setTestNote(null);
+  };
+  useEffect(() => {
+    dropTest();
+    setKeyNote(null);
+  }, [status.endpoint]);
+  /** A change by hand. The last success does not describe the new values. */
+  const editConfiguration = (change: (current: McpConfiguration) => McpConfiguration) => {
+    if (configSeverity === "success") setConfigNote(null);
+    setConfiguration(change);
+  };
   useEffect(() => setConfiguration(status.configuration), [status.configuration]);
   const clientConfig = genericMcpClientConfig(status);
   // The mutation gate acts on tools that change data. Without such a tool it has no effect, so the page leaves it out.
@@ -1203,67 +1279,84 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
 
   const save = async () => {
     setSaving(true);
-    setTestResult(null);
-    setNote(null);
-    setConfigFailure(null);
+    dropTest();
+    setConfigNote(null);
     try {
       const result = await api.updateMcpConfig(configuration);
       qc.setQueryData(["settings", "mcp"], result.status);
       setConfiguration(result.status.configuration);
-      setNote("MCP configuration applied. The module restarted and reported its current state.");
+      setConfigNote("MCP restarted. The new settings are active.");
     } catch (error) {
-      setConfigFailure(mcpConfigErrorMessage(error as McpConfigError));
+      setConfigNote(mcpConfigErrorMessage(error as McpConfigError), "error");
     } finally {
       setSaving(false);
     }
   };
 
   const createMcpKey = async () => {
+    const name = keyName.trim();
     setCreatingKey(true);
-    setNote(null);
+    setKeyCopy(null);
+    setKeyNote(null);
+    dropTest();
     try {
       const result = await api.createApiKey(
-        keyName.trim(),
+        name,
         keyScopes,
         keyExpiry ? new Date(`${keyExpiry}T00:00:00.000Z`).toISOString() : null,
       );
       setSecretOnce(result.secret);
       setTestKey(result.secret);
-      void qc.invalidateQueries({ queryKey: ["settings", "api-keys"] });
-      await testConnection(result.secret);
+      const passed = await testConnection(result.secret);
+      if (passed === false) setKeyNote(`${name} is created, but its test did not pass. The cause is under Verify access.`, "warning");
+      else setKeyNote(passed ? `${name} is created and connects to the MCP server.` : `${name} is created.`);
     } catch (error) {
-      setNote((error as Error).message, "error");
+      setKeyNote(`Could not create the key. ${failureReason(error)}${wasRefused(error) ? "" : ` If ${name} appears in the list, revoke it: its value is lost.`}`, "error");
     } finally {
       setCreatingKey(false);
+      void qc.invalidateQueries({ queryKey: ["settings", "api-keys"] });
     }
   };
 
-  const testConnection = async (key = testKey) => {
+  /** Null when a change made the result stale. */
+  const testConnection = async (key = testKey): Promise<boolean | null> => {
+    dropTest();
+    const ticket = latestTest.current;
+    const current = () => ticket === latestTest.current;
     setTesting(true);
-    setNote(null);
-    setTestResult(null);
     try {
-      setTestResult(await api.testMcpConnection(key));
+      const result = await api.testMcpConnection(key);
+      if (!current()) return null;
+      if (!validMcpTest(result)) {
+        setTestNote("Tantalar returned an incomplete test result. Run the test again.", "error");
+        return false;
+      }
+      setTestResult(result);
+      return result.ok;
     } catch (error) {
-      setNote((error as Error).message, "error");
+      if (!current()) return null;
+      setTestNote(`The test did not finish. ${noAnswerReason(error) ?? "Try again."}`, "error");
+      return false;
     } finally {
-      setTesting(false);
+      if (current()) setTesting(false);
     }
   };
 
   const testSavedKey = async (secret: string, keyId: string): Promise<ApiKeyTestOutcome> => {
     const result = await api.testMcpConnection(secret, keyId);
+    if (!validMcpTest(result)) return { ok: false, message: "Tantalar returned an incomplete test result. Run the test again." };
     return result.ok
       ? { ok: true, message: "This key connects to the MCP server." }
       : { ok: false, message: mcpTestFailure(result.code) };
   };
 
   const copyClientConfig = async (includeKey = false) => {
+    setCopyNote(null);
     try {
       await navigator.clipboard.writeText(includeKey ? genericMcpClientConfig(status, testKey) : clientConfig);
-      setNote(includeKey ? "Client configuration and API key copied." : "Generic MCP client configuration copied.");
-    } catch (error) {
-      setNote(`Could not copy the client configuration: ${(error as Error).message}`, "error");
+      setCopyNote(includeKey ? "Client configuration and API key copied." : "Client configuration copied.");
+    } catch {
+      setCopyNote(`Could not copy. Select the text above and copy it.${includeKey ? " Then replace <TANTALAR_API_KEY> with your key." : ""}`, "error");
     }
   };
 
@@ -1335,13 +1428,14 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
       <section aria-labelledby="mcp-http-heading">
         <Title order={3} id="mcp-http-heading" mt="sm">Streamable HTTP</Title>
         <Text size="sm" c="dimmed" mb="sm">Loopback and read-only tools are the safe defaults.</Text>
+        <fieldset className="tantalar-pane-fieldset" disabled={saving}>
         <Stack gap="sm" maw={720}>
           <Switch
             label="Enable Streamable HTTP"
             checked={configuration.http.enabled}
             onChange={(event) => {
               const enabled = event.currentTarget.checked;
-              setConfiguration((current) => ({ ...current, http: { ...current.http, enabled } }));
+              editConfiguration((current) => ({ ...current, http: { ...current.http, enabled } }));
             }}
           />
           <NumberInput
@@ -1349,7 +1443,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
             min={1024}
             max={65_535}
             value={configuration.http.port}
-            onChange={(value) => setConfiguration((current) => ({
+            onChange={(value) => editConfiguration((current) => ({
               ...current,
               http: { ...current.http, port: Number(value) },
             }))}
@@ -1362,7 +1456,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
                 value={configuration.http.bind}
                 onChange={(event) => {
                   const bind = event.currentTarget.value;
-                  setConfiguration((current) => ({ ...current, http: { ...current.http, bind } }));
+                  editConfiguration((current) => ({ ...current, http: { ...current.http, bind } }));
                 }}
               />
               <Switch
@@ -1370,7 +1464,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
                 checked={configuration.http.tlsViaProxy}
                 onChange={(event) => {
                   const tlsViaProxy = event.currentTarget.checked;
-                  setConfiguration((current) => ({ ...current, http: { ...current.http, tlsViaProxy } }));
+                  editConfiguration((current) => ({ ...current, http: { ...current.http, tlsViaProxy } }));
                 }}
               />
               <TextInput
@@ -1379,7 +1473,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
                 value={configuration.http.clientEndpoint ?? ""}
                 onChange={(event) => {
                   const clientEndpoint = event.currentTarget.value || undefined;
-                  setConfiguration((current) => ({ ...current, http: { ...current.http, clientEndpoint } }));
+                  editConfiguration((current) => ({ ...current, http: { ...current.http, clientEndpoint } }));
                 }}
               />
               {!loopback ? (
@@ -1395,7 +1489,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
                   min={1_000}
                   max={120_000}
                   value={configuration.limits.timeoutMs}
-                  onChange={(value) => setConfiguration((current) => ({
+                  onChange={(value) => editConfiguration((current) => ({
                     ...current,
                     limits: { ...current.limits, timeoutMs: Number(value) },
                   }))}
@@ -1405,7 +1499,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
                   min={4_096}
                   max={8_388_608}
                   value={configuration.limits.maxResultBytes}
-                  onChange={(value) => setConfiguration((current) => ({
+                  onChange={(value) => editConfiguration((current) => ({
                     ...current,
                     limits: { ...current.limits, maxResultBytes: Number(value) },
                   }))}
@@ -1415,7 +1509,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
                   min={1}
                   max={10_000}
                   value={configuration.limits.rateLimitPerMinute}
-                  onChange={(value) => setConfiguration((current) => ({
+                  onChange={(value) => editConfiguration((current) => ({
                     ...current,
                     limits: { ...current.limits, rateLimitPerMinute: Number(value) },
                   }))}
@@ -1426,7 +1520,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
                 checked={configuration.mutatingToolsEnabled}
                 onChange={(event) => {
                   const mutatingToolsEnabled = event.currentTarget.checked;
-                  setConfiguration((current) => ({ ...current, mutatingToolsEnabled }));
+                  editConfiguration((current) => ({ ...current, mutatingToolsEnabled }));
                 }}
               /> : null}
               {hasWriteTools && configuration.mutatingToolsEnabled ? (
@@ -1436,6 +1530,8 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
               ) : null}
             </Stack>
           </Disclosure>
+          <ActionProgress>{saving && "Applying the configuration. MCP restarts…"}</ActionProgress>
+          <ActionNotice message={configNote} title={configSeverity === "error" ? "MCP configuration failed" : "MCP configuration"} severity={configSeverity} revision={configRevision} inlineSuccess />
           <Group gap="xs">
             <Button loading={saving} disabled={!remoteSafe} onClick={() => void save()}>Apply configuration</Button>
             <Button
@@ -1443,13 +1539,14 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
               disabled={saving}
               onClick={() => {
                 setConfiguration(status.configuration);
-                setConfigFailure(null);
+                setConfigNote(null);
               }}
             >
               Reset
             </Button>
           </Group>
         </Stack>
+        </fieldset>
       </section>
       </Disclosure>
 
@@ -1460,10 +1557,11 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
         <Text size="sm" c="dimmed" mb="sm">An MCP client can connect with any active API key. Its permissions decide which tools it can use.</Text>
         <ApiKeyManager
           onTest={testSavedKey}
+          testTarget={status.endpoint}
           testBlocked={status.healthy && status.endpoint ? null : "Key tests need a running MCP server."}
           onReplacement={(secret, shown) => {
             setTestKey((current) => shown ? secret : current === secret ? "" : current);
-            setTestResult(null);
+            dropTest();
           }}
         />
         <Title order={4} mt="lg">Create a key</Title>
@@ -1507,17 +1605,19 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
               ) : null}
             </Stack>
           </Disclosure>
-          <Button w="fit-content" loading={creatingKey} disabled={!keyName.trim() || !status.healthy || !status.endpoint} onClick={() => void createMcpKey()}>
+          <Button w="fit-content" loading={creatingKey} disabled={!keyName.trim() || !status.healthy || !status.endpoint || secretOnce !== null} onClick={() => void createMcpKey()}>
             {hasWriteScopeSelected ? "Create key with write scopes" : "Create read-only key"}
           </Button>
-          {secretOnce ? (
-            <SecretOnce
-              secret={secretOnce}
-              onCopied={() => setNote("API key copied.")}
-                  onCopyError={(error) => setNote(`Could not copy the API key: ${error.message}`, "error")}
-              onDone={() => setSecretOnce(null)}
-            />
-          ) : null}
+          <ActionProgress>{creatingKey && (testing ? "Key created. Testing it with the MCP server…" : "Creating key…")}</ActionProgress>
+          <ActionNotice message={keyNote} title="MCP key" severity={keySeverity} revision={keyRevision} inlineSuccess />
+          {secretOnce ? <SecretOnce
+            secret={secretOnce}
+            onCopied={() => setKeyCopy("API key copied.")}
+            onCopyError={() => setKeyCopy("Could not copy. Select the key and copy it.", "error")}
+            onDone={() => setSecretOnce(null)}
+          /> : null}
+          {secretOnce ? <ActionNotice message={keyCopy} title="Copy key" severity={keyCopySeverity} revision={keyCopyRevision} inlineSuccess /> : null}
+          {secretOnce && !creatingKey ? <Text size="sm" c="dimmed">Copy the key and select Done before you create another one.</Text> : null}
         </Stack>
       </section>
 
@@ -1548,10 +1648,13 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
           ff="monospace"
           maw={720}
         />
-        <Group mt="sm">
-          <Button disabled={!status.endpoint || !testKey} onClick={() => void copyClientConfig(true)}>Copy configuration with key</Button>
-          <Button variant="default" disabled={!status.endpoint} onClick={() => void copyClientConfig()}>Copy client configuration</Button>
-        </Group>
+        <Stack gap="sm" mt="sm">
+          <Group>
+            <Button disabled={!status.endpoint || !testKey} onClick={() => void copyClientConfig(true)}>Copy configuration with key</Button>
+            <Button variant="default" disabled={!status.endpoint} onClick={() => void copyClientConfig()}>Copy client configuration</Button>
+          </Group>
+          <ActionNotice message={copyNote} title="MCP client" severity={copySeverity} revision={copyRevision} inlineSuccess />
+        </Stack>
         <Text size="xs" c="dimmed" mt="xs">Configuration with a key contains a credential. Store it only in your client's private settings.</Text>
       </section>
 
@@ -1564,18 +1667,21 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
           <PasswordInput
             label="Client API key"
             value={testKey}
-            onChange={(event) => { setTestKey(event.currentTarget.value); setTestResult(null); }}
+            onChange={(event) => { setTestKey(event.currentTarget.value); dropTest(); }}
             autoComplete="off"
           />
           <Group gap="xs">
-            <Button loading={testing} disabled={!testKey} onClick={() => void testConnection()}>Run protocol test</Button>
-            <Button variant="default" disabled={!testKey || testing} onClick={() => { setTestKey(""); setSecretOnce(null); setTestResult(null); }}>Clear key</Button>
+            <Button loading={testing} disabled={!testKey || saving} onClick={() => void testConnection()}>Run protocol test</Button>
+            <Button variant="default" disabled={!testKey || testing} onClick={() => { setTestKey(""); setSecretOnce(null); dropTest(); }}>Clear key</Button>
           </Group>
+          <ActionProgress>{testing && "Testing the MCP server with this key…"}</ActionProgress>
+          <ActionNotice message={testNote} title="Protocol test" severity={testSeverity} revision={testRevision} />
           {testResult ? (
             <Alert
               role={testResult.ok ? "status" : "alert"}
               color={testResult.ok ? "green" : "red"}
               title={testResult.ok ? "Protocol test passed" : "Protocol test failed"}
+              styles={{ title: { color: "var(--tantalar-color-text)" } }}
               data-testid="mcp-test-result"
             >
               {!testResult.ok ? (
@@ -1616,8 +1722,6 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
       </section>
       </Disclosure>
 
-      <ActionNotice message={configFailure} title="MCP configuration failed" severity="error" />
-      <ActionNotice message={note} title="MCP" severity={noteSeverity} revision={noteRevision} />
       <Text size="xs" c="dimmed">Keys remain in this page's memory until cleared or the page closes. Only “Copy configuration with key” includes the credential.</Text>
     </Stack>
   );

@@ -24,6 +24,10 @@ interface Fake {
   calls: Array<{ method: string; url: string; body?: unknown }>;
   failList: number;
   nextWrite?: { status: number; body: unknown };
+  /** Replaces the next replies of a test run. */
+  dryRun?: () => Response | Promise<Response>;
+  /** Replaces the next replies when one flow loads. */
+  detail?: () => Response | Promise<Response>;
   catalog: FlowCatalog;
 }
 
@@ -99,7 +103,7 @@ async function handle(input: RequestInfo | URL, init?: RequestInit): Promise<Res
   const match = /^\/api\/v1\/flows\/([^/]+)(?:\/(enabled|dry-run|runs))?$/.exec(path);
   const flow = match ? fake.flows.find(entry => entry.id === match[1]) : undefined;
   if (!match || !flow) return json(404, { error: "Flow not found." });
-  if (!match[2] && method === "GET") return json(200, { flow });
+  if (!match[2] && method === "GET") return fake.detail ? fake.detail() : json(200, { flow });
   if (!match[2] && method === "PUT") {
     if (fake.nextWrite) { const reply = fake.nextWrite; fake.nextWrite = undefined; return json(reply.status, reply.body); }
     Object.assign(flow, record(flow.id, body.name, body.definition, { description: body.description, enabled: body.enabled }));
@@ -107,6 +111,7 @@ async function handle(input: RequestInfo | URL, init?: RequestInit): Promise<Res
   }
   if (!match[2] && method === "DELETE") { fake.flows = fake.flows.filter(entry => entry !== flow); return json(200, { deleted: true, id: flow.id }); }
   if (match[2] === "enabled") { flow.enabled = body.enabled; return json(200, { flow }); }
+  if (match[2] === "dry-run" && fake.dryRun) return fake.dryRun();
   if (match[2] === "dry-run") { const run = dryRun(flow, body.sample); fake.runs.unshift(run); return json(200, { run }); }
   if (match[2] === "runs") return json(200, { runs: fake.runs.filter(run => run.flowId === flow.id), page: 1, pageSize: 10, total: fake.runs.length, totalPages: 1 });
   return json(405, { error: "unsupported" });
@@ -511,5 +516,202 @@ describe("Flow editor", () => {
     const argInput = await screen.findByLabelText("Argument 1");
     expect(document.activeElement).toBe(argInput);
     expect(screen.getByText("Inserts into Argument 1")).toBeTruthy();
+  });
+});
+
+// ---- Test run feedback ----------------------------------------------------------
+
+function deferred() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+const dryRuns = () => fake.calls.filter(call => call.url.endsWith("/dry-run"));
+const topBar = () => within(screen.getByRole("region", { name: "Flow details" }));
+const testButton = () => topBar().getByRole("button", { name: /test run$/i }) as HTMLButtonElement;
+const RAW = "connect ECONNREFUSED 192.0.2.10:5432 password=hunter2";
+
+describe("Flow test run feedback", () => {
+  beforeEach(() => { fake.flows = [record("a", "Alpha 4K alert", fourK())]; });
+
+  it("shows progress beside the button, sends one request, then keeps the result", async () => {
+    const reply = deferred();
+    fake.dryRun = () => reply.promise;
+    await openEditor();
+    const button = testButton();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(topBar().getByRole("status").textContent).toBe("Testing with 2160p import…"));
+    expect(testButton().disabled).toBe(true);
+    reply.resolve(json(200, { run: dryRun(fake.flows[0]!, "import-2160p") }));
+    await waitFor(() => expect(topBar().getByRole("status").textContent).toBe("Test run succeeded with 2160p import. No actions ran."));
+    expect(dryRuns()).toHaveLength(1);
+    expect(testButton().disabled).toBe(false);
+    fireEvent.click(screen.getByRole("tab", { name: "Block settings" }));
+    expect(topBar().getByRole("status").textContent).toContain("Test run succeeded");
+  });
+
+  it("shows progress while the list action opens the flow, then the result", async () => {
+    const flow = fake.flows[0]!;
+    const opening = deferred();
+    fake.detail = () => opening.promise;
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Test run Alpha 4K alert" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Opening the flow for the test run…"));
+    expect(screen.getByRole("status").closest("[aria-busy='true']")).toBeNull();
+    opening.resolve(json(200, { flow }));
+    await waitFor(() => expect(topBar().getByRole("status").textContent).toContain("Test run succeeded"));
+    expect(dryRuns()).toHaveLength(1);
+  });
+
+  it("explains a list test that cannot open the flow, and Retry runs it once", async () => {
+    fake.detail = () => json(500, { error: RAW });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Test run Alpha 4K alert" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The flow did not open, so the test did not run.");
+    expect(document.body.textContent).not.toContain("ECONNREFUSED");
+    const again = deferred();
+    fake.detail = () => again.promise;
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Opening the flow for the test run…"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    again.resolve(json(200, { flow: fake.flows[0]! }));
+    await waitFor(() => expect(topBar().getByRole("status").textContent).toContain("Test run succeeded"));
+    expect(dryRuns()).toHaveLength(1);
+  });
+
+  it.each([
+    [500, "The test did not finish. Try again. If it fails again, check the server log."],
+    [503, "The test did not finish. Tantalar is not ready. Wait a moment, then try again."],
+    [404, "The test did not finish. The flow no longer exists. Go back to flows."],
+  ])("replaces a raw %i error with a safe next step", async (status, text) => {
+    fake.dryRun = () => json(status, { error: RAW });
+    await openEditor();
+    fireEvent.click(testButton());
+    expect((await topBar().findByRole("alert")).textContent).toBe(text);
+    expect(topBar().getByRole("status").textContent).toBe("");
+    expect(document.body.textContent).not.toContain("ECONNREFUSED");
+    expect(testButton().disabled).toBe(false);
+  });
+
+  it.each([[{}], [{ run: null }], [{ run: { status: "succeeded" } }], [{ run: { status: "other", steps: [] } }]])("does not call the reply %j a success", async body => {
+    fake.dryRun = () => json(200, body);
+    await openEditor();
+    fireEvent.click(testButton());
+    expect((await topBar().findByRole("alert")).textContent).toContain("The test did not finish.");
+    expect(screen.queryByTestId("flow-run-trace")).toBeNull();
+  });
+
+  it("names the failed block, and does not call an unmatched trigger a success", async () => {
+    const run = dryRun(fake.flows[0]!, "import-2160p");
+    fake.dryRun = () => json(200, { run: { ...run, status: "failed", errorSummary: "bad value", steps: run.steps.map(step => step.stepId === "step2" ? { ...step, status: "failed", error: "bad value" } : step) } });
+    await openEditor();
+    fireEvent.click(testButton());
+    expect((await topBar().findByRole("alert")).textContent).toMatch(/^Test run failed at .+\. Run trace shows the cause\.$/);
+    fake.dryRun = () => json(200, { run: { ...run, status: "skipped_no_match" } });
+    fireEvent.click(testButton());
+    await waitFor(() => expect(topBar().getByRole("status").textContent).toBe("No step ran. The sample does not match the trigger."));
+    expect(topBar().queryByRole("alert")).toBeNull();
+  });
+
+  it("clears the last trace when a new test starts, so a failure never sits beside an old success", async () => {
+    await openEditor();
+    fireEvent.click(testButton());
+    await screen.findByTestId("flow-run-trace");
+    const reply = deferred();
+    fake.dryRun = () => reply.promise;
+    fireEvent.click(testButton());
+    await screen.findByText("Test run in progress");
+    expect(screen.queryByTestId("flow-run-trace")).toBeNull();
+    reply.resolve(json(500, { error: RAW }));
+    await topBar().findByRole("alert");
+    expect(screen.queryByTestId("flow-run-trace")).toBeNull();
+  });
+
+  it("drops a result when the flow changes during the test", async () => {
+    const reply = deferred();
+    fake.dryRun = () => reply.promise;
+    await openEditor();
+    fireEvent.click(testButton());
+    await waitFor(() => expect(dryRuns()).toHaveLength(1));
+    openAddMenu("Add block to flow");
+    fireEvent.click(await menuItem("Wait"));
+    reply.resolve(json(200, { run: dryRun(fake.flows[0]!, "import-2160p") }));
+    await waitFor(() => expect(topBar().getByRole("status").textContent).toBe("The flow or the sample changed during the test. Test again for a current result."));
+    expect(screen.queryByTestId("flow-run-trace")).toBeNull();
+  });
+
+  it("clears a result when the sample or the event ID changes", async () => {
+    await openEditor();
+    fireEvent.click(testButton());
+    await waitFor(() => expect(topBar().getByRole("status").textContent).toContain("succeeded"));
+    fireEvent.click(screen.getByRole("textbox", { name: "Test sample" }));
+    fireEvent.click(await menuItem("Event from the log", "option"));
+    expect(topBar().getByRole("status").textContent).toBe("");
+    fireEvent.click(testButton());
+    expect((await topBar().findByRole("alert")).textContent).toBe("Enter the 36-character ID of an event from the event log.");
+    expect(dryRuns()).toHaveLength(1);
+    const eventId = "0190a000-0000-7000-8000-000000000001";
+    fireEvent.change(screen.getByLabelText("Event ID"), { target: { value: eventId } });
+    expect(topBar().queryByRole("alert")).toBeNull();
+    fireEvent.click(testButton());
+    await screen.findByTestId("flow-run-trace");
+    fireEvent.change(screen.getByLabelText("Event ID"), { target: { value: `${eventId.slice(0, -1)}2` } });
+    expect(screen.queryByTestId("flow-run-trace")).toBeNull();
+    expect(topBar().getByRole("status").textContent).toBe("");
+  });
+
+  it("says that the test did not run when the save before it fails", async () => {
+    await openEditor();
+    fireEvent.change(screen.getByLabelText("Flow name"), { target: { value: "Alpha renamed" } });
+    fake.nextWrite = { status: 500, body: { error: RAW } };
+    fireEvent.click(testButton());
+    expect((await topBar().findByRole("alert")).textContent).toBe("The flow was not saved, so the test did not run. Try again. If it fails again, check the server log.");
+    expect(document.body.textContent).not.toContain("ECONNREFUSED");
+    fake.nextWrite = { status: 422, body: { error: "Flow is not allowed by the server flow policy.", issues: [{ path: "steps[0].thenSteps[1].params.itemKey", message: "is not allowed here" }] } };
+    fireEvent.click(testButton());
+    expect((await screen.findByTestId("flow-server-error")).textContent).toContain("is not allowed here");
+    expect(topBar().getByRole("alert").textContent).toContain("Correct the problems under “Flow not saved”");
+    expect(dryRuns()).toHaveLength(0);
+    // A later save corrects the problem, so the old message goes.
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Saved" })).toBeTruthy());
+    expect(topBar().queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a test failure visible after leaving Run trace", async () => {
+    const reply = deferred();
+    fake.dryRun = () => reply.promise;
+    await openEditor();
+    fireEvent.click(screen.getByRole("tab", { name: "Run trace" }));
+    fireEvent.click(within(screen.getByRole("tabpanel")).getByRole("button", { name: "Test run" }));
+    fireEvent.click(screen.getByRole("tab", { name: "History" }));
+    expect(topBar().getByRole("status").textContent).toContain("Testing with");
+    reply.resolve(json(500, { error: RAW }));
+    expect((await topBar().findByRole("alert")).textContent).toContain("The test did not finish.");
+  });
+
+  it("clears test feedback when opening a trace from History", async () => {
+    await openEditor();
+    fireEvent.click(topBar().getByRole("button", { name: "Test run" }));
+    await screen.findByTestId("flow-run-trace");
+    fireEvent.click(screen.getByRole("tab", { name: "History" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: /Show trace for/ }))[0]!);
+    expect(topBar().getByRole("status").textContent).toBe("");
+  });
+
+  it("shows the result in Run trace when the test starts there", async () => {
+    const reply = deferred();
+    fake.dryRun = () => reply.promise;
+    await openEditor();
+    fireEvent.click(screen.getByRole("tab", { name: "Run trace" }));
+    const panel = () => within(screen.getByRole("tabpanel"));
+    fireEvent.click(panel().getByRole("button", { name: "Test run" }));
+    await waitFor(() => expect(panel().getByRole("status").textContent).toBe("Testing with 2160p import…"));
+    expect(topBar().getByRole("status").textContent).toBe("");
+    reply.resolve(json(500, { error: RAW }));
+    expect((await panel().findByRole("alert")).textContent).toContain("The test did not finish.");
   });
 });

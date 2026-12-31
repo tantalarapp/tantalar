@@ -73,6 +73,7 @@ describe("watched controls", () => {
   it("toggles one episode on a show page and never offers a whole-show toggle", async () => {
     render(ui(<MediaTitlePage fileId="ep1" onWatch={() => {}} onBack={() => {}} />));
     const second = await screen.findByRole("button", { name: "Watched: S01E02 Chapter 2" });
+    expect(screen.queryByRole("combobox", { name: "Season" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Watched: Northern Passage" })).toBeNull();
     fireEvent.click(second);
     expect(api.setWatched).toHaveBeenCalledWith("ep2", true);

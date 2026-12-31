@@ -114,7 +114,8 @@ test("Back returns to the series details with the season, position and focus", a
   await signIn(page);
   await page.goto("/#/favourites");
   await page.getByRole("link", { name: "Details for The Long Clock" }).click();
-  await page.getByRole("tab", { name: "Season 2" }).click();
+  await page.getByRole("combobox", { name: "Season" }).click();
+  await page.getByRole("option", { name: "Season 2" }).click();
   const play = page.getByRole("button", { name: "Play S02E01 Hour 1" });
   await play.scrollIntoViewIfNeeded();
   await page.evaluate(() => window.scrollBy(0, 200));
@@ -125,7 +126,7 @@ test("Back returns to the series details with the season, position and focus", a
   await page.mouse.move(300, 300);
   await page.getByRole("button", { name: "Back to details" }).click();
   await expect(page.getByTestId("title-page")).toBeVisible();
-  await expect(page.getByRole("tab", { name: "Season 2" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("combobox", { name: "Season" })).toHaveValue("Season 2");
   await expect(play).toBeFocused();
   expect(Math.abs(await page.evaluate(() => window.scrollY) - scroll)).toBeLessThanOrEqual(2);
   // The details keep their own way back.

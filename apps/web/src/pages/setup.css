@@ -84,6 +84,9 @@
 }
 .tantalar-setup__section-title svg { width: 1rem; height: 1rem; fill: var(--tantalar-color-primary); }
 .tantalar-setup__row { min-height: 32px; }
+.tantalar-setup__row > button { flex: 0 0 auto; }
+.tantalar-setup__rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--setup-unit) * 2); margin: 0; padding: 0; list-style: none; }
+.tantalar-setup__fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .tantalar-setup__fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(var(--setup-unit) * 3); }
 
 /* Inline results: next to the control that caused them. */
@@ -95,6 +98,10 @@
   font-size: 0.875rem;
   line-height: 1.45;
 }
+.tantalar-setup__result[data-tone="neutral"] { color: var(--tantalar-color-text-dimmed, #a3a8b3); }
+.tantalar-setup__live { overflow-wrap: anywhere; }
+/* An empty live region stays in the page, but takes no room. */
+.tantalar-setup__live:empty { position: absolute; }
 .tantalar-setup__result svg { flex: 0 0 auto; width: 14px; height: 14px; margin-top: 3px; fill: currentColor; }
 .tantalar-setup__result[data-tone="success"] svg { color: var(--tantalar-color-success, #4fd394); }
 .tantalar-setup__result[data-tone="error"] { color: var(--tantalar-color-danger, #ff6f6a); }

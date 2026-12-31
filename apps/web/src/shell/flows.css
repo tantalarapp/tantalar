@@ -110,6 +110,11 @@
 }
 .flow-topbar__identity { flex: 1 1 280px; min-width: 0; }
 .flow-topbar__actions { margin-left: auto; }
+/* The result of a test run, under the button that started it. */
+.flow-test-result { display: flex; flex: 1 0 100%; min-width: 0; }
+.flow-test-result:empty { position: absolute; }
+.flow-topbar > .flow-test-result { justify-content: flex-end; }
+.flow-inspector .flow-test-result:not(:empty) { margin-bottom: calc(var(--tantalar-space-unit) * 4); }
 .flow-back,
 .flow-return {
   display: inline-flex;

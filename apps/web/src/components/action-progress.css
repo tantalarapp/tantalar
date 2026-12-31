@@ -1,0 +1,11 @@
+.tantalar-action-progress {
+  margin: 0;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+/* Out of the flow, so a region without text adds no gap to its row. */
+.tantalar-action-progress:empty {
+  position: absolute;
+}

@@ -504,7 +504,11 @@
   overflow-wrap: anywhere;
   text-wrap: pretty;
 }
-.tantalar-pane-result:empty { margin-block-end: calc(var(--mantine-spacing-xs, 10px) * -1); }
+.tantalar-pane-result:not([data-tone], [role]) { margin-block-end: calc(var(--mantine-spacing-xs, 10px) * -1); }
+/* An empty live region stays in the page, but takes no room beside the message. */
+.tantalar-pane-result > [role="status"]:empty { position: absolute; }
+.tantalar-pane-result:not([data-tone]):has(+ .tantalar-pane-result) { position: absolute; }
+.tantalar-pane-result > button { flex: 0 0 auto; margin-inline-start: auto; }
 .tantalar-pane-result[data-tone="pending"] { color: var(--tantalar-color-text-dimmed, #a3a8b3); }
 .tantalar-pane-result__icon { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 2px; fill: currentColor; }
 .tantalar-pane-result[data-tone="success"] .tantalar-pane-result__icon { color: var(--tantalar-color-success, #4fd394); }

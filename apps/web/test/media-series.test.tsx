@@ -27,7 +27,7 @@ function renderSeries(onWatch = vi.fn()) {
   return onWatch;
 }
 
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); window.history.replaceState(null, ""); });
 
 describe("Series page", () => {
   it("asks the server for one row per show and counts shows", async () => {
@@ -38,6 +38,24 @@ describe("Series page", () => {
     expect(vi.mocked(api.browsePage).mock.calls[0]![0].filters).toMatchObject({ kind: "series" });
     expect(screen.getAllByText("Foundation (2021)")).toHaveLength(1);
     expect(screen.getByText("4 episodes")).toBeTruthy();
+  });
+
+  it.each([
+    ["bonus", "Other files", "1 file"],
+    ["special", "Specials", "1 episode"],
+    ["later", "Season 8", "1 episode"],
+  ])("starts on the open file %s", async (fileId, label, count) => {
+    const items = [file("special", { seasonNumber: 0 }), file("later", { seasonNumber: 8 }), file("bonus", {})];
+    vi.mocked(api.lookupLibrary).mockResolvedValue({ items: [{ ...FOUNDATION, fileId }], collections: [], continueWatching: [] });
+    vi.mocked(api.seriesEpisodes).mockResolvedValue({ items });
+    const client = new QueryClient();
+    render(<MantineProvider env="test"><QueryClientProvider client={client}>
+      <MediaTitlePage fileId={fileId} onWatch={vi.fn()} onBack={() => {}} />
+    </QueryClientProvider></MantineProvider>);
+    const region = within(await screen.findByRole("region", { name: "Episodes" }));
+    expect((region.getByRole("combobox", { name: "Season" }) as HTMLInputElement).value).toBe(label);
+    expect(region.getByText(count)).toBeTruthy();
+    expect(region.getAllByRole("heading")).toHaveLength(1);
   });
 
   it("opens show details with every file grouped by season", async () => {
@@ -55,28 +73,29 @@ describe("Series page", () => {
     render(<MantineProvider env="test"><QueryClientProvider client={client}>
       <MediaTitlePage fileId={FOUNDATION.fileId} onWatch={onWatch} onBack={() => {}} />
     </QueryClientProvider></MantineProvider>);
-    const episodes = await screen.findByRole("region", { name: "Seasons and episodes" });
+    const episodes = await screen.findByRole("region", { name: "Episodes" });
     expect(vi.mocked(api.seriesEpisodes).mock.calls[0]![0]).toBe("f-s01e01");
     // One season shows at a time; the picker starts on the season of the open file.
-    const tabs = within(episodes).getAllByRole("tab");
-    expect(tabs.map(tab => tab.textContent)).toEqual(["Season 1", "Season 2", "Other files"]);
-    expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
-    let season = within(episodes).getByRole("tabpanel");
-    expect(within(season).getByRole("heading").textContent).toBe("Season 1");
-    expect(within(season).getAllByRole("button", { name: /^Play / }).map(button => button.getAttribute("aria-label")))
+    const picker = within(episodes).getByRole("combobox", { name: "Season" }) as HTMLInputElement;
+    expect(picker.value).toBe("Season 1");
+    expect(picker.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(picker);
+    expect(picker.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["Season 1", "Season 2", "Other files"]);
+    expect(within(episodes).getAllByRole("button", { name: /^Play / }).map(button => button.getAttribute("aria-label")))
       .toEqual(["Play S01E01 Episode 1", "Play S01E02 Preparing to Live"]);
-    expect(within(season).getAllByRole("button", { name: /^Watched: / })).toHaveLength(2);
-    expect(within(season).getByText("2 episodes")).toBeTruthy();
-    expect(within(season).getByText("S01E01 · Selected")).toBeTruthy();
-    fireEvent.click(tabs[1]!);
-    season = within(episodes).getByRole("tabpanel");
-    expect(within(season).queryByRole("button", { name: "Play S01E01 Episode 1" })).toBeNull();
-    fireEvent.click(within(season).getByRole("button", { name: "Play S02E01 In Seldon's Shadow" }));
+    expect(within(episodes).getAllByRole("button", { name: /^Watched: / })).toHaveLength(2);
+    expect(within(episodes).getByText("2 episodes")).toBeTruthy();
+    expect(within(episodes).getByText("S01E01 · Selected")).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "Season 2" }));
+    expect(picker.getAttribute("aria-expanded")).toBe("false");
+    expect(within(episodes).queryByRole("button", { name: "Play S01E01 Episode 1" })).toBeNull();
+    fireEvent.click(within(episodes).getByRole("button", { name: "Play S02E01 In Seldon's Shadow" }));
     expect(onWatch).toHaveBeenCalledWith("f-s02e01");
-    fireEvent.click(tabs[2]!);
-    season = within(episodes).getByRole("tabpanel");
-    expect(within(season).getByText("1 file")).toBeTruthy();
-    fireEvent.click(within(season).getByRole("button", { name: "Play Foundation (2021) Behind the scenes" }));
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole("option", { name: "Other files" }));
+    expect(within(episodes).getByText("1 file")).toBeTruthy();
+    fireEvent.click(within(episodes).getByRole("button", { name: "Play Foundation (2021) Behind the scenes" }));
     expect(onWatch).toHaveBeenCalledWith("f-extra");
   });
 });

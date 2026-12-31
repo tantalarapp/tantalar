@@ -4,10 +4,10 @@
     "commit": "0153d1c293e22db4b5cb613047707563081cfd46"
   },
   "review": {
-    "version": "0.1.1-alpha.20261231.1685",
+    "version": "0.1.1-alpha.20261231.1693",
     "docsCommit": "0153d1c293e22db4b5cb613047707563081cfd46",
-    "appSurface": "sha256:710e75bbcca64f5a41eac9fd0f096284ba5b06b2d20abd0fd54e8ecc4e2a180d",
-    "reason": "Checked Control search, Managed titles, monitoring and edit instructions. The existing controls and paths still apply. The notes explain search order and missing counts.",
-    "features": "unchanged: The catalogue already covers Control search, managed title cards, missing files and title sections. These changes improve the same controls."
+    "appSurface": "sha256:94f5d864457f32d3edc195be88e0220933ea92cde355c647b3b3c64058ef515f",
+    "reason": "The guides still describe testing saved connections and choosing episodes correctly. Test results now appear beside each action and the season menu uses less space.",
+    "features": "unchanged: The catalogue already covers season selection, connection tests and flow runs. This release improves their layout and feedback."
   }
 }

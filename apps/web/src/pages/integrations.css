@@ -48,6 +48,16 @@
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
+/* The result of a row goes below its text and its buttons. */
+.tantalar-integrations__result {
+  grid-column: 1 / -1;
+}
+
+/* The row has a gap for this line only while it has text. */
+.tantalar-integrations__result:not(:has(> :not(:empty))) {
+  position: absolute;
+}
+
 /* The default red text is too pale on the light theme. */
 .tantalar-integrations__list .mantine-Button-root[data-variant="light"] {
   background: color-mix(in srgb, var(--tantalar-color-danger, #ff6f6a) 5%, transparent);
@@ -154,6 +164,7 @@
 .tantalar-integrations__actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: calc(var(--in-u) * 2);
 }
 

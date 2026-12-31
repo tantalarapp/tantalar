@@ -14,7 +14,9 @@ import { Alert, Button, Checkbox, Pagination, PasswordInput, Text, TextInput } f
 import { api, type ApiKeyRecord } from "../api";
 import { formatShortDate } from "../date";
 import { serverNow } from "../server-clock";
+import { noAnswerReason } from "./action-failure";
 import { ActionNotice, useActionFeedback } from "./ActionNotice";
+import { ActionProgress } from "./ActionProgress";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Disclosure } from "./Disclosure";
 import "./api-key-manager.css";
@@ -65,9 +67,11 @@ async function revokeKey(id: string): Promise<void> {
   }
 }
 
-export function ApiKeyManager({ onTest, testBlocked, onReplacement }: {
+export function ApiKeyManager({ onTest, testTarget, testBlocked, onReplacement }: {
   /** Tests one key value against the saved key with this ID. Leave it out where no test exists. */
   readonly onTest?: (secret: string, keyId: string) => Promise<ApiKeyTestOutcome>;
+  /** The endpoint that a test uses. A result of another endpoint goes away. */
+  readonly testTarget?: string | null;
   /** Why a test cannot run now. */
   readonly testBlocked?: string | null;
   /** Reports the value of a replacement key while its panel is open, and again with `shown: false` when the page must drop it. */
@@ -151,6 +155,7 @@ export function ApiKeyManager({ onTest, testBlocked, onReplacement }: {
           <ReplacementPanel
             rotation={rotation}
             onTest={testBlocked ? undefined : onTest}
+            testTarget={testTarget}
             onClose={(finished) => {
               setNote(finished ? `The original ${key.name} key is revoked. The replacement stays active.` : null);
               focusKey.current = finished ? rotation.replacementId : key.id;
@@ -173,7 +178,7 @@ export function ApiKeyManager({ onTest, testBlocked, onReplacement }: {
             onSettled={() => void refresh()}
           />
         ) : open === "test" && onTest ? (
-          <TestPanel record={key} onTest={onTest} onClose={() => closePanel(key.id)} />
+          <TestPanel record={key} onTest={onTest} testTarget={testTarget} onClose={() => closePanel(key.id)} />
         ) : null}
       </li>
     );
@@ -186,12 +191,12 @@ export function ApiKeyManager({ onTest, testBlocked, onReplacement }: {
       {all.length > 0 && current.length === 0 ? <p className="tantalar-keys__empty">No active API keys. Create one below.</p> : null}
       {onTest && testBlocked && current.length > 0 ? <p className="tantalar-keys__empty">{testBlocked}</p> : null}
       <KeyList label="API keys" keys={current} pinned={rotation?.original.id ?? panel?.id} row={row} />
+      <ActionNotice message={note} title="API keys" severity={noteSeverity} revision={noteRevision} />
       {past.length > 0 ? (
         <Disclosure label={`${past.length} revoked or expired ${past.length === 1 ? "key" : "keys"}`}>
           <KeyList label="Revoked or expired API keys" keys={past} row={row} />
         </Disclosure>
       ) : null}
-      <ActionNotice message={note} title="API keys" severity={noteSeverity} revision={noteRevision} />
       {revoking ? <ConfirmDialog
         opened={confirming}
         title={`Revoke ${revoking.name}?`}
@@ -282,15 +287,22 @@ function KeyPanel({ label, children }: { readonly label: string; readonly childr
   );
 }
 
-function TestResult({ outcome }: { readonly outcome: ApiKeyTestOutcome | null }) {
-  return outcome ? <p className="tantalar-key__result" role={outcome.ok ? "status" : "alert"} data-ok={outcome.ok}>{outcome.message}</p> : null;
+function TestResult({ outcome, testing }: { readonly outcome: ApiKeyTestOutcome | null; readonly testing: boolean }) {
+  return (
+    <>
+      <ActionProgress>{testing && "Testing key…"}</ActionProgress>
+      {outcome ? <p className="tantalar-key__result" role={outcome.ok ? "status" : "alert"} data-ok={outcome.ok}>{outcome.message}</p> : null}
+    </>
+  );
 }
 
-function useKeyTest(onTest: ((secret: string, keyId: string) => Promise<ApiKeyTestOutcome>) | undefined) {
+function useKeyTest(onTest: ((secret: string, keyId: string) => Promise<ApiKeyTestOutcome>) | undefined, target: string | null | undefined) {
   const [outcome, setOutcome] = useState<ApiKeyTestOutcome | null>(null);
   const [testing, setTesting] = useState(false);
   // A result belongs to the value that was tested. An edit in the meantime makes it stale.
   const latest = useRef(0);
+  const clear = () => { latest.current += 1; setOutcome(null); };
+  useEffect(clear, [target]);
   const run = async (secret: string, keyId: string) => {
     if (!onTest || testing) return;
     const ticket = ++latest.current;
@@ -300,21 +312,22 @@ function useKeyTest(onTest: ((secret: string, keyId: string) => Promise<ApiKeyTe
     try {
       report(await onTest(secret, keyId));
     } catch (error) {
-      report({ ok: false, message: `The test did not finish: ${(error as Error).message}` });
+      report({ ok: false, message: `The test did not finish. ${noAnswerReason(error) ?? "Try again."}` });
     } finally {
       setTesting(false);
     }
   };
-  return { outcome, testing, run, clear: () => { latest.current += 1; setOutcome(null); } };
+  return { outcome, testing, run, clear };
 }
 
-function TestPanel({ record, onTest, onClose }: {
+function TestPanel({ record, onTest, testTarget, onClose }: {
   readonly record: ApiKeyRecord;
   readonly onTest: (secret: string, keyId: string) => Promise<ApiKeyTestOutcome>;
+  readonly testTarget?: string | null;
   readonly onClose: () => void;
 }) {
   const [secret, setSecret] = useState("");
-  const test = useKeyTest(onTest);
+  const test = useKeyTest(onTest, testTarget);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (secret.trim()) void test.run(secret.trim(), record.id);
@@ -329,7 +342,7 @@ function TestPanel({ record, onTest, onClose }: {
           value={secret}
           onChange={(event) => { setSecret(event.currentTarget.value); test.clear(); }}
         />
-        <TestResult outcome={test.outcome} />
+        <TestResult outcome={test.outcome} testing={test.testing} />
         <div className="tantalar-key__buttons">
           <Button type="submit" size="sm" loading={test.testing} disabled={!secret.trim()}>Run test</Button>
           <Button size="sm" variant="default" onClick={onClose}>Close</Button>
@@ -390,9 +403,10 @@ function RotatePanel({ record, creating, setCreating, onCancel, onCreated, onSet
   );
 }
 
-function ReplacementPanel({ rotation, onTest, onClose }: {
+function ReplacementPanel({ rotation, onTest, testTarget, onClose }: {
   readonly rotation: Rotation;
   readonly onTest?: (secret: string, keyId: string) => Promise<ApiKeyTestOutcome>;
+  readonly testTarget?: string | null;
   readonly onClose: (finished: boolean) => void;
 }) {
   const { original, replacementId, secret } = rotation;
@@ -400,7 +414,7 @@ function ReplacementPanel({ rotation, onTest, onClose }: {
   const [installed, setInstalled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const test = useKeyTest(onTest);
+  const test = useKeyTest(onTest, testTarget);
 
   const copy = async () => {
     try {
@@ -436,7 +450,7 @@ function ReplacementPanel({ rotation, onTest, onClose }: {
         {onTest ? <Button size="sm" variant="default" loading={test.testing} onClick={() => void test.run(secret, replacementId)}>Test replacement</Button> : null}
         <span role="status" className="tantalar-key__copied">{copied}</span>
       </div>
-      <TestResult outcome={test.outcome} />
+      <TestResult outcome={test.outcome} testing={test.testing} />
       <Checkbox
         checked={installed}
         disabled={busy}

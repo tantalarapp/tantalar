@@ -916,7 +916,7 @@ function RunTrace({ run, definition }: { run: FlowRunRecord; definition: FlowDef
   );
 }
 
-function RunHistory({ flowId, onOpen }: { flowId: string; onOpen: (run: FlowRunRecord) => void }) {
+function RunHistory({ flowId, testing, onOpen }: { flowId: string; testing: boolean; onOpen: (run: FlowRunRecord) => void }) {
   const [page, setPage] = useState(1);
   const runs = useQuery({ queryKey: ["flows", "runs", flowId, page], queryFn: () => api.flowRuns(flowId, { page, pageSize: 10 }) });
   if (runs.isPending) return <Stack gap="xs">{[0, 1, 2].map(n => <Skeleton key={n} height={44} />)}</Stack>;
@@ -929,7 +929,7 @@ function RunHistory({ flowId, onOpen }: { flowId: string; onOpen: (run: FlowRunR
           const status = runStatus(run);
           return (
             <li key={run.id}>
-              <button type="button" className="flow-history__row" onClick={() => onOpen(run)} aria-label={`Show trace for ${run.mode === "dry_run" ? "test run" : "live run"} at ${formatDate(run.startedAt)}`}>
+              <button type="button" className="flow-history__row" disabled={testing} onClick={() => onOpen(run)} aria-label={`Show trace for ${run.mode === "dry_run" ? "test run" : "live run"} at ${formatDate(run.startedAt)}`}>
                 <span className="flow-history__main">
                   <StatusPill tone={status.tone}>{status.label}</StatusPill>
                   <Text size="xs" c="dimmed">{run.mode === "dry_run" ? "Test run" : "Live"}</Text>
@@ -958,6 +958,52 @@ export function toDraft(flow: FlowRecord): FlowDraft {
 }
 
 type SampleChoice = FlowDryRunSample | "event";
+
+// ---- Test run feedback ---------------------------------------------------
+
+/** The latest test run. `from` is the button that started it, so the result shows beside that button. */
+interface TestFeedback {
+  from: "topbar" | "trace";
+  tone: "active" | "success" | "warning" | "danger";
+  text: string;
+}
+
+const OPENING_TEST: TestFeedback = { from: "topbar", tone: "active", text: "Opening the flow for the test run…" };
+
+/** What to do next after a failed request. The server's own error text never shows. */
+function testAdvice(error: unknown, byEvent = false): string {
+  switch ((error as Partial<ApiError> | null)?.status) {
+    case 401: return "Your session ended. Sign in, then try again.";
+    case 403: return "Reload the page, sign in as an administrator, then try again.";
+    case 404: return byEvent ? "Check the event ID. If it is correct, the flow no longer exists." : "The flow no longer exists. Go back to flows.";
+    case 408: return "Tantalar took too long to answer. Try again.";
+    case 503: return "Tantalar is not ready. Wait a moment, then try again.";
+    case undefined: return "Could not reach Tantalar. Check that the server is running, then try again.";
+    default: return "Try again. If it fails again, check the server log.";
+  }
+}
+
+/** The outcome of a finished test run, or null for a reply that is not one. */
+function testOutcome(run: FlowRunRecord | null | undefined, sample: SampleChoice): Pick<TestFeedback, "tone" | "text"> | null {
+  if (!run || !Array.isArray(run.steps)) return null;
+  const source = sample === "event" ? "the event" : SAMPLE_OPTIONS.find(option => option.value === sample)?.label ?? "the sample";
+  if (run.status === "succeeded") return { tone: "success", text: `Test run succeeded with ${source}. No actions ran.` };
+  if (run.status === "skipped_no_match") return { tone: "warning", text: `No step ran. The ${sample === "event" ? "event" : "sample"} does not match the trigger.` };
+  if (run.status !== "failed") return null;
+  const step = run.steps.find(entry => entry.status === "failed");
+  return { tone: "danger", text: `Test run failed${step ? ` at ${BLOCK_LABELS[step.type] ?? step.type}` : ""}. Run trace shows the cause.` };
+}
+
+/** The status region stays mounted, so screen readers announce progress and success. An error is an alert. */
+function TestRunFeedback({ feedback, from }: { feedback: TestFeedback | null; from: TestFeedback["from"] }) {
+  const shown = feedback?.from === from ? feedback : null;
+  const line = shown && <StatusIndicator tone={shown.tone}>{shown.text}</StatusIndicator>;
+  const failed = shown?.tone === "danger";
+  return <>
+    <div className="flow-test-result" role="status">{failed ? null : line}</div>
+    {failed ? <div className="flow-test-result" role="alert">{line}</div> : null}
+  </>;
+}
 
 export function FlowEditor({ flowId, initialDraft, catalog, autoRun = false, onBack }: {
   flowId: string | null;
@@ -991,6 +1037,14 @@ export function FlowEditor({ flowId, initialDraft, catalog, autoRun = false, onB
   const pendingFocus = useRef<{ field?: string } | null>(null);
   const autoRan = useRef(false);
   const testRunRef = useRef<(() => Promise<void>) | null>(null);
+  const [testFeedback, setTestFeedback] = useState<TestFeedback | null>(null);
+  const testing = useRef(false);
+  // Counts edits to what a test checks. A reply for an older count is stale.
+  const testInput = useRef(0);
+
+  useEffect(() => {
+    if (autoRun) setTestFeedback(OPENING_TEST);
+  }, [autoRun]);
 
   // Start from a fresh server read, never from an older cached copy.
   // A later read replaces the draft only while it has no local edits.
@@ -1042,11 +1096,15 @@ export function FlowEditor({ flowId, initialDraft, catalog, autoRun = false, onB
   }, [definition, serverIssues]);
   const trace = useMemo(() => new Map((run?.steps ?? []).map(step => [step.stepId, step])), [run]);
 
-  if (flowId && loaded.isError) {
-    return <Alert color="red" title="Flow unavailable">{(loaded.error as Error).message}<Group mt="sm" gap="xs"><Button variant="default" size="compact-sm" onClick={() => void loaded.refetch()}>Retry</Button><Button variant="subtle" size="compact-sm" onClick={onBack}>Back to flows</Button></Group></Alert>;
+  const reopening = autoRun && !draft && loaded.isFetching;
+  if (flowId && loaded.isError && !reopening) {
+    return <Stack gap="md">{autoRun ? <TestRunFeedback feedback={null} from="topbar" /> : null}<Alert color="red" title="Flow unavailable">{autoRun && !draft ? `The flow did not open, so the test did not run. ${testAdvice(loaded.error)}` : (loaded.error as Error).message}<Group mt="sm" gap="xs"><Button variant="default" size="compact-sm" onClick={() => void loaded.refetch()}>Retry</Button><Button variant="subtle" size="compact-sm" onClick={onBack}>Back to flows</Button></Group></Alert></Stack>;
   }
   if (!draft || !definition) {
-    return <Stack gap="md" aria-busy="true" data-testid="flow-editor-loading"><Skeleton height={56} /><div className="flow-editor"><Stack gap="sm">{[0, 1, 2].map(n => <Skeleton key={n} height={96} />)}</Stack><Skeleton height={320} /></div></Stack>;
+    return <Stack gap="md">
+      {autoRun ? <TestRunFeedback feedback={testFeedback} from="topbar" /> : null}
+      <Stack gap="md" aria-busy="true" data-testid="flow-editor-loading"><Skeleton height={56} /><div className="flow-editor"><Stack gap="sm">{[0, 1, 2].map(n => <Skeleton key={n} height={96} />)}</Stack><Skeleton height={320} /></div></Stack>
+    </Stack>;
   }
 
   // `changed`: edits since the last save, or since the template for a new flow.
@@ -1057,9 +1115,15 @@ export function FlowEditor({ flowId, initialDraft, catalog, autoRun = false, onB
   const sampleChoice: SampleChoice = sample ?? defaultSample(definition.trigger);
   const count = blockCount(definition);
 
+  /** An edit makes the last result stale. Progress stays until the request ends. */
+  const clearTestResult = () => {
+    testInput.current += 1;
+    setRun(null);
+    setTestFeedback(current => current?.tone === "active" ? current : null);
+  };
   const setDefinition = (update: (definition: FlowDefinition) => FlowDefinition) => {
     setDraft(current => current ? { ...current, definition: update(current.definition) } : current);
-    setRun(null);
+    clearTestResult();
     // Server issue paths use list indexes; they are wrong after any edit.
     setServerIssues([]);
   };
@@ -1108,7 +1172,8 @@ export function FlowEditor({ flowId, initialDraft, catalog, autoRun = false, onB
     },
   };
 
-  async function save(): Promise<string | null> {
+  /** `onTestBlocked` reports the failure beside the test button instead of as raw server text. */
+  async function save(onTestBlocked?: (failure: ApiError) => void): Promise<string | null> {
     if (!draft) return null;
     setBusy("save");
     setServerError(null);
@@ -1127,34 +1192,65 @@ export function FlowEditor({ flowId, initialDraft, catalog, autoRun = false, onB
       return flow.id;
     } catch (error) {
       const failure = error as ApiError;
-      setServerError(failure.message);
+      if (!onTestBlocked || failure.issues?.length) setServerError(failure.message);
       setServerIssues(failure.issues ?? []);
+      onTestBlocked?.(failure);
       return null;
     } finally {
       setBusy(null);
     }
   }
 
-  async function testRun() {
+  async function testRun(from: TestFeedback["from"] = "topbar") {
+    if (testing.current) return;
+    const report = (tone: TestFeedback["tone"], text: string) => setTestFeedback({ from, tone, text });
     // Check the event ID first, so a bad ID never saves the flow.
     if (sampleChoice === "event" && !/^[0-9a-f-]{36}$/.test(eventId.trim())) {
-      setServerError("Enter the 36-character ID of an event from the event log.");
+      report("danger", "Enter the 36-character ID of an event from the event log.");
       return;
     }
-    let target = id;
-    if (dirty || !target) target = await save();
-    if (!target) return;
-    setBusy("run");
+    testing.current = true;
+    const input = testInput.current;
+    setRun(null);
     setServerError(null);
     try {
-      const result = await api.dryRunFlow(target, sampleChoice === "event" ? { eventId: eventId.trim() } : { sample: sampleChoice });
+      let target = id;
+      if (dirty || !target) {
+        report("active", "Saving the flow before the test…");
+        target = await save(failure => report("danger", failure.issues?.length
+          ? "The test did not run. Correct the problems under “Flow not saved”, then test again."
+          : `The flow was not saved, so the test did not run. ${testAdvice(failure)}`));
+      }
+      if (!target) return;
+      if (input !== testInput.current) {
+        report("warning", "The flow or the sample changed before the test. Test again for a current result.");
+        return;
+      }
+      setBusy("run");
+      report("active", `Testing with ${sampleChoice === "event" ? "the event" : SAMPLE_OPTIONS.find(option => option.value === sampleChoice)?.label ?? "the sample"}…`);
+      let result: Awaited<ReturnType<typeof api.dryRunFlow>> | null = null;
+      let failure: unknown = null;
+      try {
+        result = await api.dryRunFlow(target, sampleChoice === "event" ? { eventId: eventId.trim() } : { sample: sampleChoice });
+      } catch (error) {
+        failure = error;
+      }
+      if (result) void client.invalidateQueries({ queryKey: ["flows", "runs", target] });
+      if (input !== testInput.current) {
+        report("warning", "The flow or the sample changed during the test. Test again for a current result.");
+        return;
+      }
+      const outcome = testOutcome(result?.run, sampleChoice);
+      if (!result || !outcome) {
+        report("danger", `The test did not finish. ${failure ? testAdvice(failure, sampleChoice === "event") : "Try again. If it fails again, check the server log."}`);
+        return;
+      }
       pendingFocus.current = {};
       setRun(result.run);
       setTab("trace");
-      await client.invalidateQueries({ queryKey: ["flows", "runs", target] });
-    } catch (error) {
-      setServerError((error as Error).message);
+      report(outcome.tone, outcome.text);
     } finally {
+      testing.current = false;
       setBusy(null);
     }
   }
@@ -1188,13 +1284,14 @@ export function FlowEditor({ flowId, initialDraft, catalog, autoRun = false, onB
         </div>
         <div className="flow-topbar__actions">
           <Switch label="Enabled" checked={draft.enabled} onChange={event => { const enabled = event.currentTarget.checked; setDraft(current => current && { ...current, enabled }); }} />
-          <Button variant="default" onClick={() => void save()} loading={busy === "save"} disabled={busy !== null || (!dirty && Boolean(id))} data-dirty={dirty || undefined} leftSection={dirty ? <span className="flow-dirty-dot" aria-hidden="true" /> : undefined}>
+          <Button variant="default" onClick={() => { setTestFeedback(current => current?.tone === "danger" ? null : current); void save(); }} loading={busy === "save"} disabled={busy !== null || (!dirty && Boolean(id))} data-dirty={dirty || undefined} leftSection={dirty ? <span className="flow-dirty-dot" aria-hidden="true" /> : undefined}>
             {dirty ? "Save" : "Saved"}
           </Button>
           <Button onClick={() => void testRun()} loading={busy === "run"} disabled={busy !== null} leftSection={<IconPlayFill width={12} height={12} fill="currentColor" aria-hidden="true" />}>
             {dirty || !id ? "Save and test run" : "Test run"}
           </Button>
         </div>
+        <TestRunFeedback feedback={testFeedback} from={tab === "trace" ? "topbar" : testFeedback?.from ?? "topbar"} />
       </section>
       {dirty ? <Text size="xs" c="dimmed" role="status">Unsaved changes. A test run saves the flow first.</Text> : null}
       {serverError ? (
@@ -1221,10 +1318,10 @@ export function FlowEditor({ flowId, initialDraft, catalog, autoRun = false, onB
                 allowDeselect={false}
                 value={sampleChoice}
                 data={[...SAMPLE_OPTIONS, { value: "event", label: "Event from the log" }]}
-                onChange={value => { setSample((value ?? null) as SampleChoice | null); setRun(null); }}
+                onChange={value => { setSample((value ?? null) as SampleChoice | null); clearTestResult(); }}
               />
             </div>
-            {sampleChoice === "event" ? <TextInput aria-label="Event ID" placeholder="Event ID" className="flow-event-id flow-mono-input" value={eventId} onChange={event => setEventId(event.currentTarget.value)} /> : null}
+            {sampleChoice === "event" ? <TextInput aria-label="Event ID" placeholder="Event ID" className="flow-event-id flow-mono-input" value={eventId} onChange={event => { setEventId(event.currentTarget.value); clearTestResult(); }} /> : null}
           </div>
           <div className="flow-stack flow-stack--main">
             <BlockCard block={definition.trigger} index={0} ctx={ctx} />
@@ -1262,11 +1359,12 @@ export function FlowEditor({ flowId, initialDraft, catalog, autoRun = false, onB
               />
             </Tabs.Panel>
             <Tabs.Panel value="trace" pt="md">
+              <TestRunFeedback feedback={testFeedback} from="trace" />
               {run ? <RunTrace run={run} definition={definition} /> : (
                 <Stack gap="xs" className="flow-empty-trace">
-                  <Text size="sm" fw={500}>No test run yet</Text>
+                  <Text size="sm" fw={500}>{testFeedback?.tone === "active" ? "Test run in progress" : testFeedback ? "No test result" : "No test run yet"}</Text>
                   <Text size="xs" c="dimmed">Choose a sample and select Test run. A test run checks conditions and renders values. It does not run actions, send requests or start scripts.</Text>
-                  <Button size="compact-sm" variant="default" onClick={() => void testRun()} disabled={busy !== null} leftSection={<IconPlayFill width={10} height={10} fill="currentColor" aria-hidden="true" />}>{dirty || !id ? "Save and test run" : "Test run"}</Button>
+                  <Button size="compact-sm" variant="default" onClick={() => void testRun("trace")} disabled={busy !== null} leftSection={<IconPlayFill width={10} height={10} fill="currentColor" aria-hidden="true" />}>{dirty || !id ? "Save and test run" : "Test run"}</Button>
                 </Stack>
               )}
             </Tabs.Panel>
@@ -1274,7 +1372,7 @@ export function FlowEditor({ flowId, initialDraft, catalog, autoRun = false, onB
               <Text size="xs" c="dimmed" className="tantalar-tabular" data-testid="flow-metrics">
                 {metrics ? `Last 7 days: ${metrics.runs} ${metrics.runs === 1 ? "run" : "runs"} · ${metrics.failures} failed · average ${formatMs(metrics.averageDurationMs)}` : "Not saved yet"} · Test runs are not counted
               </Text>
-              {id ? <RunHistory flowId={id} onOpen={(entry) => { setRun(entry); setTab("trace"); }} /> : null}
+              {id ? <RunHistory flowId={id} testing={testFeedback?.tone === "active"} onOpen={(entry) => { setTestFeedback(null); setRun(entry); setTab("trace"); }} /> : null}
             </Tabs.Panel>
           </Tabs>
         </aside>

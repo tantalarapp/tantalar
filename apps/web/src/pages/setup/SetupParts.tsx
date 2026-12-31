@@ -35,6 +35,22 @@ export function SetupResult({ tone, children }: { readonly tone: "success" | "er
   </p>;
 }
 
+export type SetupOutcome = { readonly tone: "success" | "error" | "neutral"; readonly text: string } | null;
+
+/** Progress and the lasting result of one action. The status region stays mounted, so screen readers announce each change. */
+export function SetupFeedback({ outcome }: { readonly outcome: SetupOutcome | undefined }) {
+  const failed = outcome?.tone === "error";
+  return <>
+    <div role="status" aria-atomic="true" className="tantalar-setup__live">
+      {outcome && !failed ? <p className="tantalar-setup__result" data-tone={outcome.tone}>
+        {outcome.tone === "success" ? <IconCheckmark aria-hidden="true" /> : null}
+        <span>{outcome.text}</span>
+      </p> : null}
+    </div>
+    {outcome && failed ? <SetupResult tone="error">{outcome.text}</SetupResult> : null}
+  </>;
+}
+
 /** A titled group inside a step. */
 export function SetupSection({ title, icon, description, children, aside }: {
   readonly title: string;

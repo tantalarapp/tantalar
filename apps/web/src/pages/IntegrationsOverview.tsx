@@ -6,7 +6,9 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, typ
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Checkbox, TextInput } from "@mantine/core";
 import { api, type McpStatus, type WebhookRecord } from "../api";
+import { failureReason, noAnswerReason, wasRefused } from "../components/action-failure";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
+import { ActionProgress } from "../components/ActionProgress";
 import { SecretOnce } from "../components/SecretOnce";
 import { StatusIndicator, type StatusTone } from "../components/StatusIndicator";
 import { formatDateTime } from "../date";
@@ -165,7 +167,7 @@ function WebhooksPanel() {
   const hooks = useQuery({ queryKey: ["settings", "webhooks"], queryFn: () => api.webhooks(), retry: false });
   const [adding, setAdding] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [testing, setTesting] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
   const [url, setUrl] = useState("");
   const [envVar, setEnvVar] = useState("");
   const [note, setNote, noteSeverity, noteRevision] = useActionFeedback();
@@ -185,73 +187,46 @@ function WebhooksPanel() {
     setCreating(true);
     try {
       await api.createWebhook(url.trim(), [ALL_EVENTS], envVar.trim());
-      setNote("Webhook destination saved.");
+      setNote(`Webhook for ${hostOf(url.trim())} saved. Select Test delivery to check it.`);
       close();
-      void refresh();
     } catch (err) {
-      setNote((err as Error).message, "error");
+      setNote(`Could not save the webhook. ${failureReason(err)}${wasRefused(err) ? "" : " If it appears in the list, it is saved."}`, "error");
     } finally {
       setCreating(false);
-    }
-  };
-
-  const test = async (id: string) => {
-    setNote(null);
-    setTesting(id);
-    try {
-      const r = await api.testWebhook(id);
-      setNote(r.ok ? `Test delivery succeeded (status ${r.status}).` : `Test delivery failed: ${r.detail ?? r.code ?? `status ${r.status}`}`, r.ok ? "success" : "error");
-    } catch (err) {
-      setNote(`Test delivery failed: ${(err as Error).message}`, "error");
-    } finally {
-      setTesting(null);
       void refresh();
     }
   };
 
-  const remove = (id: string) => {
-    setNote(null);
-    void api.deleteWebhook(id).then(refresh).catch((err: Error) => setNote(`Could not delete the webhook: ${err.message}`, "error"));
+  // The row that held the focus goes away.
+  const removed = (message: string) => {
+    setNote(message);
+    (focus.opener.current ?? focus.field.current)?.focus();
+    void refresh();
   };
 
   return (
     <Panel title="Webhooks" testId="webhooks-block" lead="Tantalar signs each delivery with a secret from an environment variable. Only the variable name is stored.">
       {hooks.isPending ? <div className="tantalar-settings-panel__body" aria-busy="true">Loading webhooks…</div> : null}
-      {hooks.isError ? <div className="tantalar-settings-panel__body"><Alert role="alert" color="red">{(hooks.error as Error).message}</Alert></div> : null}
+      {hooks.isError ? <div className="tantalar-settings-panel__body"><Alert role="alert" color="red">Could not load the webhooks. {failureReason(hooks.error)}</Alert></div> : null}
       {hooks.data?.webhooks.length === 0 ? <p className="tantalar-settings-panel__body tantalar-integrations__empty">No webhooks.</p> : null}
       {hooks.data?.webhooks.length ? (
         <ul className="tantalar-integrations__list" aria-label="Webhooks">
           {hooks.data.webhooks.map((hook) => (
-            <li key={hook.id} className="tantalar-integrations__hook">
-              <div>
-                <p className="tantalar-integrations__name">{hook.url}</p>
-                <Delivery hook={hook} />
-                <p className="tantalar-settings-help">
-                  {hook.secretEnvVarNameSetInEnv ? "Signing variable is set" : "Signing variable is missing on the server"}
-                  {" · "}
-                  {hook.eventTypes.includes(ALL_EVENTS) ? "All events" : hook.eventTypes.join(", ") || "No events"}
-                  {hook.active ? "" : " · Inactive"}
-                </p>
-                <p className="tantalar-integrations__scopes">ID {hook.id}</p>
-              </div>
-              <div className="tantalar-integrations__actions">
-                <Button size="compact-sm" variant="default" aria-label={`Test delivery to ${hook.url}`} loading={testing === hook.id} disabled={testing !== null && testing !== hook.id} onClick={() => void test(hook.id)}>Test delivery</Button>
-                <Button size="compact-sm" variant="light" color="red" aria-label={`Delete ${hook.url}`} onClick={() => remove(hook.id)}>Delete</Button>
-              </div>
-            </li>
+            <WebhookRow key={hook.id} hook={hook} testing={testing} onTesting={setTesting} onStart={() => setNote(null)} onTested={() => void refresh()} onRemoved={removed} />
           ))}
         </ul>
       ) : null}
-      <ActionNotice className="tantalar-integrations__notice" message={note} title="Webhooks" severity={noteSeverity} revision={noteRevision} />
+      <ActionNotice className="tantalar-integrations__notice" message={note} title="Webhooks" severity={noteSeverity} revision={noteRevision} inlineSuccess />
       {adding ? (
         <form className="tantalar-settings-panel__body tantalar-integrations__form" aria-label="New webhook" onSubmit={(event) => void create(event)}>
           <div className="tantalar-integrations__fields">
-            <TextInput ref={focus.field} label="Destination URL" inputMode="url" autoComplete="off" placeholder="https://example.invalid/hook" value={url} onChange={(e) => setUrl(e.currentTarget.value)} />
-            <TextInput label="Signing secret variable name" autoComplete="off" autoCapitalize="off" spellCheck={false} placeholder="TANTALAR_WEBHOOK_SECRET" value={envVar} onChange={(e) => setEnvVar(e.currentTarget.value)} />
+            <TextInput ref={focus.field} label="Destination URL" inputMode="url" autoComplete="off" placeholder="https://example.invalid/hook" readOnly={creating} value={url} onChange={(e) => setUrl(e.currentTarget.value)} />
+            <TextInput label="Signing secret variable name" autoComplete="off" autoCapitalize="off" spellCheck={false} placeholder="TANTALAR_WEBHOOK_SECRET" readOnly={creating} value={envVar} onChange={(e) => setEnvVar(e.currentTarget.value)} />
           </div>
           <div className="tantalar-integrations__actions">
             <Button type="submit" loading={creating} disabled={!url.trim() || !envVar.trim()}>Add webhook</Button>
             <Button variant="default" disabled={creating} onClick={() => { setNote(null); close(); }}>Cancel</Button>
+            <ActionProgress>{creating && "Saving webhook…"}</ActionProgress>
           </div>
         </form>
       ) : (
@@ -263,11 +238,112 @@ function WebhooksPanel() {
   );
 }
 
+/** Names a webhook in a message. The path of an address can hold a token, and messages also go to the notification log. */
+function hostOf(url: string): string {
+  try { return new URL(url).host; } catch { return "this address"; }
+}
+
+type Outcome = readonly [message: string, severity: "success" | "error"];
+
+function testOutcome({ url, active }: WebhookRecord, { ok, status = 0, detail }: Awaited<ReturnType<typeof api.testWebhook>>): Outcome {
+  const host = hostOf(url);
+  if (ok === true) return [`${host} accepted the test.${active ? "" : " This webhook is inactive, so it gets no events."}`, "success"];
+  if (ok !== false) return ["Tantalar got an unexpected reply. Test again.", "error"];
+  if (status === 401 || status === 403) return [`${host} refused the test (status ${status}). Check that it uses the same signing secret.`, "error"];
+  if (status === 404 || status === 410) return [`${host} has nothing at this address (status ${status}). Add the webhook again with the correct URL.`, "error"];
+  if (status >= 500) return [`${host} had a fault (status ${status}). Correct it there, then test again.`, "error"];
+  if (status > 0) return [`${host} did not accept the test (status ${status}). Check what it expects, then test again.`, "error"];
+  if (/timeout|timed out/i.test(detail ?? "")) return [`${host} did not answer in time. Check that it is running, then test again.`, "error"];
+  return [`Tantalar could not reach ${host}. Check the address and that it is running, then test again.`, "error"];
+}
+
+function testFailure(error: unknown): string {
+  const status = (error as { status?: number })?.status;
+  if (status === 401 || status === 403) return "Your session ended. Sign in, then test again.";
+  if ((error as { code?: string }).code === "skipped_no_secret") return "Not sent: the signing variable is not set on the server. Set it, restart Tantalar, then test again.";
+  const lost = noAnswerReason(error);
+  return lost ? `The result is unknown. ${lost}` : "Tantalar could not run the test. Try again.";
+}
+
+function WebhookRow({ hook, testing, onTesting, onStart, onTested, onRemoved }: {
+  readonly testing: boolean;
+  readonly onTesting: (active: boolean) => void;
+  readonly hook: WebhookRecord;
+  readonly onStart: () => void;
+  readonly onTested: () => void;
+  /** The webhook does not exist any more. */
+  readonly onRemoved: (message: string) => void;
+}) {
+  const [working, setWorking] = useState<"test" | "delete" | null>(null);
+  const [removed, setRemoved] = useState(false);
+  const [note, setNote, noteSeverity, noteRevision] = useActionFeedback();
+  const host = hostOf(hook.url);
+
+  const run = async (action: "test" | "delete") => {
+    if (working || removed || (action === "test" && testing)) return;
+    if (action === "test") onTesting(true);
+    onStart();
+    setNote(null);
+    setWorking(action);
+    try {
+      if (action === "test") {
+        setNote(...testOutcome(hook, await api.testWebhook(hook.id)));
+      } else {
+        await api.deleteWebhook(hook.id);
+        setRemoved(true);
+        onRemoved(`Webhook for ${host} deleted.`);
+        return;
+      }
+    } catch (error) {
+      if ((error as { status?: number }).status === 404) {
+        setRemoved(true);
+        onRemoved(action === "delete" ? `Webhook for ${host} deleted.` : `The webhook for ${host} was already deleted, so no test was sent.`);
+        return;
+      }
+      setNote(action === "test" ? testFailure(error) : `Could not delete the webhook. ${failureReason(error)}`, "error");
+    } finally {
+      setWorking(null);
+      if (action === "test") onTesting(false);
+    }
+    onTested();
+  };
+
+  return (
+    <li className="tantalar-integrations__hook">
+      <div>
+        <p className="tantalar-integrations__name">{hook.url}</p>
+        <Delivery hook={hook} />
+        <p className="tantalar-settings-help">
+          {hook.secretEnvVarNameSetInEnv ? "Signing variable is set" : "Signing variable is missing on the server"}
+          {" · "}
+          {hook.eventTypes.includes(ALL_EVENTS) ? "All events" : hook.eventTypes.join(", ") || "No events"}
+          {hook.active ? "" : " · Inactive"}
+        </p>
+        <p className="tantalar-integrations__scopes">ID {hook.id}</p>
+      </div>
+      <div className="tantalar-integrations__actions">
+        <Button size="compact-sm" variant="default" aria-label={`Test delivery to ${hook.url}`} loading={working === "test"} disabled={removed || testing || working === "delete"} onClick={() => void run("test")}>Test delivery</Button>
+        <Button size="compact-sm" variant="light" color="red" aria-label={`Delete ${hook.url}`} loading={working === "delete"} disabled={removed || working === "test"} onClick={() => void run("delete")}>Delete</Button>
+      </div>
+      <div className="tantalar-integrations__result">
+        <ActionProgress>{working === "test" ? `Sending a test to ${host}…` : working === "delete" ? "Deleting webhook…" : null}</ActionProgress>
+        <ActionNotice message={note} title="Webhook" severity={noteSeverity} revision={noteRevision} inlineSuccess />
+      </div>
+    </li>
+  );
+}
+
 const DELIVERY_STATES: Readonly<Record<string, { readonly label: string; readonly tone: StatusTone }>> = {
   delivered: { label: "Delivered", tone: "success" },
   failed: { label: "Delivery failed", tone: "danger" },
   skipped_no_secret: { label: "Not sent", tone: "warning" },
 };
+
+/** The server stores the technical cause of a failure. Only an HTTP status helps here. */
+function deliveryDetail({ lastStatus, lastDetail }: WebhookRecord): string | null {
+  if (lastDetail && /^status \d{3}$/.test(lastDetail)) return lastDetail;
+  return lastStatus === "failed" ? "no answer" : null;
+}
 
 function Delivery({ hook }: { readonly hook: WebhookRecord }) {
   if (!hook.lastStatus) return <StatusIndicator tone="neutral">No deliveries yet</StatusIndicator>;
@@ -275,7 +351,7 @@ function Delivery({ hook }: { readonly hook: WebhookRecord }) {
   return (
     <p className="tantalar-integrations__delivery">
       <StatusIndicator tone={state.tone}>{state.label}</StatusIndicator>
-      <span>{[hook.lastDeliveryAt ? formatDateTime(hook.lastDeliveryAt) : null, hook.lastDetail].filter(Boolean).join(" · ")}</span>
+      <span>{[hook.lastDeliveryAt ? formatDateTime(hook.lastDeliveryAt) : null, deliveryDetail(hook)].filter(Boolean).join(" · ")}</span>
     </p>
   );
 }
@@ -305,7 +381,7 @@ function McpPanel({ onOpen }: { readonly onOpen?: () => void }) {
       lead="AI clients connect to Tantalar through this server."
     >
       {mcp.isPending ? <div className="tantalar-settings-panel__body" aria-busy="true">Loading MCP status…</div> : null}
-      {mcp.isError ? <div className="tantalar-settings-panel__body"><Alert role="alert" color="red">{(mcp.error as Error).message}</Alert></div> : null}
+      {mcp.isError ? <div className="tantalar-settings-panel__body"><Alert role="alert" color="red">Could not load the MCP status. {failureReason(mcp.error)}</Alert></div> : null}
       {mcp.data ? (
         <dl className="tantalar-settings-panel__body tantalar-integrations__facts">
           {mcp.data.mounted ? (

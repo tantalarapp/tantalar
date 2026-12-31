@@ -5,6 +5,15 @@ Control → System → Updates shows these notes to people who have an older ver
 - One section for each version, newest first. `pnpm version:set` gives the section "Unreleased" its version.
 - One list in each section: "Changes". At most 6 points, only what a person notices. Each point is one short line of plain text and starts with its topic and a colon.
 
+## 0.1.1-alpha.20261231.1693 · 0.1.1 alpha.20261231.1693
+
+### Changes
+
+- Connection tests: See progress and results beside the Test button, including when automatic requests are paused.
+- Flows: Follow a test run without confusing its result with a previous run.
+- Media: The theme and sign-out buttons now sit the same distance from the edges of the account card.
+- Episodes: Choose a season from one compact menu that keeps the selected season visible.
+
 ## 0.1.1-alpha.20261231.1685 · 0.1.1 alpha.20261231.1685
 
 ### Changes

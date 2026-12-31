@@ -1805,6 +1805,56 @@ describe("Control operation views", () => {
     expect(screen.getByText("Example Indexer is reachable.").closest("article")?.getAttribute("data-severity")).toBe("success");
   });
 
+  it("shows progress and safe test results beside the indexer and in the editor", async () => {
+    apiMock.indexers.mockResolvedValue({ indexers: [{
+      id: "fixture", name: "Example", protocol: "newznab", baseUrl: "https://example.invalid",
+      hasApiKey: true, priority: 1, enabled: true, limits: { maxSearchesPerWindow: 30, windowMs: 60_000 },
+      allowance: { reason: "hour", remainingHour: 0, remainingDay: 30, recoverAt: null },
+    }] });
+    let finish!: (value: { ok: boolean }) => void;
+    apiMock.testIndexer.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    mount(<AcquisitionControl adminId="admin-1" />);
+    const row = within(await screen.findByTestId("indexer-fixture"));
+    const live = row.getByRole("status");
+    const test = row.getByRole("button", { name: "Test" });
+    fireEvent.click(test);
+    expect(row.getByText("Testing connection…")).toBe(live);
+    expect(test.hasAttribute("disabled")).toBe(true);
+    finish({ ok: true });
+    expect(await row.findByText(/Connection successful.*pause/)).toBeTruthy();
+    fireEvent.click(row.getByRole("button", { name: "Edit" }));
+    const editor = within(await screen.findByRole("form", { name: "Edit indexer" }));
+    const saved = editor.getByRole("button", { name: "Test saved settings" });
+    apiMock.testIndexer.mockResolvedValueOnce({ ok: false, code: "auth_failed", detail: "private-value" });
+    fireEvent.click(saved);
+    expect(await editor.findByText(/did not accept the API key/)).toBeTruthy();
+    expect(screen.queryByText(/private-value/)).toBeNull();
+    apiMock.testIndexer.mockResolvedValueOnce({ ok: true, searchModes: ["search", "private-value"], categoryCount: 12 });
+    fireEvent.click(saved);
+    expect(await editor.findByText(/Saved settings work/)).toBeTruthy();
+    expect(editor.getByText("Search types: search. Categories: 12")).toBeTruthy();
+    expect(screen.queryByText(/private-value/)).toBeNull();
+    fireEvent.change(editor.getByLabelText(/^Name/), { target: { value: "New name" } });
+    expect(editor.queryByText(/Saved settings work/)).toBeNull();
+    apiMock.testIndexer.mockRejectedValueOnce(new Error("private-value"));
+    fireEvent.click(saved);
+    expect(await editor.findByText(/Check its address/)).toBeTruthy();
+    expect(screen.queryByText(/private-value/)).toBeNull();
+    apiMock.testIndexer.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(saved);
+    expect(editor.getByText("Testing saved settings…")).toBeTruthy();
+    expect(editor.queryByText(/Check its address/)).toBeNull();
+    expect(editor.getByRole("button", { name: "Save indexer" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(editor.getByRole("button", { name: "Cancel" }));
+    expect(row.getByText(/Finishing the saved settings test/)).toBeTruthy();
+    await act(async () => finish({ ok: true }));
+    expect(row.queryByText(/Connection successful/)).toBeNull();
+    apiMock.testIndexer.mockResolvedValueOnce({ ok: "false" });
+    fireEvent.click(row.getByRole("button", { name: "Test" }));
+    expect(await row.findByRole("alert")).toBeTruthy();
+    expect(row.queryByText(/Connection successful/)).toBeNull();
+  });
+
   it("edits and removes an indexer through the protected editor", async () => {
     const indexer = {
       id: "idx-1",
@@ -2449,8 +2499,8 @@ describe("Control operation views", () => {
       const pane = await fillNewServer();
       fireEvent.click(within(pane).getByRole("button", { name: "Test connection" }));
       await waitFor(() => expect(paneResult(pane).getAttribute("data-tone")).toBe("error"));
-      expect(paneResult(pane).textContent).toBe("Connection failed: Authentication rejected by the server.");
-      expect(paneResult(pane).getAttribute("aria-live")).toBe("assertive");
+      expect(paneResult(pane).textContent).toBe("The server did not accept the sign-in. Check the username and password.");
+      expect(within(pane).getByRole("alert").textContent).toBe(paneResult(pane).textContent);
     });
 
     it("never claims success for a malformed test reply (a string ok)", async () => {
@@ -2459,7 +2509,7 @@ describe("Control operation views", () => {
       const pane = await fillNewServer();
       fireEvent.click(within(pane).getByRole("button", { name: "Test connection" }));
       await waitFor(() => expect(paneResult(pane).getAttribute("data-tone")).toBe("error"));
-      expect(paneResult(pane).textContent).toBe("Connection failed: Tantalar got an unexpected reply. Test again.");
+      expect(paneResult(pane).textContent).toBe("Tantalar got an unexpected reply. Test again.");
       expect(screen.queryByText(/Connected to/)).toBeNull();
     });
 
@@ -2468,8 +2518,8 @@ describe("Control operation views", () => {
       mount(<AcquisitionControl adminId="admin-1" activeSection="usenet" />);
       const pane = await fillNewServer();
       fireEvent.click(within(pane).getByRole("button", { name: "Test connection" }));
-      await waitFor(() => expect(paneResult(pane).textContent).toBe("Connection failed: Connection timed out."));
-      expect(screen.getAllByText(/Connection timed out\./)).toHaveLength(1);
+      await waitFor(() => expect(paneResult(pane).textContent).toBe("The server did not answer in time. Check the host and TLS port, then test again."));
+      expect(screen.getAllByText(/did not answer in time/)).toHaveLength(1);
     });
 
     it("clears a test result when a field changes and ignores a reply for old values", async () => {

@@ -194,8 +194,33 @@ a.tantalar-media-card__open { text-decoration: none; }
 .tantalar-title__note { margin: 0; color: var(--tantalar-color-text-dimmed, #a3a8b3); }
 
 .tantalar-title__episodes ol { display: flex; flex-direction: column; gap: var(--title-u); margin: 0; padding: 0; list-style: none; }
-/* Seasons use the app's segmented tabs; only the spacing below them is local. */
-.tantalar-media-seasons > .mantine-Tabs-list { margin-bottom: calc(var(--title-u) * 4); }
+.tantalar-title__episodes { container-type: inline-size; }
+.tantalar-season-option { min-height: 40px; }
+.tantalar-season-option[data-combobox-selected] {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+  background: var(--tantalar-media-tint-hover);
+  color: var(--tantalar-color-text);
+}
+.tantalar-season-option[data-checked] {
+  background: var(--tantalar-color-primary, #c4f000);
+  color: var(--tantalar-color-primary-contrast, #10121a);
+}
+.tantalar-title__episodes .tantalar-media-season__header {
+  align-items: center;
+  gap: calc(var(--title-u) * 3);
+  margin-bottom: calc(var(--title-u) * 3);
+}
+.tantalar-title__episodes h2 { margin: 0; }
+@container (max-width: 28rem) {
+  .tantalar-title__episodes .tantalar-media-season__header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--title-u);
+  }
+  .tantalar-media-season__header > :nth-child(2) { grid-column: 2; grid-row: 1 / 3; }
+  .tantalar-media-season__count { grid-column: 1; }
+}
 
 /* More like this: one row of posters that scrolls sideways, sized like Library cards. */
 .tantalar-title__rail {

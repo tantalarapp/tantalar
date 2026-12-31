@@ -1,14 +1,14 @@
 /** Downloads step: one news server or torrent folder and one indexer. Full controls stay in Control. */
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { IconMagnifyingglass, IconTrayAndArrowDown } from "symbols-react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, FileInput, Group, NativeSelect, NumberInput, PasswordInput, Stack, Switch, Text, TextInput } from "@mantine/core";
 import { api, type IndexerRecord, type SiteFileSummary, type SiteFileValues, type UsenetServerConfig, type UsenetServerWrite } from "../../api";
 import { SegmentedButtonGroup } from "../../components/SegmentedSwitch";
-import { SetupChoice, SetupResult, SetupSection } from "./SetupParts";
+import { indexerTestFailure, usenetTestFailure } from "../../connection-test";
+import { SetupChoice, SetupFeedback, SetupResult, SetupSection, type SetupOutcome as Outcome } from "./SetupParts";
 
 export type DownloadMode = "none" | "usenet" | "torrent";
-type Outcome = { readonly tone: "success" | "error"; readonly text: string } | null;
 const failure = (error: unknown): Outcome => ({ tone: "error", text: (error as Error).message });
 
 export function SetupDownloads({ mode, onModeChange, disabled }: {
@@ -24,7 +24,7 @@ export function SetupDownloads({ mode, onModeChange, disabled }: {
     ]} />
     {mode !== "none" ? <div className="tantalar-setup__downloads">
       {mode === "usenet" ? <UsenetServer /> : <TorrentFolder />}
-      <SetupIndexer protocol={mode === "usenet" ? "newznab" : "torznab"} />
+      <SetupIndexer key={mode} protocol={mode === "usenet" ? "newznab" : "torznab"} />
     </div> : null}
   </Stack>;
 }
@@ -42,14 +42,19 @@ function UsenetServer() {
   const query = useQuery({ queryKey: ["admin", "usenet-configuration"], queryFn: api.usenetConfiguration, retry: false });
   const [editing, setEditing] = useState<UsenetServerConfig | "new" | null>(null);
   const [form, setForm] = useState(blankServer);
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<"test" | "save" | null>(null);
   const [outcome, setOutcome] = useState<Outcome>(null);
+  // A reply for an older number is ignored, so a result always belongs to the values on screen.
+  const attempt = useRef(0);
   if (query.isPending) return <Text size="sm" aria-busy="true">Loading Usenet settings…</Text>;
   if (query.isError) return <LoadError error={query.error as Error} retry={() => void query.refetch()} />;
   const servers = query.data.servers;
   const open = editing ?? (servers.length ? null : "new");
+  const saving = pending === "save";
+  const reset = () => { attempt.current += 1; setPending(null); setOutcome(null); };
+  const change = (next: Partial<typeof blankServer>) => { setForm({ ...form, ...next }); reset(); };
   const edit = (server: UsenetServerConfig | "new") => {
-    setEditing(server); setOutcome(null);
+    setEditing(server); reset();
     setForm(server === "new" ? blankServer : { host: server.host, port: server.port, username: server.username, password: "", connections: server.connections });
   };
   const write = (): UsenetServerWrite => {
@@ -62,22 +67,32 @@ function UsenetServer() {
       ...(form.password ? { password: form.password, confirmPassword: form.password } : {}),
     };
   };
-  const run = async (action: "test" | "save") => {
-    setBusy(true); setOutcome(null);
+  const test = async () => {
+    const token = ++attempt.current;
+    const next = write();
+    const target = `${next.host}:${next.port}`;
+    setPending("test"); setOutcome({ tone: "neutral", text: `Testing connection to ${target}…` });
+    let result: Outcome;
+    try {
+      const reply = await api.testUsenetServer(next) as { ok?: unknown } | undefined;
+      if (reply?.ok !== true) throw reply?.ok === false ? reply : new Error("unexpected reply");
+      result = { tone: "success", text: `Connected to ${target}. Save the provider to use it.` };
+    } catch (error) { result = { tone: "error", text: usenetTestFailure(error) }; }
+    if (token !== attempt.current) return;
+    setOutcome(result); setPending(null);
+  };
+  const save = async () => {
+    attempt.current += 1;
+    setPending("save"); setOutcome({ tone: "neutral", text: "Saving provider…" });
     try {
       const next = write();
-      if (action === "test") {
-        await api.testUsenetServer(next);
-        setOutcome({ tone: "success", text: "Connected to your Usenet provider." });
-      } else {
-        const kept = servers.filter(item => item.id !== next.id).map(({ hasPassword: _h, passwordSource: _s, ...item }) => item);
-        await api.configureUsenet([...kept, next].sort((a, b) => a.priority - b.priority));
-        setOutcome({ tone: "success", text: "Usenet provider saved." });
-        setEditing(null);
-        await query.refetch();
-      }
+      const kept = servers.filter(item => item.id !== next.id).map(({ hasPassword: _h, passwordSource: _s, ...item }) => item);
+      await api.configureUsenet([...kept, next].sort((a, b) => a.priority - b.priority));
+      setOutcome({ tone: "success", text: "Usenet provider saved." });
+      setEditing(null);
+      await query.refetch();
     } catch (error) { setOutcome(failure(error)); }
-    finally { setBusy(false); }
+    finally { setPending(null); }
   };
   const roots = query.data.downloadRoots;
   return <>
@@ -91,21 +106,21 @@ function UsenetServer() {
       {!open ? servers.map(server => <Group key={server.id} justify="space-between" wrap="nowrap" className="tantalar-setup__row">
         <Text size="sm" truncate>{server.host}:{server.port}</Text>
         <Button size="compact-sm" variant="subtle" onClick={() => edit(server)}>Edit</Button>
-      </Group>) : <form onSubmit={(event: FormEvent) => { event.preventDefault(); void run("save"); }}>
-        <div className="tantalar-setup__fields">
-          <TextInput label="News server" placeholder="news.example.com" spellCheck={false} required value={form.host} onChange={event => setForm({ ...form, host: event.currentTarget.value })} autoComplete="off" />
-          <NumberInput label="Port" min={1} max={65535} allowDecimal={false} value={form.port} onChange={value => setForm({ ...form, port: Number(value) || 563 })} />
-          <TextInput label="Username" required value={form.username} onChange={event => setForm({ ...form, username: event.currentTarget.value })} autoComplete="off" />
-          <PasswordInput label="Password" required={open === "new"} placeholder={open === "new" ? undefined : "Keep current"} value={form.password} onChange={event => setForm({ ...form, password: event.currentTarget.value })} autoComplete="new-password" />
-          <NumberInput label="Connections" min={1} max={32} allowDecimal={false} value={form.connections} onChange={value => setForm({ ...form, connections: Number(value) || 1 })} />
-        </div>
+      </Group>) : <form onSubmit={(event: FormEvent) => { event.preventDefault(); void save(); }}>
+        <fieldset className="tantalar-setup__fieldset" disabled={saving}><div className="tantalar-setup__fields">
+          <TextInput label="News server" placeholder="news.example.com" spellCheck={false} required value={form.host} onChange={event => change({ host: event.currentTarget.value })} autoComplete="off" />
+          <NumberInput label="Port" min={1} max={65535} allowDecimal={false} value={form.port} onChange={value => change({ port: Number(value) || 563 })} />
+          <TextInput label="Username" required value={form.username} onChange={event => change({ username: event.currentTarget.value })} autoComplete="off" />
+          <PasswordInput label="Password" required={open === "new"} placeholder={open === "new" ? undefined : "Keep current"} value={form.password} onChange={event => change({ password: event.currentTarget.value })} autoComplete="new-password" />
+          <NumberInput label="Connections" min={1} max={32} allowDecimal={false} value={form.connections} onChange={value => change({ connections: Number(value) || 1 })} />
+        </div></fieldset>
         <Group gap="sm" mt="sm">
-          <Button type="submit" variant="default" loading={busy}>Save provider</Button>
-          <Button variant="subtle" disabled={busy} onClick={event => { if (event.currentTarget.form?.reportValidity() !== false) void run("test"); }}>Test connection</Button>
-          {servers.length ? <Button variant="subtle" disabled={busy} onClick={() => { setEditing(null); setOutcome(null); }}>Cancel</Button> : null}
+          <Button type="submit" variant="default" loading={saving}>Save provider</Button>
+          <Button variant="subtle" loading={pending === "test"} disabled={saving} onClick={event => { if (event.currentTarget.form?.reportValidity() !== false) void test(); }}>Test connection</Button>
+          {servers.length ? <Button variant="subtle" disabled={saving} onClick={() => { setEditing(null); reset(); }}>Cancel</Button> : null}
         </Group>
       </form>}
-      {outcome ? <SetupResult tone={outcome.tone}>{outcome.text}</SetupResult> : null}
+      <SetupFeedback outcome={outcome} />
     </SetupSection>
   </>;
 }
@@ -142,6 +157,9 @@ function TorrentFolder() {
   </SetupSection>;
 }
 
+/** The key of the result that belongs to the form. Every other key is an indexer id. */
+const FORM = "form";
+
 function SetupIndexer({ protocol }: { readonly protocol: IndexerRecord["protocol"] }) {
   const query = useQuery({ queryKey: ["admin", "indexers"], queryFn: api.indexers, retry: false });
   const [adding, setAdding] = useState(false);
@@ -151,21 +169,25 @@ function SetupIndexer({ protocol }: { readonly protocol: IndexerRecord["protocol
   const [siteError, setSiteError] = useState<string | null>(null);
   const [readingSite, setReadingSite] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
-  const [outcome, setOutcome] = useState<Outcome>(null);
+  // One result for each indexer row, and one for the form.
+  const [outcomes, setOutcomes] = useState<Readonly<Record<string, Outcome>>>({});
+  const [latest, setLatest] = useState(FORM);
+  const report = (key: string, outcome: Outcome) => { setLatest(key); setOutcomes(current => ({ ...current, [key]: outcome })); };
   if (query.isPending) return <Text size="sm" aria-busy="true">Loading indexers…</Text>;
   if (query.isError) return <LoadError error={query.error as Error} retry={() => void query.refetch()} />;
   const isTorrent = protocol === "torznab";
   const activeProtocol: IndexerRecord["protocol"] = isTorrent ? torrentKind : protocol;
   const indexers = query.data.indexers.filter(row => isTorrent ? (row.protocol === "torznab" || row.protocol === "site") : row.protocol === protocol);
-  const test = async (indexer: Pick<IndexerRecord, "id" | "name">, saved = false) => {
-    const result = await api.testIndexer(indexer.id);
-    const prefix = saved ? `${indexer.name} saved. ` : "";
-    setOutcome(result.ok ? { tone: "success", text: `${prefix}${indexer.name} responded.` }
-      : { tone: "error", text: `${prefix}${indexer.name} did not respond: ${result.detail ?? result.code ?? "the test failed"}.` });
-  };
-  const run = async (key: string, action: () => Promise<void>) => {
-    setBusy(key); setOutcome(null);
-    try { await action(); } catch (error) { setOutcome(failure(error)); } finally { setBusy(null); }
+  const test = async ({ id, name }: Pick<IndexerRecord, "id" | "name">, saved = false) => {
+    const prefix = saved ? `${name} saved. ` : "";
+    setBusy(id); report(id, { tone: "neutral", text: `${prefix}Testing ${name}…` });
+    try {
+      const result = await api.testIndexer(id);
+      report(id, result?.ok === true ? { tone: "success", text: `${prefix}${name} responded.` }
+        : { tone: "error", text: `${prefix}${indexerTestFailure(name, result)}` });
+    } catch (error) {
+      report(id, { tone: "error", text: `${prefix}${indexerTestFailure(name, error)}` });
+    } finally { setBusy(null); }
   };
   const chooseSiteFile = async (file: File) => {
     setReadingSite(true);
@@ -192,35 +214,49 @@ function SetupIndexer({ protocol }: { readonly protocol: IndexerRecord["protocol
     setSite(null);
     setSiteError(null);
   };
-  const add = () => run("add", async () => {
+  const add = async () => {
     if (activeProtocol === "site" && !form.siteFile) {
       setSiteError("Choose a Cardigann .yml site file first.");
       return;
     }
-    const { indexer } = activeProtocol === "site"
-      ? await api.createIndexer({ name: form.name.trim(), protocol: "site", baseUrl: form.baseUrl.trim(), siteFile: form.siteFile, siteValues: form.siteValues, enabled: true })
-      : await api.createIndexer({ name: form.name.trim(), protocol: activeProtocol, baseUrl: form.baseUrl.trim(), apiKey: form.apiKey, enabled: true });
+    setBusy(FORM); report(FORM, { tone: "neutral", text: "Saving indexer…" });
+    let indexer: IndexerRecord;
+    try {
+      ({ indexer } = activeProtocol === "site"
+        ? await api.createIndexer({ name: form.name.trim(), protocol: "site", baseUrl: form.baseUrl.trim(), siteFile: form.siteFile, siteValues: form.siteValues, enabled: true })
+        : await api.createIndexer({ name: form.name.trim(), protocol: activeProtocol, baseUrl: form.baseUrl.trim(), apiKey: form.apiKey, enabled: true }));
+    } catch (error) {
+      report(FORM, failure(error)); setBusy(null);
+      return;
+    }
     setAdding(false);
     resetForm();
+    report(FORM, null);
+    report(indexer.id, { tone: "neutral", text: `${indexer.name} saved. Testing ${indexer.name}…` });
     await query.refetch();
     await test(indexer, true);
-  });
+  };
   const setSiteValue = (name: string, value: string | boolean) =>
     setForm((current) => ({ ...current, siteValues: { ...current.siteValues, [name]: value } }));
   const showForm = adding || indexers.length === 0;
+  // The latest result shows below the form, also for a new indexer that has no row yet.
+  const loose = showForm || (latest !== FORM && !indexers.some(row => row.id === latest)) ? outcomes[latest] : null;
   return <SetupSection title="Search for releases" icon={<IconMagnifyingglass aria-hidden="true" />}
     description={protocol === "newznab" ? "Use a separate indexer to find films and shows." : "Use a Torznab indexer or a Cardigann site file to find films and shows."}
-    aside={!showForm ? <Button size="compact-sm" variant="subtle" onClick={() => { setAdding(true); setOutcome(null); }}>Add another</Button> : null}>
-    {!showForm ? indexers.map(indexer => <Group key={indexer.id} justify="space-between" wrap="nowrap" className="tantalar-setup__row">
-      <Text size="sm" truncate>{indexer.name}{indexer.protocol === "site" ? " (site file)" : ""}{indexer.enabled ? "" : " (turned off)"}</Text>
-      <Button size="compact-sm" variant="subtle" loading={busy === indexer.id} disabled={busy !== null} onClick={() => void run(indexer.id, () => test(indexer))}>Test</Button>
-    </Group>) : <form onSubmit={(event: FormEvent) => { event.preventDefault(); void add(); }}>
-      <Stack gap="sm">
+    aside={!showForm ? <Button size="compact-sm" variant="subtle" disabled={busy !== null} onClick={() => { setAdding(true); report(FORM, null); }}>Add another</Button> : null}>
+    {!showForm ? <ul className="tantalar-setup__rows" aria-label="Indexers">{indexers.map(indexer => <li key={indexer.id}>
+      <Group justify="space-between" wrap="nowrap" className="tantalar-setup__row">
+        <Text size="sm" truncate>{indexer.name}{indexer.protocol === "site" ? " (site file)" : ""}{indexer.enabled ? "" : " (turned off)"}</Text>
+        <Button size="compact-sm" variant="subtle" aria-label={`Test ${indexer.name}`} loading={busy === indexer.id} disabled={busy !== null} onClick={() => void test(indexer)}>Test</Button>
+      </Group>
+      <SetupFeedback outcome={outcomes[indexer.id]} />
+    </li>)}</ul> : <form onSubmit={(event: FormEvent) => { event.preventDefault(); void add(); }} onChange={() => { if (busy === null && outcomes[latest]) report(FORM, null); }}>
+      <fieldset className="tantalar-setup__fieldset" disabled={busy !== null}><Stack gap="sm">
         {isTorrent ? <SegmentedButtonGroup
           className="tantalar-setup__indexer-kind"
           aria-label="Torrent indexer type"
           value={torrentKind}
-          onChange={(next) => { setTorrentKind(next); setSiteError(null); setOutcome(null); }}
+          onChange={(next) => { setTorrentKind(next); setSiteError(null); report(FORM, null); }}
           options={[
             { value: "torznab", label: "Torznab URL", content: "Torznab URL" },
             { value: "site", label: "Site file (.yml)", content: "Site file (.yml)" },
@@ -262,12 +298,12 @@ function SetupIndexer({ protocol }: { readonly protocol: IndexerRecord["protocol
           <TextInput label="Indexer URL (without /api)" spellCheck={false} placeholder="https://indexer.example.com" type="url" required value={form.baseUrl} onChange={event => setForm({ ...form, baseUrl: event.currentTarget.value })} autoComplete="off" />
           <PasswordInput label="Indexer API key" value={form.apiKey} onChange={event => setForm({ ...form, apiKey: event.currentTarget.value })} autoComplete="off" />
         </div>}
-      </Stack>
+      </Stack></fieldset>
       <Group gap="sm" mt="sm">
-        <Button type="submit" variant="default" loading={busy === "add"} disabled={(busy !== null && busy !== "add") || readingSite || (activeProtocol === "site" && !form.siteFile)}>Save and test indexer</Button>
-        {indexers.length ? <Button variant="subtle" disabled={busy !== null} onClick={() => { setAdding(false); resetForm(); }}>Cancel</Button> : null}
+        <Button type="submit" variant="default" loading={busy === FORM} disabled={busy !== null || readingSite || (activeProtocol === "site" && !form.siteFile)}>Save and test indexer</Button>
+        {indexers.length ? <Button variant="subtle" disabled={busy !== null} onClick={() => { setAdding(false); resetForm(); report(FORM, null); }}>Cancel</Button> : null}
       </Group>
     </form>}
-    {outcome ? <SetupResult tone={outcome.tone}>{outcome.text}</SetupResult> : null}
+    <SetupFeedback outcome={loose} />
   </SetupSection>;
 }

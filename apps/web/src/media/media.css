@@ -162,7 +162,7 @@ html:root[data-surface="media"][data-mantine-color-scheme] {
   .tantalar-shell.tantalar-media .tantalar-account-footer:not([data-collapsed]) {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    justify-items: stretch;
+    justify-items: center;
   }
   .tantalar-media .tantalar-account-footer:not([data-collapsed]) .tantalar-account-footer__profile {
     grid-column: 1 / -1;
@@ -490,7 +490,6 @@ html:root[data-surface="media"][data-mantine-color-scheme] {
 
 /* ---- Episodes (title page) ------------------------------------------------------ */
 
-.tantalar-media-season + .tantalar-media-season { margin-top: calc(var(--tantalar-space-unit, 4px) * 5); }
 .tantalar-media-season__header {
   display: flex; align-items: baseline; gap: calc(var(--tantalar-space-unit, 4px) * 2); margin: 0 0 calc(var(--tantalar-space-unit, 4px) * 1.5);
   padding-inline: calc(var(--tantalar-space-unit, 4px) * 2);

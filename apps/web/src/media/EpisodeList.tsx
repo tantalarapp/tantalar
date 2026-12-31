@@ -4,8 +4,8 @@
  * and returns them in season and episode order. With more than one season, a
  * season picker shows one season at a time, starting with the open file's.
  */
-import { useId, useMemo, useState } from "react";
-import { Tabs } from "@mantine/core";
+import { type AriaAttributes, useId, useMemo, useState } from "react";
+import { type ComboboxProps, Select } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { api, type LibraryItem, type SeriesEpisode } from "../api";
 import { CodecTag } from "../components/CodecTag";
@@ -43,47 +43,39 @@ function seasonLabel(season: number | undefined): string {
   return season === 0 ? "Specials" : `Season ${season}`;
 }
 
-function Season({ season, episodes, current, onWatch }: {
-  season: number | undefined; episodes: readonly SeriesEpisode[]; current: string; onWatch: (fileId: string) => void;
+function Season({ episodes, current, onWatch }: {
+  episodes: readonly SeriesEpisode[]; current: string; onWatch: (fileId: string) => void;
 }) {
-  const headingId = useId();
-  const watchedCount = episodes.filter((episode) => episode.watched).length;
   return (
-    <section className="tantalar-media-season" aria-labelledby={headingId}>
-      <div className="tantalar-media-season__header">
-        <h3 id={headingId} className="tantalar-media-season__title">{seasonLabel(season)}</h3>
-        <span className="tantalar-media-season__count">{episodes.length} {season === undefined ? (episodes.length === 1 ? "file" : "files") : episodes.length === 1 ? "episode" : "episodes"}{watchedCount ? ` · ${watchedCount} watched` : ""}</span>
-      </div>
-      <ol>
-        {episodes.map((episode) => {
-          const key = episodeKey(episode);
-          const title = episodeTitle(episode);
-          const selected = episode.fileId === current;
-          const codec = codecLabel(episode.videoCodec);
-          return (
-            <li key={episode.fileId} aria-current={selected ? "true" : undefined} className="tantalar-media-episode-row">
-              <button type="button" className="tantalar-media-episode" data-watch={episode.fileId} onClick={() => onWatch(episode.fileId)}
-                aria-label={`Play ${key ? `${key} ` : ""}${title}`}>
-                <span className="tantalar-media-episode__still">
-                  <MediaArtwork src={episode.episode?.artworkUrl ?? episode.backdropUrl} title={title} variant="backdrop" />
-                </span>
-                <span className="tantalar-media-episode__copy">
-                  {key || selected || episode.watched ? (
-                    <span className="tantalar-media-episode__key">
-                      {[key, selected ? "Selected" : null].filter(Boolean).join(" · ")}
-                      {episode.watched ? <span className="tantalar-media-episode__watched">{key || selected ? " · " : ""}Watched</span> : null}
-                    </span>
-                  ) : null}
-                  <span className="tantalar-media-episode__title">{title}</span>
-                  {episode.episode?.runtimeMinutes || codec || episode.bluRayRemux ? <span className="tantalar-media-episode__meta">{episode.episode?.runtimeMinutes ? `${episode.episode.runtimeMinutes} min ` : ""}<CodecTag value={episode.videoCodec} /> <RemuxTag value={episode.bluRayRemux} /></span> : null}
-                </span>
-              </button>
-              <WatchedToggle item={episode} label={`${key ? `${key} ` : ""}${title}`} size={16} />
-            </li>
-          );
-        })}
-      </ol>
-    </section>
+    <ol>
+      {episodes.map((episode) => {
+        const key = episodeKey(episode);
+        const title = episodeTitle(episode);
+        const selected = episode.fileId === current;
+        const codec = codecLabel(episode.videoCodec);
+        return (
+          <li key={episode.fileId} aria-current={selected ? "true" : undefined} className="tantalar-media-episode-row">
+            <button type="button" className="tantalar-media-episode" data-watch={episode.fileId} onClick={() => onWatch(episode.fileId)}
+              aria-label={`Play ${key ? `${key} ` : ""}${title}`}>
+              <span className="tantalar-media-episode__still">
+                <MediaArtwork src={episode.episode?.artworkUrl ?? episode.backdropUrl} title={title} variant="backdrop" />
+              </span>
+              <span className="tantalar-media-episode__copy">
+                {key || selected || episode.watched ? (
+                  <span className="tantalar-media-episode__key">
+                    {[key, selected ? "Selected" : null].filter(Boolean).join(" · ")}
+                    {episode.watched ? <span className="tantalar-media-episode__watched">{key || selected ? " · " : ""}Watched</span> : null}
+                  </span>
+                ) : null}
+                <span className="tantalar-media-episode__title">{title}</span>
+                {episode.episode?.runtimeMinutes || codec || episode.bluRayRemux ? <span className="tantalar-media-episode__meta">{episode.episode?.runtimeMinutes ? `${episode.episode.runtimeMinutes} min ` : ""}<CodecTag value={episode.videoCodec} /> <RemuxTag value={episode.bluRayRemux} /></span> : null}
+              </span>
+            </button>
+            <WatchedToggle item={episode} label={`${key ? `${key} ` : ""}${title}`} size={16} />
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -107,33 +99,47 @@ export function EpisodeList({ item, onWatch }: { item: LibraryItem; onWatch: (fi
     }
     return [...bySeason.entries()];
   }, [files.data]);
-  const currentSeason = seasons.find(([, episodes]) => episodes.some((episode) => episode.fileId === item.fileId))?.[0];
+  const currentSeason = seasons.find(([, episodes]) => episodes.some((episode) => episode.fileId === item.fileId));
   // The season belongs to this visit of the page, so it is still open after the player closes.
   const [picked, setPicked] = useState<string | null>(() => window.history.state?.season ?? null);
+  const [opened, setOpened] = useState(false);
+  // Mantine forwards these attributes to the input after the combobox adds its defaults.
+  const target: ComboboxProps & AriaAttributes = { "aria-expanded": opened };
   const pick = (season: string | null) => { setPicked(season); patchHistoryState({ season }); };
   if (item.kind !== "series") return null;
   if (files.isError) return <p role="alert">Could not load episodes. <button type="button" onClick={() => void files.refetch()}>Try again</button></p>;
   if (files.isPending) return <p role="status">Loading episodes…</p>;
   if (!files.data.items.length) return null;
   const valueOf = (season: number | undefined) => season === undefined ? "other" : String(season);
-  const selected = seasons.some(([season]) => valueOf(season) === picked) ? picked : valueOf(currentSeason ?? seasons[0]![0]);
+  const [season, episodes] = seasons.find(([number]) => valueOf(number) === picked) ?? currentSeason ?? seasons[0]!;
+  const watchedCount = episodes.filter(episode => episode.watched).length;
+  const unit = season === undefined ? "file" : "episode";
   return (
     <section className="tantalar-title__episodes" aria-labelledby={headingId}>
-      <h2 id={headingId}>{seasons.length > 1 ? "Seasons and episodes" : "Episodes"}</h2>
-      {seasons.length > 1 ? (
-        <Tabs value={selected} onChange={pick} keepMounted={false} className="tantalar-media-seasons">
-          <Tabs.List aria-label="Seasons">
-            {seasons.map(([season]) => <Tabs.Tab key={valueOf(season)} value={valueOf(season)}>{seasonLabel(season)}</Tabs.Tab>)}
-          </Tabs.List>
-          {seasons.map(([season, episodes]) => (
-            <Tabs.Panel key={valueOf(season)} value={valueOf(season)}>
-              <Season season={season} episodes={episodes} current={item.fileId} onWatch={onWatch} />
-            </Tabs.Panel>
-          ))}
-        </Tabs>
-      ) : seasons.map(([season, episodes]) => (
-        <Season key={valueOf(season)} season={season} episodes={episodes} current={item.fileId} onWatch={onWatch} />
-      ))}
+      <div className="tantalar-media-season__header">
+        <h2 id={headingId}>Episodes</h2>
+        {seasons.length > 1 ? (
+          <Select
+            aria-label="Season"
+            role="combobox"
+            comboboxProps={target}
+            onDropdownOpen={() => setOpened(true)}
+            onDropdownClose={() => setOpened(false)}
+            value={valueOf(season)}
+            onChange={pick}
+            allowDeselect={false}
+            data={seasons.map(([number]) => ({ value: valueOf(number), label: seasonLabel(number) }))}
+            maxDropdownHeight={280}
+            w="10rem"
+            classNames={{ option: "tantalar-season-option" }}
+            styles={{ input: { minHeight: 40 } }}
+          />
+        ) : <span className="tantalar-media-season__title">{seasonLabel(season)}</span>}
+        <span className="tantalar-media-season__count" aria-live="polite">
+          {episodes.length} {unit}{episodes.length === 1 ? "" : "s"}{watchedCount ? ` · ${watchedCount} watched` : ""}
+        </span>
+      </div>
+      <Season key={valueOf(season)} episodes={episodes} current={item.fileId} onWatch={onWatch} />
     </section>
   );
 }
