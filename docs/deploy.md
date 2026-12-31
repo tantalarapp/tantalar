@@ -1,6 +1,6 @@
 # Deploying Tantalar
 
-Current release: **0.1.0 Alpha** (`0.1.0-alpha.20261231.1560`).
+Current release: **0.1.0 Alpha** (`0.1.0-alpha.20261231.1562`).
 
 There are four ways to install. All of them run the same server and keep their data between updates.
 

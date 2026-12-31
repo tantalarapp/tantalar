@@ -4,9 +4,9 @@
     "commit": "7e0e9bb9343e09b02ae6b0ab6717868924d7fbfa"
   },
   "review": {
-    "version": "0.1.0-alpha.20261231.1560",
+    "version": "0.1.0-alpha.20261231.1562",
     "docsCommit": "7e0e9bb9343e09b02ae6b0ab6717868924d7fbfa",
-    "appSurface": "sha256:1b5ba6b090eae4507987f73bb7caf7cca6d0532a94f07560a5dd84e81ad69775",
+    "appSurface": "sha256:701f7cac54274fd5a9b3f637ca305ba45471220034b16c1c9ebf169b5afc7c73",
     "reason": "Integrated release notes directly into Versions and release notes on the docs site and pointed Updates links to docs.tantalar.app"
   }
 }

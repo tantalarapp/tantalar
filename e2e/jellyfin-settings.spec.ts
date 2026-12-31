@@ -96,7 +96,7 @@ test("explains the disabled listener and the empty device list", async ({ page }
   await signIn(page);
   await openJellyfin(page);
   await expect(page.getByTestId("jellyfin-state")).toHaveText("Off");
-  await expect(page.getByText(/set jellyfin\.enabled in tantalar\.yaml and restart Tantalar/)).toBeVisible();
+  await expect(page.getByText(/set jellyfin\.enabled to true in tantalar\.yaml and restart Tantalar/)).toBeVisible();
   await expect(page.getByText("No devices have signed in yet.", { exact: false })).toBeVisible();
 });
 
