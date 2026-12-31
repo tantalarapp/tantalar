@@ -56,6 +56,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
       container.register({ pluginId: "test.metadata", capability: "dev.tantalar.capability.metadata-provider", invoke: async () => ({}) });
       let read: string[] = [];
       container.register({ pluginId: "test.movies", capability: "dev.tantalar.capability.automation.movies", async invoke(operation, payload) {
+        if (operation === "scan") return { wanted: [] };
         if (operation === "list-movies") return { movies: ids.map(movieId => ({ movieId, destinationLibraryId: library.id })) };
         read.push(String((payload as { movieId: string }).movieId));
         throw new Error("Not needed here");

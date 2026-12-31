@@ -39,6 +39,7 @@ import {
   type FlowValidationIssue,
 } from "@tantalar/contracts";
 import { SegmentedSwitch } from "../components/SegmentedSwitch";
+import { StatusIndicator } from "../components/StatusIndicator";
 import {
   IconAppleTerminal,
   IconArrowClockwise,
@@ -100,9 +101,9 @@ import {
 
 export type Tone = "neutral" | "success" | "warning" | "danger" | "primary";
 
-/** Neutral pill with a 6 px status dot; the dot carries the tone. */
+/** The shared tag in the colour of its tone. */
 export function StatusPill({ tone, children, testId }: { tone: Tone; children: ReactNode; testId?: string }) {
-  return <span className="flow-pill" data-tone={tone} data-testid={testId}><span className="flow-pill__dot" aria-hidden="true" />{children}</span>;
+  return <span className="tantalar-metadata-tag" data-tone={tone} data-testid={testId}>{children}</span>;
 }
 
 const BLOCK_ICONS: Record<FlowBlock["type"], IconComponent> = {
@@ -208,7 +209,7 @@ function BodyPreview({ text }: { text: string }) {
 
 // ---- Trace helpers -------------------------------------------------------
 
-function traceLabel(step: FlowStepTrace): { text: string; tone: Tone } {
+function traceLabel(step: FlowStepTrace): { text: string; tone: Exclude<Tone, "primary"> } {
   const ms = ` · ${formatMs(step.durationMs)}`;
   if (step.status === "failed") return { text: `Failed${ms}`, tone: "danger" };
   if (step.status === "skipped") return { text: "Skipped", tone: "neutral" };
@@ -260,13 +261,13 @@ interface CanvasContext {
 function TrustPill({ block, catalog }: { block: FlowBlock; catalog: FlowCatalog | undefined }) {
   if (block.type === "action.http") {
     return hostAllowed(block.params.url, catalog)
-      ? <StatusPill tone="success">Allowlisted host · {formatMs(block.params.timeoutMs)}</StatusPill>
-      : <StatusPill tone="warning">Host not allowlisted</StatusPill>;
+      ? <StatusIndicator tone="success">Allowlisted host · {formatMs(block.params.timeoutMs)}</StatusIndicator>
+      : <StatusIndicator tone="warning">Host not allowlisted</StatusIndicator>;
   }
   if (block.type === "action.script") {
     return catalog?.policy.scripts.enabled
-      ? <StatusPill tone="success">Sandboxed script · {formatMs(block.params.timeoutMs)}</StatusPill>
-      : <StatusPill tone="warning">Scripts off</StatusPill>;
+      ? <StatusIndicator tone="success">Sandboxed script · {formatMs(block.params.timeoutMs)}</StatusIndicator>
+      : <StatusIndicator tone="warning">Scripts off</StatusIndicator>;
   }
   return null;
 }
@@ -312,7 +313,7 @@ function BlockCard({ block, index, ctx }: { block: FlowBlock; index: number; ctx
           </span>
         )}
         <div className="flow-block__meta">
-          {label ? <StatusPill tone={label.tone} testId={`flow-trace-${block.stepId}`}>{label.text}</StatusPill> : block.muted ? <StatusPill tone="neutral">Muted</StatusPill> : null}
+          {label ? <StatusIndicator tone={label.tone} data-testid={`flow-trace-${block.stepId}`}>{label.text}</StatusIndicator> : block.muted ? <StatusIndicator tone="neutral">Muted</StatusIndicator> : null}
           <TrustPill block={block} catalog={ctx.catalog} />
         </div>
         {step?.error && step.status === "failed" ? <Text size="xs" className="flow-block__error" role="alert">{step.error}</Text> : null}
@@ -843,7 +844,7 @@ function VariableChips({ definition, stepId, active, hasTemplateFields }: { defi
   }
   const variables = availableVariables(definition, stepId);
   const chip = (path: string) => (
-    <button key={path} type="button" className="flow-variable"
+    <button key={path} type="button" className="tantalar-explorer__label-button flow-variable"
       onMouseDown={event => event.preventDefault()}
       onClick={() => active.insert(path)}
       aria-label={`Insert ${path}`}>{path}</button>

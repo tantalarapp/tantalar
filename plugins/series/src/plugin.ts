@@ -181,6 +181,15 @@ function acquisitionState(rec: SeriesState): string {
   return rec.episodes.size > 0 && rec.acquiredEpisodeKeys.size >= rec.episodes.size ? "available" : "wanted";
 }
 
+/** A monitored episode without a file or an acquired release. */
+function isWanted(rec: SeriesState, key: string, ep: EpisodeRecord): boolean {
+  // A local episode has its file. It is never wanted, so nothing searches for it.
+  // The provider no longer lists a kept episode.
+  if (!rec.monitored || ep.local || ep.kept) return false;
+  if (rec.monitorMode === "future" && ep.airDate && rec.futureFrom && ep.airDate < rec.futureFrom) return false;
+  return !rec.acquiredEpisodeKeys.has(key);
+}
+
 /** An episode as callers read it. Searches use the current title. Releases can still use the older name, so it stays readable. */
 function present(rec: SeriesState, episodeKey: string, episode: EpisodeRecord) {
   const query = `${rec.name} ${episodeKey}`;
@@ -408,7 +417,7 @@ const plugin: PluginDefinition = definePlugin({
     ctx.log("info", "series unmounted");
   },
   handlers: {
-    [SERIES_CAPABILITY]: withRevision(["list-series", "get-series", "get-series-batch", "wanted", "upcoming", "search-episode", "conformance-probe"], async (operation, payload) => {
+    [SERIES_CAPABILITY]: withRevision(["list-series", "get-series", "get-series-batch", "wanted", "backlog", "upcoming", "search-episode", "conformance-probe"], async (operation, payload) => {
       switch (operation) {
         case "add-series": {
           const name = String(payload.name ?? "").trim();
@@ -676,19 +685,26 @@ const plugin: PluginDefinition = definePlugin({
           const acquired = new Set(Array.isArray(payload.acquiredKeys) ? (payload.acquiredKeys as unknown[]).map(String) : []);
           const out: Array<{ seriesId: string; episodeKey: string; query: string; airDate: string | null; minimumAvailability?: string }> = [];
           for (const [seriesId, rec] of shows) {
-            if (!rec.monitored) continue;
             for (const [key, ep] of rec.episodes) {
-              // A local episode has its file. It is never wanted, so nothing searches for it.
-              // The provider no longer lists a kept episode.
-              if (ep.local || ep.kept) continue;
-              if (rec.monitorMode === "future" && ep.airDate && rec.futureFrom && ep.airDate < rec.futureFrom) continue;
-              if (!rec.acquiredEpisodeKeys.has(key) && !acquired.has(`${seriesId}:${key}`)) {
+              if (isWanted(rec, key, ep) && !acquired.has(`${seriesId}:${key}`)) {
                 out.push({ seriesId, episodeKey: key, query: `${rec.name} ${key}`, airDate: ep.airDate ?? null,
                   ...(rec.minimumAvailability ? { minimumAvailability: rec.minimumAvailability } : {}) });
               }
             }
           }
           return { wanted: out };
+        }
+        case "backlog": {
+          // Series with at least `minimum` wanted episodes that aired. Only the counts leave this process.
+          const minimum = Math.max(1, Number(payload.minimum) || 1);
+          const day = today();
+          const out: Array<{ seriesId: string; name: string; missing: number; monitorMode: SeriesMonitorMode }> = [];
+          for (const [seriesId, rec] of shows) {
+            let missing = 0;
+            for (const [key, ep] of rec.episodes) if (ep.airDate && ep.airDate.slice(0, 10) <= day && isWanted(rec, key, ep)) missing++;
+            if (missing >= minimum) out.push({ seriesId, name: rec.name, missing, monitorMode: rec.monitorMode });
+          }
+          return { series: out.sort((a, b) => b.missing - a.missing || a.name.localeCompare(b.name)) };
         }
         case "upcoming": {
           // Dated episodes of monitored shows from the day `from` on.

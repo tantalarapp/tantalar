@@ -199,7 +199,7 @@ describe("Wanted multi-select", () => {
       (p, init) => {
         if (!p.endsWith("/auto-search")) return undefined;
         searches.push({ path: p, body: JSON.parse(String(init?.body)) });
-        return { status: 200, body: { attempts: [{ itemKey: "x", versionId: "default", outcome: p.includes("/movie/a/") ? "grabbed" : "no-release", searched: true }], remaining: 0 } };
+        return { status: 200, body: { refusedIndexers: ["paused"], attempts: [{ itemKey: "x", versionId: "default", outcome: p.includes("/movie/a/") ? "grabbed" : "no-release", searched: true }], remaining: 0 } };
       },
     );
     render(withProviders(<WantedView adminId={null} />));
@@ -212,7 +212,7 @@ describe("Wanted multi-select", () => {
     await waitFor(() => expect(searches).toHaveLength(2));
     expect(searches).toEqual([
       { path: "/api/v1/acquisition/managed/movie/a/auto-search", body: { versionId: "default" } },
-      { path: "/api/v1/acquisition/managed/series/b/auto-search", body: { episodeKey: "S01E02" } },
+      { path: "/api/v1/acquisition/managed/series/b/auto-search", body: { refusedIndexers: ["paused"], episodeKey: "S01E02" } },
     ]);
     expect(await screen.findByText("Queued a release for 1 of 2 titles. Not queued: Salt Road S01E02: no eligible release. Use Search releases on a row to see each reason.")).toBeTruthy();
     expect((screen.getByRole("checkbox", { name: "Select Salt Road S01E02" }) as HTMLInputElement).checked).toBe(true);

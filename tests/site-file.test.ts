@@ -352,6 +352,22 @@ describe("a site file as an indexer", () => {
     expect(await service.test(saved.id)).toMatchObject({ ok: false, code: "parse_error" });
   });
 
+  it("shares the allowance between site requests and stops a fallback at the limit", async () => {
+    const saved = await add({ limits: { automaticPerHour: 1, spacingSeconds: 0 } });
+    const sent: string[] = [];
+    service.setSiteRunner(async (_job, _timeout, hooks) => {
+      for (const page of ["main", "fallback"]) {
+        await hooks!.beforeRequest();
+        sent.push(page);
+      }
+      return { releases: [], requests: sent.length };
+    });
+    const result = await service.search({ mode: "automatic", query: "Blue Boat" });
+    expect(result.deferred).toBe(true);
+    expect(sent).toEqual(["main"]);
+    expect((await service.get(saved.id)).allowance.remainingHour).toBe(0);
+  });
+
   it("keeps the request delay of the site between two searches", async () => {
     await add({ siteFile: siteFile({ head: "requestDelay: 0.3" }) });
     const start = Date.now();
@@ -386,4 +402,14 @@ describe("a site file as an indexer", () => {
     await expect(grab()).rejects.toMatchObject({ statusCode: 409, message: "Harbour: the site could not be read. Choose another release." });
     expect(added).toHaveLength(1);
   });
+});
+
+it("stops a site search before a second path after a refusal", async () => {
+  const site = target(siteFile().replace('  inputs:', '    - path: other\n  inputs:'));
+  let count = 0;
+  await expect(searchSite(site, { query: "boat", categories: [] }, async request => {
+    count++;
+    return { status: 429, body: Buffer.alloc(0), url: request.url };
+  })).rejects.toMatchObject({ code: "rate_limited" });
+  expect(count).toBe(1);
 });

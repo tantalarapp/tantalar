@@ -8,6 +8,7 @@ import "@mantine/core/styles.css";
 import "./product.css";
 import "./theme/brand.css";
 import "./layout.css";
+import "./components/quality-tag.css";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },

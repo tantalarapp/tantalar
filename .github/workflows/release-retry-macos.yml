@@ -1,0 +1,46 @@
+name: Retry macOS release runner
+
+# GitHub sometimes cancels the macOS package job after 15 minutes when no
+# macOS runner is free. When a Release run fails for that reason alone, rerun
+# only the failed jobs automatically (at most 3 retries).
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry-macos-runner:
+    if: >-
+      github.repository == 'tantalarapp/tantalar' &&
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') &&
+      github.event.workflow_run.run_attempt < 4 &&
+      startsWith(github.event.workflow_run.head_branch, 'v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Rerun failed jobs if only the macOS runner queue timed out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          jobs="$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs" --jq '.jobs[]')"
+          failed="$(printf '%s\n' "$jobs" | jq -s '[.[] | select(.conclusion != "success" and .conclusion != "skipped")]')"
+          count="$(printf '%s\n' "$failed" | jq 'length')"
+          if [ "$count" -ne 1 ]; then
+            echo "Not retrying: $count non-passing jobs (expected only the macOS runner timeout)."
+            exit 0
+          fi
+          eligible="$(printf '%s\n' "$failed" | jq -r '
+            .[0] | (.name == "packages-macos / desktop (macos)" or .name == "packages / desktop (macos)") and (.conclusion == "cancelled") and ((.steps | length) == 0)
+          ')"
+          if [ "$eligible" != "true" ]; then
+            echo "Not retrying: failed job was not an unstarted macOS runner timeout."
+            exit 0
+          fi
+          echo "Retrying failed jobs for run $RUN_ID (unstarted macOS runner timeout)."
+          gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"

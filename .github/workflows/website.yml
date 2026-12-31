@@ -84,7 +84,7 @@ jobs:
         run: |
           fetch() { curl -fsSL --retry 5 --retry-all-errors "$@"; }
           fetch "$RELEASES/latest/download/SHA256SUMS" > "$RUNNER_TEMP/sums"
-          test "$(wc -l < "$RUNNER_TEMP/sums")" -ge 7
+          test "$(wc -l < "$RUNNER_TEMP/sums")" -ge 6
           while read -r sum file; do
             url="$RELEASES/latest/download/$file"
             extra=()

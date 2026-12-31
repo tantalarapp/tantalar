@@ -8,6 +8,13 @@
   color-scheme: light;
 }
 
+/* Table rows: every second row has a quiet fill in place of a line. A hovered row is one step stronger. */
+:root {
+  --tantalar-row-stripe: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 4%, transparent);
+  --tantalar-row-hover: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 9%, transparent);
+}
+.tantalar-striped > tbody > tr:nth-child(odd) { background: var(--tantalar-row-stripe); }
+
 html,
 body,
 #root {
@@ -145,29 +152,6 @@ button:focus-visible,
   text-underline-offset: 3px;
   white-space: nowrap;
 }
-
-.tantalar-inline-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  width: max-content;
-  color: var(--tantalar-color-text-dimmed, #a3a8b3);
-  font-size: 0.78rem;
-  font-weight: 600;
-}
-
-.tantalar-inline-state::before {
-  width: 0.45rem;
-  height: 0.45rem;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: currentColor;
-  content: "";
-}
-
-.tantalar-inline-state[data-tone="success"] { color: var(--tantalar-color-success, #4fd394); }
-.tantalar-inline-state[data-tone="warning"] { color: var(--tantalar-color-warning, #ffb547); }
-.tantalar-inline-state[data-tone="error"] { color: var(--tantalar-color-danger, #ff6f6a); }
 
 .tantalar-task-width {
   width: min(100%, 72rem);

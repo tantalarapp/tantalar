@@ -38,8 +38,10 @@ export function describeAutoSearch(title: string, kind: ManagedMediaItem["kind"]
       default: return { severity: "warning", message: `${subject}: ${attempt.reason ?? "Tantalar did not queue a release."}${more}` };
     }
   }
+  const deferred = result.attempts.filter(attempt => attempt.deferred && attempt.outcome === "skipped");
   const parts = [
     grabbed.length ? `Queued ${count(grabbed.length, unit)}` : `Queued no ${unit}s`,
+    deferred.length ? `${count(deferred.length, unit)} waiting for the next indexer search` : "",
     by("active").length ? `${count(by("active").length, unit)} already downloading` : "",
     by("no-release").length ? `${count(by("no-release").length, unit)} without an eligible release` : "",
     by("not-available-yet").length ? `${count(by("not-available-yet").length, unit)} not available yet` : "",
@@ -48,7 +50,7 @@ export function describeAutoSearch(title: string, kind: ManagedMediaItem["kind"]
   const failures = by("indexers-failed").length + by("failed").length;
   return {
     severity: failures && !grabbed.length ? "error" : grabbed.length ? "success" : "warning",
-    message: `${title}: ${parts.join(", ")}.${more}`,
+    message: `${title}: ${parts.join(", ")}.${deferred.length ? " " + (deferred[0]?.reason ?? "Tantalar will search again later.") : more}`,
   };
 }
 

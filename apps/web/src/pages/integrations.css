@@ -1,0 +1,207 @@
+/* Control → Integrations → API and webhooks. The panels use settings-panels.css; these rules stay inside this page. */
+.tantalar-integrations {
+  --in-u: var(--tantalar-space-unit, 4px);
+  display: grid;
+  gap: calc(var(--in-u) * 4);
+  min-width: 0;
+  container: tantalar-integrations / inline-size;
+}
+
+.tantalar-integrations > .tantalar-settings-panel {
+  width: 100%;
+}
+
+.tantalar-integrations p {
+  margin: 0;
+}
+
+.tantalar-integrations .tantalar-settings-panel__lead {
+  margin-top: calc(var(--in-u) * -2);
+}
+
+.tantalar-integrations__empty {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.875rem;
+}
+
+.tantalar-integrations__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.tantalar-integrations__list > li {
+  display: grid;
+  align-items: start;
+  gap: calc(var(--in-u) * 2) calc(var(--in-u) * 6);
+  padding: calc(var(--in-u) * 3) calc(var(--in-u) * 5);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+}
+
+.tantalar-integrations__list > li > div {
+  min-width: 0;
+}
+
+.tantalar-integrations__hook {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+/* The default red text is too pale on the light theme. */
+.tantalar-integrations__list .mantine-Button-root[data-variant="light"] {
+  background: color-mix(in srgb, var(--tantalar-color-danger, #ff6f6a) 5%, transparent);
+  color: var(--tantalar-color-danger, #ff6f6a);
+}
+
+.tantalar-integrations__list .mantine-Button-root[data-variant="light"]:hover {
+  background: color-mix(in srgb, var(--tantalar-color-danger, #ff6f6a) 12%, transparent);
+}
+
+.tantalar-integrations [data-testid="apikey-secret-once"] .mantine-Alert-title {
+  color: var(--tantalar-color-text, #f2f4ee);
+}
+
+.tantalar-integrations__name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tantalar-integrations__checks code {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.tantalar-integrations__delivery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--in-u) calc(var(--in-u) * 3);
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-integrations__delivery > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tantalar-integrations__notice {
+  margin: 0 calc(var(--in-u) * 5) calc(var(--in-u) * 3);
+}
+
+.tantalar-integrations__form {
+  gap: calc(var(--in-u) * 5);
+}
+
+.tantalar-integrations__secret:focus {
+  outline: none;
+}
+
+/* Both forms share these columns, so their fields line up from panel to panel. */
+.tantalar-integrations__fields {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: calc(var(--in-u) * 4);
+}
+
+.tantalar-integrations__permissions {
+  display: grid;
+  gap: calc(var(--in-u) * 5);
+}
+
+.tantalar-integrations__permissions h3 {
+  margin: 0 0 calc(var(--in-u) * 2);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.tantalar-integrations__checks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: calc(var(--in-u) * 3) calc(var(--in-u) * 4);
+}
+
+.tantalar-integrations__checks code {
+  display: block;
+}
+
+/* The endpoint is the longest value, so it gets the widest column. */
+.tantalar-integrations__facts {
+  grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr));
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.tantalar-integrations__facts dt {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.8125rem;
+}
+
+.tantalar-integrations__facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-integrations__policy {
+  grid-column: 1 / -1;
+}
+
+.tantalar-integrations__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--in-u) * 2);
+}
+
+/* The open sidebar narrows this column on a tablet, so the column width decides, not the window. */
+@container tantalar-integrations (max-width: 44rem) {
+  .tantalar-integrations__facts {
+    grid-template-columns: repeat(3, auto);
+    justify-content: space-between;
+  }
+
+  .tantalar-integrations__facts > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .tantalar-integrations__hook {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tantalar-integrations__fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tantalar-settings-panel .mantine-Button-root {
+    min-height: 2.75rem;
+  }
+}
+
+@media (max-width: 40em) {
+  .tantalar-integrations .tantalar-inline-notice {
+    grid-template-columns: 16px minmax(0, 1fr) 44px;
+    align-items: center;
+  }
+
+  .tantalar-integrations .tantalar-inline-notice__dismiss {
+    width: 44px;
+    height: 44px;
+    margin-top: 0;
+  }
+
+  .tantalar-integrations__checks {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tantalar-integrations__list > li {
+    padding-inline: calc(var(--in-u) * 4);
+  }
+
+  .tantalar-integrations__notice {
+    margin-inline: calc(var(--in-u) * 4);
+  }
+}

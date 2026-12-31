@@ -41,6 +41,9 @@ test("connects a WireGuard profile in two actions, reports protection, and confi
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Download protection" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Preview saved profile" })).toBeVisible();
+  // The state is a tag, so product text styles must not change its weight.
+  await expect(page.locator(".tantalar-vpn .tantalar-metadata-tag")).toHaveCSS("font-weight", "600");
+  await page.locator(".tantalar-vpn").screenshot({ path: test.info().outputPath("vpn-state.png") });
   const torrent = page.getByRole("region", { name: "Native Torrent connection" });
   const usenet = page.getByRole("region", { name: "Native Usenet connection" });
   const torrentSwitch = torrent.getByRole("switch", { name: "Native Torrent VPN" });

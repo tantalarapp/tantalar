@@ -11,6 +11,7 @@ import { ActivityIndicator, useNavActivity } from "../src/shell/ActivityIndicato
 import { ControlNavigation, navActivityCounts, navActivityWords, type ControlArea, type ControlChild } from "../src/shell/ControlSurface";
 import { CollectionUserContext } from "../src/admin/DenseGrid";
 import { NotificationProvider, show } from "../src/notifications";
+import type { UpdateStatus } from "@tantalar/contracts";
 import { api, type ActiveDownload, type JobRun } from "../src/api";
 
 const run = (over: Partial<JobRun>): JobRun => ({
@@ -276,6 +277,52 @@ it("marks System and Updates as running in navigation while an update runs", asy
   expect(await screen.findByRole("button", { name: "System, 1 running" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Updates, 1 running" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Health" }).hasAttribute("data-activity")).toBe(false);
+});
+
+const updateStatus = (over: Partial<UpdateStatus> = {}): UpdateStatus => ({
+  current: { version: "0.1.0", label: "0.1.0", channel: "alpha" },
+  install: "docker",
+  check: { enabled: true, lastCheckedAt: null, error: null },
+  available: { version: "0.1.1", label: "0.1.1", publishedAt: "2026-12-20T10:00:00Z", notesUrl: "https://example.test/v0.1.1", installBlocked: null, notes: [] },
+  active: { streams: 0, downloads: 0 }, progress: null, lastResult: null, ...over,
+});
+
+it("marks an available update on Updates while System is open and on System while it is closed", async () => {
+  vi.spyOn(api, "jobRuns").mockResolvedValue({ runs: [], total: 0 });
+  vi.spyOn(api, "activeDownloads").mockResolvedValue({ jobs: [], total: 0 });
+  vi.mocked(api.updates).mockResolvedValue(updateStatus());
+  mount("jobs");
+  const system = await screen.findByRole("button", { name: "System, update available" });
+  expect(system.getAttribute("title")).toBe("System, update available");
+  expect(within(system).getByTestId("nav-activity").querySelector('[data-kind="update"] svg')).toBeTruthy();
+  await userEvent.click(system);
+  expect(screen.getByRole("button", { name: "System" }).hasAttribute("data-activity")).toBe(false);
+  const updates = screen.getByRole("button", { name: "Updates, update available" });
+  expect(within(updates).getByTestId("nav-activity").querySelector('[data-kind="update"] svg')).toBeTruthy();
+  // The header owns the one lookup.
+  expect(api.updates).toHaveBeenCalledTimes(1);
+});
+
+it("marks an available update on the collapsed rail and clears it when the server is up to date", async () => {
+  vi.spyOn(api, "jobRuns").mockResolvedValue({ runs: [], total: 0 });
+  vi.spyOn(api, "activeDownloads").mockResolvedValue({ jobs: [], total: 0 });
+  const client = new QueryClient();
+  client.setQueryData(["system-updates"], updateStatus());
+  render(<MantineProvider><QueryClientProvider client={client}><Navigation area="overview" collapsed /></QueryClientProvider></MantineProvider>);
+  const system = screen.getByRole("button", { name: "System, update available" });
+  expect(within(system).getByTestId("nav-activity").getAttribute("data-kind")).toBe("update");
+  await userEvent.click(system);
+  expect(await screen.findByRole("menuitem", { name: "Updates, update available" })).toBeTruthy();
+  // jsdom has no layout, so the open menu hides itself. Read the row by its id from here.
+  const row = () => screen.getByTestId("control-nav-system-updates");
+  // While the update installs, the running mark replaces it.
+  act(() => { client.setQueryData(["system-updates"], updateStatus({ progress: { state: "installing", version: "0.1.1" } })); });
+  await waitFor(() => expect(row().title).toBe("Updates, 1 running"));
+  expect(row().querySelector('[data-kind="update"]')).toBeNull();
+  act(() => { client.setQueryData(["system-updates"], updateStatus({ available: null })); });
+  await waitFor(() => expect(row().title).toBe(""));
+  expect(document.querySelector('[data-kind="update"]')).toBeNull();
+  expect(api.updates).not.toHaveBeenCalled();
 });
 
 it.each([false, true])("counts active playback in Control and navigation (collapsed %s)", async collapsed => {

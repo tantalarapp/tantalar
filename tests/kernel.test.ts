@@ -331,6 +331,20 @@ describe("kernel boot sequence (config -> migrate -> log -> container -> supervi
         expect.objectContaining({ name: "dev.tantalar.mcp.activity.query" }),
       ]));
 
+      // With a key ID, the test passes only for the value of that key.
+      const otherKey = await kernel.auth.createApiKey("mcp-route-other", ["events.read"]);
+      const testFor = async (apiKey: string, keyId: string) => (await fetch(`${address}/api/v1/mcp/test`, {
+        method: "POST",
+        headers: mutationHeaders,
+        body: JSON.stringify({ apiKey, keyId }),
+      })).json();
+      expect(await testFor(validKey.key, validKey.id)).toMatchObject({ ok: true, code: null });
+      expect(await testFor(validKey.key, otherKey.id)).toEqual({ ok: false, code: "key_mismatch", checks: [], tools: [] });
+      expect(await testFor(` ${validKey.key} `, otherKey.id)).toMatchObject({ ok: false, code: "key_mismatch" });
+      expect(await testFor(invalidKey, validKey.id)).toMatchObject({ ok: false, code: "authentication" });
+      await kernel.auth.revokeApiKey(otherKey.id);
+      expect(await testFor(otherKey.key, otherKey.id)).toMatchObject({ ok: false, code: "authentication" });
+
       const authentication = await fetch(`${address}/api/v1/mcp/test`, {
         method: "POST",
         headers: mutationHeaders,
@@ -385,7 +399,7 @@ describe("kernel boot sequence (config -> migrate -> log -> container -> supervi
       const actions = auditRows.map((row) => row.action);
       expect(actions.filter((action) => action === "mcp.configuration.rejected")).toHaveLength(2);
       expect(actions).toContain("mcp.configuration.applied");
-      expect(actions.filter((action) => action === "mcp.connection.tested")).toHaveLength(5);
+      expect(actions.filter((action) => action === "mcp.connection.tested")).toHaveLength(10);
       const rejectedCodes = auditRows
         .filter((row) => row.action === "mcp.configuration.rejected")
         .map((row) => (JSON.parse(row.detail) as { code: string }).code)

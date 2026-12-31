@@ -87,6 +87,14 @@ const createProfile = async () => {
 };
 
 describe("version profiles API", () => {
+  it("saves a series codec separately and restores inheritance on reset", async () => {
+    const url = `/api/v1/acquisition/managed/series/${seriesItemId}`;
+    for (const videoCodecOverride of ["h264", "hevc", "none", null]) {
+      expect((await request("PATCH", url, { videoCodecOverride })).statusCode).toBe(200);
+      expect((await request("GET", url)).json().item.videoCodecOverride).toBe(videoCodecOverride ?? undefined);
+    }
+  });
+
   it("offers Default and the 1080p and 4K presets on a new installation", async () => {
     const response = await request("GET", "/api/v1/version-profiles");
     expect(response.statusCode).toBe(200);

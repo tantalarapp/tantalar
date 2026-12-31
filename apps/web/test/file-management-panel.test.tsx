@@ -4,12 +4,12 @@ import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { FileManagementPanel } from "../src/shell/FileManagementPanel";
 import { canFixIssue, schemeProblems, titleLibraryIds, titlesForLibrary, validTime } from "../src/shell/file-management-model";
-import { api, type FileIssue, type FileMaintenancePreview } from "../src/api";
+import { api, type FileIssue, type FileMaintenancePreview, type JobRun } from "../src/api";
 
 vi.mock("../src/api", () => ({
   api: {
     libraries: vi.fn(), namingSchemes: vi.fn(), renameSettings: vi.fn(), saveRenameSettings: vi.fn(), fileIssues: vi.fn(),
-    filePreview: vi.fn(), applyFilePreview: vi.fn(), previewNaming: vi.fn(), saveNamingScheme: vi.fn(), jobRuns: vi.fn(),
+    filePreview: vi.fn(), applyFilePreview: vi.fn(), reviewFixes: vi.fn(), fixReviewPage: vi.fn(), previewNaming: vi.fn(), saveNamingScheme: vi.fn(), jobRuns: vi.fn(),
     uiPreferences: vi.fn(), saveUiPreferences: vi.fn(),
   },
 }));
@@ -91,7 +91,7 @@ describe("FileManagementPanel issues", () => {
         issue("wrong", ["misplaced", "name"]),
         issue("broken", ["name"], { error: "Multi-episode file" }),
       ],
-      total: 3, counts: { duplicate: 1, misplaced: 1, name: 2 },
+      total: 3, fixable: 1, counts: { duplicate: 1, misplaced: 1, name: 2 },
     });
   });
 
@@ -126,9 +126,102 @@ describe("FileManagementPanel issues", () => {
   });
 
   it("states the scope when no issues are found", async () => {
-    mock.fileIssues.mockResolvedValue({ items: [], total: 0, counts: { duplicate: 0, misplaced: 0, name: 0 } });
+    mock.fileIssues.mockResolvedValue({ items: [], total: 0, fixable: 0, counts: { duplicate: 0, misplaced: 0, name: 0 } });
     mount({ tab: "issues", initialLibraryId: "movies" });
     expect((await screen.findByTestId("file-issues-clear")).textContent).toContain("No issues found in the files Tantalar could check in Movies");
+  });
+});
+
+describe("FileManagementPanel review of all fixes", () => {
+  const summary = { token: "22222222-2222-2222-2222-222222222222", libraryId: "movies", scheme: "default", total: 285, ready: 245, names: 240, folders: 60, both: 55, skipped: 40,
+    reasons: [{ reason: "Suspected duplicate. Compare the copies first.", count: 39 }, { reason: "Destination already exists.", count: 1 }] };
+  const run = (over: Partial<JobRun>): JobRun => ({ id: "run-9", jobKey: "core.library.movies::rename", name: "Rename files", scope: "Movies", state: "running", trigger: "manual",
+    startedAt: "2026-12-01T00:00:00.000Z", finishedAt: null, durationMs: null, outcome: null, error: null, details: null, retryOf: null, ...over });
+  beforeEach(() => {
+    mock.fileIssues.mockResolvedValue({ items: [issue("wrong", ["misplaced", "name"]), issue("other", ["name"])], total: 249, fixable: 246, counts: { duplicate: 3, misplaced: 60, name: 246 } });
+    mock.reviewFixes.mockResolvedValue(summary);
+    mock.fixReviewPage.mockImplementation(async (_token, { view }) => view === "ready"
+      ? { items: [{ fileId: "wrong", source: "Movies/wrong.mkv", destination: "Night Harbour (2019)/wrong.mkv" }], total: 245 }
+      : { items: [{ fileId: "copy", source: "Movies/copy.mkv", reason: "Suspected duplicate. Compare the copies first." }], total: 40 });
+    mock.applyFilePreview.mockResolvedValue({ runId: "run-9" });
+  });
+
+  it("reviews every page of the filtered list without a selection, and keeps the selected files of the page", async () => {
+    mount({ tab: "issues", initialLibraryId: "movies" });
+    fireEvent.click(await screen.findByRole("button", { name: /Wrong folder/ }));
+    await waitFor(() => expect(mock.fileIssues).toHaveBeenLastCalledWith(expect.objectContaining({ issue: "misplaced" }), expect.anything()));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select other.mkv" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review all 246 fixes" }));
+    const dialog = await screen.findByRole("dialog", { name: "Review all fixes" });
+    expect(mock.reviewFixes).toHaveBeenCalledTimes(1);
+    expect(mock.reviewFixes).toHaveBeenCalledWith({ libraryId: "movies", scheme: "default", issue: "misplaced" });
+    const text = (await within(dialog).findByTestId("fix-review-summary")).textContent;
+    expect(text).toContain("245 files will be renamed");
+    expect(text).toContain("240 files get a new name. 60 files move to another folder. 55 of them do both.");
+    expect(dialog.textContent).toContain("Movies, default scheme. Wrong folder.");
+    await waitFor(() => expect(mock.fixReviewPage).toHaveBeenCalledWith(summary.token, expect.objectContaining({ view: "ready", page: 1, pageSize: 25 }), expect.anything()));
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /Left out\s*40/ }));
+    expect(within(within(dialog).getByRole("list", { name: "Reasons" })).getByText("Destination already exists.")).toBeTruthy();
+    expect(await within(dialog).findByText("copy.mkv")).toBeTruthy();
+    expect(mock.applyFilePreview).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect((screen.getByRole("checkbox", { name: "Select other.mkv" }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole("button", { name: "Preview 1 fix" })).toBeTruthy();
+  });
+
+  it("starts one job, then shows its progress and the files that stayed in place", async () => {
+    mock.jobRuns.mockImplementation(async query => mock.applyFilePreview.mock.calls.length && !String(query).includes("filter_state")
+      ? { runs: [run({ progress: { done: 100, total: 245 } })], total: 1 } : { runs: [], total: 0 });
+    const client = mount({ tab: "issues", initialLibraryId: "movies" });
+    fireEvent.click(await screen.findByRole("button", { name: "Review all 246 fixes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Rename 245 files" }));
+    await waitFor(() => expect(mock.applyFilePreview).toHaveBeenCalledWith(summary.token));
+    expect(mock.applyFilePreview).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("Renaming files: 100 of 245 done")).toBeTruthy();
+    mock.jobRuns.mockResolvedValue({ runs: [run({ state: "partial", outcome: "244 renamed, 1 failed.", details: JSON.stringify({ reasons: ["Movies/wrong.mkv: Rename destination already exists."] }) })], total: 1 });
+    await client.invalidateQueries({ queryKey: ["jobs"] });
+    expect(await screen.findByText("244 renamed, 1 failed.")).toBeTruthy();
+    expect(screen.getByText("Movies/wrong.mkv: Rename destination already exists.")).toBeTruthy();
+  });
+
+  it("shows a job that already runs, and offers no review without fixes", async () => {
+    mock.fileIssues.mockResolvedValue({ items: [issue("dupe", ["duplicate"])], total: 1, fixable: 0, counts: { duplicate: 1, misplaced: 0, name: 0 } });
+    mock.jobRuns.mockResolvedValue({ runs: [run({ progress: { done: 7, total: 9 } })], total: 1 });
+    mount({ tab: "issues", initialLibraryId: "movies" });
+    expect(await screen.findByText("Renaming files: 7 of 9 done")).toBeTruthy();
+    expect(await screen.findByText("This list has no files that a rename can fix.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Review all fixes" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows one status for a rename of selected files", async () => {
+    mock.filePreview.mockResolvedValue(preview([{ fileId: "wrong", source: "Movies/wrong.mkv", destination: "Night Harbour (2019)/wrong.mkv" }]));
+    mock.jobRuns.mockImplementation(async () => mock.applyFilePreview.mock.calls.length ? { runs: [run({})], total: 1 } : { runs: [], total: 0 });
+    mount({ tab: "issues", initialLibraryId: "movies" });
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select wrong.mkv" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview 1 fix" }));
+    const grid = await screen.findByRole("region", { name: "Fix 1 file" });
+    fireEvent.click(await within(grid).findByRole("checkbox", { name: "Select wrong.mkv" }));
+    fireEvent.click(within(grid).getByRole("button", { name: "Rename 1 file" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Rename 1 file?" })).getByRole("button", { name: "Rename 1 file" }));
+    expect(await screen.findByText("Renaming files…")).toBeTruthy();
+    await waitFor(() => expect(mock.jobRuns.mock.calls.length).toBeGreaterThan(1));
+    expect(screen.getAllByTestId("rename-run")).toHaveLength(1);
+  });
+
+  it("keeps the review open after an error and offers a retry", async () => {
+    mock.reviewFixes.mockRejectedValueOnce(new Error("Library is disabled."));
+    mock.applyFilePreview.mockRejectedValueOnce(new Error("Job is already running."));
+    mount({ tab: "issues", initialLibraryId: "movies" });
+    fireEvent.click(await screen.findByRole("button", { name: "Review all 246 fixes" }));
+    const dialog = await screen.findByRole("dialog", { name: "Review all fixes" });
+    expect(await within(dialog).findByText("Library is disabled.")).toBeTruthy();
+    expect((within(dialog).getByRole("button", { name: "Rename files" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Rename 245 files" }));
+    expect(await within(dialog).findByText("Job is already running.")).toBeTruthy();
   });
 });
 

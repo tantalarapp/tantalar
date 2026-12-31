@@ -6,6 +6,7 @@ const quality = Type.Union(qualityLabels.map(q => Type.Literal(q)));
 export const QualityProfileBody = Type.Object({
   name: Type.Union([Type.Literal("any"), Type.Literal("hd"), Type.Literal("uhd")]),
   preferredQualities: Type.Array(quality, { minItems: 1, maxItems: 4, uniqueItems: true }),
+  preferredVideoCodec: Type.Optional(Type.Union([Type.Literal("hevc"), Type.Literal("h264")])),
   remuxOnly: Type.Optional(Type.Boolean()),
   upgradeAllowed: Type.Boolean(), cutoff: quality, preferProperRepack: Type.Boolean(),
 }, { additionalProperties: false });

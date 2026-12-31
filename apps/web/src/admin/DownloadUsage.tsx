@@ -156,7 +156,7 @@ export function liveTicks(start: number, end: number): ChartTick[] {
 function UsageTable({ usage }: { usage: Usage }) {
   if (usage.days.length === 0) return <Text size="sm" c="dimmed">No transfers recorded in this period</Text>;
   return <div className="tantalar-download-usage__scroll" tabIndex={0} role="region" aria-label="Usage by day and provider">
-    <table className="tantalar-download-usage__table">
+    <table className="tantalar-download-usage__table tantalar-striped">
       <thead>
         <tr>
           <th scope="col">Day</th>
@@ -191,7 +191,7 @@ function UsageTable({ usage }: { usage: Usage }) {
 function SpeedTable({ samples, disk }: { samples: readonly SpeedPoint[]; disk: string }) {
   if (samples.length === 0) return <Text size="sm" c="dimmed">No speed samples yet</Text>;
   return <div className="tantalar-download-usage__scroll" tabIndex={0} role="region" aria-label="Speed samples">
-    <table className="tantalar-download-usage__table">
+    <table className="tantalar-download-usage__table tantalar-striped">
       <thead><tr><th scope="col">Time</th><th scope="col">Speed</th><th scope="col">{disk} used</th></tr></thead>
       <tbody>
         {[...samples].reverse().map(sample => {

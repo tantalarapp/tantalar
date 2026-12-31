@@ -11,9 +11,11 @@ import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import { IndexerError } from "@tantalar/contracts";
 import { isPrivateLiteral, publicLookup as makePublicLookup } from "@tantalar/plugin-sdk";
 import type { SiteAnswer, SiteRequest } from "./site-file.js";
+import type { SiteHooks } from "./site-runner.js";
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
+const PAGE_TIMEOUT_MS = 10_000;
 
 const refused = () => new IndexerError("unavailable", "the site file asks for an address that is not on the public internet");
 
@@ -88,6 +90,13 @@ function send(url: URL, request: SiteRequest, signal: AbortSignal, lookup: Looku
     for (const [name, value] of request.headers) if (!OWN_HEADERS.has(name.toLowerCase())) headers[name.toLowerCase()] = value;
     if (request.form !== undefined) headers["content-type"] = "application/x-www-form-urlencoded";
     const call = (url.protocol === "https:" ? https : http).request(url, { method: request.form === undefined ? "GET" : "POST", headers: { ...headers, "accept-encoding": "gzip, deflate, br" }, lookup, signal, agent: false }, (response) => {
+      // The page of a rate limit is not used. Do not wait for it, so that a slow page cannot hide the limit.
+      if (response.statusCode === 429) {
+        response.on("error", () => undefined);
+        resolve({ response, body: Buffer.alloc(0) });
+        call.destroy();
+        return;
+      }
       const chunks: Buffer[] = [];
       let size = 0;
       response.on("data", (chunk: Buffer) => {
@@ -117,8 +126,10 @@ export async function fetchSitePage(
   request: SiteRequest,
   lookup: LookupFunction = publicLookup,
   localAddresses?: ReadonlySet<string>,
+  hooks?: SiteHooks,
 ): Promise<SiteAnswer> {
-  const signal = AbortSignal.timeout(10_000);
+  // The time of the site only: a wait in a hook does not count.
+  let timeLeft = PAGE_TIMEOUT_MS;
   const hostAddresses = localAddresses ?? localHostAddresses();
   const checkedLookup = lookup === publicLookup || localAddresses !== undefined
     ? guardLookup(lookup, hostAddresses)
@@ -127,8 +138,12 @@ export async function fetchSitePage(
   let current = request;
   for (let redirects = 0; ; redirects++) {
     checkUrl(url, hostAddresses);
-    const { response, body } = await send(url, current, signal, checkedLookup);
+    await hooks?.beforeRequest();
+    const start = performance.now();
+    const { response, body } = await send(url, current, AbortSignal.timeout(Math.max(0, Math.ceil(timeLeft))), checkedLookup);
+    timeLeft -= performance.now() - start;
     const status = response.statusCode ?? 0;
+    if (status === 429) await hooks?.limited(response.headers["retry-after"]);
     if ([301, 302, 303, 307, 308].includes(status) && response.headers.location && redirects < MAX_REDIRECTS) {
       const next = new URL(response.headers.location, url);
       if (url.protocol === "https:" && next.protocol === "http:") throw new IndexerError("unavailable", "the site redirects to an address without encryption");
@@ -136,7 +151,7 @@ export async function fetchSitePage(
       url = next;
       continue;
     }
-    const page = unpack(body, response.headers["content-encoding"]);
+    const page = status === 429 ? body : unpack(body, response.headers["content-encoding"]);
     if (response.headers["cf-mitigated"] === "challenge" || ([403, 503].includes(status) && /<title>Just a moment|cf-chl-/i.test(page.toString("latin1")))) {
       throw new IndexerError("unavailable", "the site asks for a browser check, which Tantalar cannot pass");
     }

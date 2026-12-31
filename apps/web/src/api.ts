@@ -59,7 +59,9 @@ export interface MetadataReview {
   readonly changes: ReadonlyArray<{ label: string; before: string; after: string }>;
 }
 
-export type EpisodePresentation = Partial<EpisodeMetadata> & { readonly episodeKey: string; readonly title: string; readonly artworkUrl?: string };
+export type EpisodePresentation = Partial<EpisodeMetadata> & { readonly episodeKey: string; readonly title: string; readonly artworkUrl?: string;
+  /** Added for one file. The provider does not list it, so nothing searches for it. */
+  readonly local?: true };
 
 function explorerParams(query: import("./admin/DenseGrid").ExplorerQuery) {
   return new URLSearchParams({ explorer: "1", search: query.search, sort: query.sort, desc: String(query.desc), page: String(query.page), pageSize: String(query.pageSize), ...Object.fromEntries(Object.entries(query.filters).map(([key, value]) => [`filter_${key}`, value])) });
@@ -422,6 +424,13 @@ export interface CatalogItem extends MoviePresentation {
   readonly duplicateGroup?: string;
 }
 
+export interface SeriesBacklog {
+  readonly seriesId: string;
+  readonly name: string;
+  readonly missing: number;
+  readonly monitorMode: ManagedMediaPolicy["monitorMode"];
+}
+
 /** Redacted indexer record (apikey never leaves the server). */
 export interface IndexerRecord {
   readonly searchModes: { readonly interactive: boolean; readonly automatic: boolean };
@@ -441,7 +450,30 @@ export interface IndexerRecord {
   readonly site?: SiteFileSummary & { readonly values: SiteFileValues };
   readonly priority: number;
   readonly enabled: boolean;
-  readonly limits: { maxSearchesPerWindow: number; windowMs: number; retentionDays: number };
+  readonly limits: {
+    /** An explicit limit for all searches in one window. It is separate from the automatic limits. 0 means no limit. */
+    maxSearchesPerWindow: number;
+    windowMs: number;
+    retentionDays: number;
+    /** Automatic requests in the last hour and the last day. 0 means no limit. */
+    automaticPerHour: number;
+    automaticPerDay: number;
+    /** The wait between requests. It also applies to a search by hand. 0 means no wait. */
+    spacingSeconds: number;
+    /** The wait before the same automatic search runs again. 0 means no wait. */
+    repeatHours: number;
+    /** The pause when the indexer refuses a request and gives no waiting time. 0 stops this batch without an extra pause. */
+    recoveryMinutes: number;
+  };
+  /** What is left of the automatic limits. A server that does not count requests sends nothing. */
+  readonly allowance?: {
+    /** null when there is no limit. */
+    readonly remainingHour: number | null;
+    readonly remainingDay: number | null;
+    /** ISO time when requests can start again. */
+    readonly recoverAt: string | null;
+    readonly reason: "hour" | "day" | "provider" | "window" | null;
+  };
 }
 
 export type SiteFileValues = Readonly<Record<string, string | boolean>>;
@@ -698,6 +730,8 @@ export interface ManagedMediaItem extends MoviePresentation {
   readonly acquisitionState?: string;
   readonly destinationLibraryId?: string;
   readonly qualityProfile?: string;
+  /** The codec choice of this title. "none" is no preference. Absent follows the quality profile. */
+  readonly videoCodecOverride?: "none" | "hevc" | "h264";
   readonly minimumAvailability?: string;
   readonly preferredLanguages?: readonly string[];
   readonly monitorMode?: string;
@@ -763,6 +797,7 @@ export interface ManagedIdentity extends Pick<MediaSearchCandidate, "kind" | "pr
 }
 
 export interface AutoSearchAttempt {
+  readonly deferred?: boolean;
   readonly itemKey: string;
   readonly versionId: string;
   readonly episodeKey?: string;
@@ -773,6 +808,7 @@ export interface AutoSearchAttempt {
 }
 
 export interface AutoSearchResult {
+  readonly refusedIndexers?: string[];
   readonly refused?: "unmonitored" | "nothing-wanted" | "no-indexer";
   readonly attempts: ReadonlyArray<AutoSearchAttempt>;
   readonly remaining: number;
@@ -811,6 +847,19 @@ export interface ManagedMediaDetail {
   readonly files: ReadonlyArray<Pick<CatalogItem, "fileId" | "libraryId" | "itemKey" | "path" | "quality" | "videoCodec" | "bluRayRemux" | "versionId" | "versionName" | "showVersionBadge">>;
 }
 
+export type ManagedFile = ManagedMediaDetail["files"][number];
+
+/** The facts of a title page. Its files and episodes come in pages, when their section opens. */
+export interface ManagedMediaSummary {
+  readonly item: ManagedMediaItem;
+  /** How many files each version has. */
+  readonly fileVersions: Readonly<Record<string, number>>;
+  /** Shows only. */
+  readonly episodeBacklog?: import("@tantalar/contracts").EpisodeBacklog;
+  /** Shows only: the first special number that no episode and no file uses. */
+  readonly nextSpecial?: string;
+}
+
 export interface ManagedMediaUpdate {
   readonly wantedVersionProfileIds?: readonly string[];
   readonly title?: string;
@@ -820,6 +869,8 @@ export interface ManagedMediaUpdate {
   readonly monitored?: boolean;
   readonly destinationLibraryId?: string;
   readonly qualityProfile?: ManagedMediaPolicy["qualityProfile"];
+  /** `null` removes the choice, so the title follows its quality profile again. */
+  readonly videoCodecOverride?: ManagedMediaItem["videoCodecOverride"] | null;
   readonly languages?: readonly string[];
   readonly minimumAvailability?: ManagedMediaPolicy["minimumAvailability"];
   readonly monitorMode?: ManagedMediaPolicy["monitorMode"];
@@ -1445,6 +1496,8 @@ export interface JobRun {
   id: string; jobKey: string; name: string; scope: string; state: string; trigger: string;
   startedAt: string; finishedAt: string | null; durationMs: number | null;
   outcome: string | null; error: string | null; details: string | null; retryOf: string | null;
+  /** Only while the job runs, and only for jobs that report it. */
+  progress?: { done: number; total: number };
 }
 export interface VersionProfile {
   id: string;
@@ -1453,12 +1506,14 @@ export interface VersionProfile {
   destinationLibraryId?: string;
 }
 export type VersionProfileInput = Omit<VersionProfile, "id" | "qualityProfile"> & { qualityProfile: NonNullable<VersionProfile["qualityProfile"]> };
+export type VideoCodecPreference = "hevc" | "h264";
+/** An older document has one codec for all profiles. It becomes the choice of each profile without its own. */
+const codecPerProfile = ({ preferredVideoCodec, ...quality }: QualityConfiguration & { preferredVideoCodec?: VideoCodecPreference }): QualityConfiguration =>
+  preferredVideoCodec ? { ...quality, profiles: quality.profiles.map(profile => ({ preferredVideoCodec, ...profile })) } : quality;
 export interface QualityConfiguration {
-  profiles: Array<{ name: string; preferredQualities: readonly string[]; upgradeAllowed: boolean; cutoff: string; preferProperRepack: boolean; /** Accepts only releases named as a Blu-ray Remux. Absent means off. */ remuxOnly?: boolean }>;
+  profiles: Array<{ name: string; preferredQualities: readonly string[]; upgradeAllowed: boolean; cutoff: string; preferProperRepack: boolean; /** Accepts only releases named as a Blu-ray Remux. Absent means off. */ remuxOnly?: boolean; /** Ranks releases of the same quality. Absent means no preference. */ preferredVideoCodec?: VideoCodecPreference }>;
   sizes: Record<"movie" | "series", Record<string, { min: number; preferred: number | null; max: number | null }>>;
   recycleBinDays: number;
-  /** Ranks releases of the same quality. Absent means no preference. */
-  preferredVideoCodec?: "hevc" | "h264";
   /** Sizes for Blu-ray Remux releases in every profile. Absent means the normal sizes, or no limit in a profile with `remuxOnly`. */
   remuxSizes?: Record<"movie" | "series", Record<"1080p" | "2160p", { min: number; preferred: number | null; max: number | null }>>;
 }
@@ -1489,8 +1544,18 @@ export interface FileIssuesQuery {
   /** Only the files of one suspected duplicate group. */
   duplicateGroup?: string;
 }
-/** Counts cover the whole library before the search and issue filter. */
-export interface FileIssuesPage { items: FileIssue[]; total: number; counts: Record<FileIssueKind, number> }
+/** Counts cover the whole library before the search and issue filter. `fixable` counts the files of the filtered list, on all pages, that a rename can fix. */
+export interface FileIssuesPage { items: FileIssue[]; total: number; fixable: number; counts: Record<FileIssueKind, number> }
+/** The files of the issue list to review, over all its pages. */
+export interface FixReviewScope { libraryId: string; scheme: string; issue?: FileIssueKind; search?: string; duplicateGroup?: string }
+/** Each file counts once in `total`, `ready` and `skipped`. A file with a new name and a new folder counts in `names`, `folders` and `both`. */
+export interface FixReview {
+  token: string; libraryId: string; scheme: string; total: number; ready: number; names: number; folders: number; both: number; skipped: number;
+  /** The most frequent reasons of the skipped files. */
+  reasons: Array<{ reason: string; count: number }>;
+}
+export interface FixReviewItem { fileId: string; source: string; destination?: string; reason?: string }
+export interface FixReviewQuery { view: "ready" | "skipped"; page: number; pageSize: number; search?: string; sort?: "source" | "destination" | "reason"; dir?: "asc" | "desc" }
 export interface ScheduledJob {
   id: string; jobKey: string; name: string; scope: string; schedule: string; defaultSchedule: string | null;
   enabled: number; protected: boolean; manualOnly: boolean; registered: boolean; state: string;
@@ -1521,12 +1586,16 @@ export const api = {
     if (query.duplicateGroup) params.set("duplicateGroup", query.duplicateGroup);
     return request<FileIssuesPage>(`/api/v1/jobs/file-issues?${params}`, { signal });
   },
+  /** Checks each file on the disk, so a large library can take minutes. */
+  reviewFixes: (scope: FixReviewScope) => request<FixReview>("/api/v1/jobs/file-review", { method: "POST", body: JSON.stringify(scope), timeoutMs: 600000 }),
+  fixReviewPage: (token: string, query: FixReviewQuery, signal?: AbortSignal) => request<{ items: FixReviewItem[]; total: number }>(
+    `/api/v1/jobs/file-review/${token}?${new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined && value !== "").map(([key, value]) => [key, String(value)]))}`, { signal }),
   versionProfiles: (signal?: AbortSignal) => request<{ profiles: VersionProfile[] }>("/api/v1/version-profiles", { signal }),
   versionProfilesPage: (query: import("./admin/DenseGrid").ExplorerQuery, signal?: AbortSignal) => request<{ items: VersionProfile[]; total: number; facets: Record<string, string[]> }>(`/api/v1/version-profiles?${explorerParams(query)}`, { signal }),
   createVersionProfile: (value: VersionProfileInput) => request<{ profile: VersionProfile }>("/api/v1/version-profiles", { method: "POST", body: JSON.stringify(value) }),
   updateVersionProfile: (id: string, value: VersionProfileInput) => request<{ profile: VersionProfile }>(`/api/v1/version-profiles/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(value) }),
   deleteVersionProfile: (id: string) => request<{ deleted: true }>(`/api/v1/version-profiles/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  quality: () => request<QualityConfiguration>("/api/v1/quality"),
+  quality: () => request<QualityConfiguration>("/api/v1/quality").then(codecPerProfile),
   saveQuality: (value: QualityConfiguration) => request("/api/v1/quality", { method: "PUT", body: JSON.stringify(value) }),
   importVerification: () => request<{ strict: boolean }>("/api/v1/settings/import-verification"),
   saveImportVerification: (strict: boolean) => request<{ strict: boolean }>("/api/v1/settings/import-verification", { method: "PUT", body: JSON.stringify({ strict }) }),
@@ -1909,6 +1978,10 @@ export const api = {
     request<{ items: ReadonlyArray<ManagedMediaItem> }>("/api/v1/acquisition/managed", { signal }),
   managedMediaDetail: (kind: ManagedMediaItem["kind"], id: string, signal?: AbortSignal) =>
     request<ManagedMediaDetail>(`/api/v1/acquisition/managed/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`, { signal }),
+  managedMediaSummary: (kind: ManagedMediaItem["kind"], id: string, signal?: AbortSignal) =>
+    request<ManagedMediaSummary>(`/api/v1/acquisition/managed/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/summary`, { signal }),
+  managedFiles: (kind: ManagedMediaItem["kind"], id: string, query: import("./admin/DenseGrid").ExplorerQuery, signal?: AbortSignal) =>
+    request<{ items: ManagedFile[]; total: number; facets: Record<string, string[]> }>(`/api/v1/acquisition/managed/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/files?${explorerParams(query)}`, { signal }),
   /** `unmatchedOnly` limits the group to files that still have no title, so matched episodes never change. */
   seriesGroup: (fileId: string, signal?: AbortSignal, options: { unmatchedOnly?: boolean } = {}) =>
     request<{ files: readonly SeriesGroupFile[] }>(`/api/v1/acquisition/series-groups/${encodeURIComponent(fileId)}${options.unmatchedOnly ? "?unmatchedOnly=1" : ""}`, { signal }),
@@ -2010,7 +2083,7 @@ export const api = {
       `/api/v1/acquisition/managed/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/allow-release`,
       { method: "POST", body: JSON.stringify({ blockId }) },
     ),
-  autoSearchManaged: (kind: ManagedMediaItem["kind"], id: string, filter: { episodeKey?: string; versionId?: string } = {}) =>
+  autoSearchManaged: (kind: ManagedMediaItem["kind"], id: string, filter: { episodeKey?: string; versionId?: string; refusedIndexers?: string[] } = {}) =>
     request<AutoSearchResult>(
       `/api/v1/acquisition/managed/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/auto-search`,
       // A series can search up to ten episodes in one request.
@@ -2061,6 +2134,8 @@ export const api = {
     request<{ jobs: ReadonlyArray<DownloadJob>; total?: number; facets?: Record<string, string[]> }>(
       `/api/v1/queue?includeHistory=${includeHistory ? "1" : "0"}${query ? `&${explorerParams(query)}` : ""}${jobId ? `&${new URLSearchParams({ jobId })}` : ""}`,
     ),
+  /** Monitored series with many missing episodes that aired, largest first. */
+  seriesBacklogs: () => request<{ series: ReadonlyArray<SeriesBacklog> }>("/api/v1/acquisition/backlog"),
   wanted: (query: import("./admin/DenseGrid").ExplorerQuery) =>
     request<{ items: ReadonlyArray<WantedLedgerItem>; total: number; facets: Record<string, string[]> }>(
       `/api/v1/acquisition/wanted?${explorerParams(query)}`,
@@ -2156,10 +2231,11 @@ export const api = {
       body: JSON.stringify(configuration),
       timeoutMs: 30_000,
     }),
-  testMcpConnection: (apiKey: string) =>
+  /** With `keyId`, the test also confirms that the value belongs to this saved key. */
+  testMcpConnection: (apiKey: string, keyId?: string) =>
     request<McpConnectionTestResult>("/api/v1/mcp/test", {
       method: "POST",
-      body: JSON.stringify({ apiKey }),
+      body: JSON.stringify({ apiKey, ...(keyId ? { keyId } : {}) }),
       timeoutMs: 40_000,
     }),
   /**

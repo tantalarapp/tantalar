@@ -42,7 +42,7 @@ import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { sql, type Kysely } from "kysely";
 import { DownloadJobStore, LibraryRepository, currentSpaceWait, importFailure, isReplaceable, ReleaseDecisionStore, PluginDocumentStore, humanReason, jsonText, type Db } from "@tantalar/db";
-import { API_KEY_SCOPES, detectVideoCodec, isBlurayRemux, type ApiKeyScope, type VideoCodecName, uuidv7, EventTypes, SPACE_WAIT_WARNING_PREFIX, parseEpisodeItemKey, isDownloadClientError, validateDownloadRequest, type BrowserCapabilities, type MediaMetadataSnapshot, type DownloadJobRecord, type DownloadStatus, type PlaybackPolicy, type QualityProfile } from "@tantalar/contracts";
+import { API_KEY_SCOPES, detectVideoCodec, isBlurayRemux, type ApiKeyScope, type FileVideoCodecName, uuidv7, EventTypes, SPACE_WAIT_WARNING_PREFIX, parseEpisodeItemKey, countEpisodeBacklog, nextFreeSpecial, isDownloadClientError, validateDownloadRequest, type BrowserCapabilities, type MediaMetadataSnapshot, type DownloadJobRecord, type DownloadStatus, type PlaybackPolicy, type QualityProfile } from "@tantalar/contracts";
 import { API_KEY_PREFIX, AuthService, type Role } from "./auth.js";
 import { getInternalApiKey } from "./internal-api-key.js";
 import type { Supervisor } from "./supervisor.js";
@@ -271,6 +271,7 @@ const ManagedMediaParams = Type.Object({
   id: Type.String({ minLength: 1, maxLength: 300 }),
 });
 const ManagedMediaUpdateBody = Type.Object({
+  videoCodecOverride: Type.Optional(Type.Union([Type.Literal("hevc"), Type.Literal("h264"), Type.Literal("none"), Type.Null()])),
   title: Type.Optional(Type.String({ minLength: 1, maxLength: 300 })),
   year: Type.Optional(Type.Integer({ minimum: 1800, maximum: 3000 })),
   overview: Type.Optional(Type.Union([Type.String({ maxLength: 5000 }), Type.Null()])),
@@ -309,6 +310,7 @@ const GrabReleaseBody = Type.Object({
 });
 const AllowReleaseBody = Type.Object({ blockId: Type.String({ pattern: "^[a-f0-9]{64}$" }) });
 const AutoSearchBody = Type.Object({
+  refusedIndexers: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 100 }), { maxItems: 1000 })),
   versionId: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
   episodeKey: Type.Optional(Type.String({ pattern: "^S\\d{2,3}E\\d{2,4}$" })),
 });
@@ -427,6 +429,7 @@ const McpConfigBody = Type.Object({
 }, { additionalProperties: false });
 const McpTestBody = Type.Object({
   apiKey: Type.String({ minLength: 1, maxLength: 512 }),
+  keyId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
 }, { additionalProperties: false });
 const ClientIncidentBody = Type.Object({
   kind: Type.Union([
@@ -595,6 +598,9 @@ export async function getLibraryAccess(db: Kysely<Db>, userId: string): Promise<
     return [];
   }
 }
+
+/** A series with this many missing episodes that aired needs attention: automatic searches take turns, so it delays other titles. */
+const LARGE_BACKLOG = 100;
 
 export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata = createMovieMetadataService(deps.container, deps.db)): void {
   const db = deps.db;
@@ -936,6 +942,21 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       try { return await maintenance.preview(body.libraryId, body.kind, body.scheme, body.page, body.fileIds ? { fileIds: body.fileIds } : body.titles ? { titles: body.titles } : undefined); }
       catch (error) { return failure(reply, error); }
     });
+    const reviewBody = Type.Object({ libraryId: Type.String({ minLength: 1, maxLength: 200 }), scheme: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })), search: Type.Optional(Type.String({ maxLength: 200 })),
+      issue: Type.Optional(Type.Union([Type.Literal("duplicate"), Type.Literal("misplaced"), Type.Literal("name")])), duplicateGroup: Type.Optional(Type.String({ pattern: "^[a-f0-9]{16}$" })) }, { additionalProperties: false });
+    app.post("/api/v1/jobs/file-review", { schema: { body: reviewBody } }, async (request, reply) => {
+      if (!await requireAdmin(request, reply)) return;
+      const { libraryId, scheme, ...filter } = request.body as Static<typeof reviewBody>;
+      try { return await maintenance.reviewFixes(libraryId, scheme ?? "default", filter); }
+      catch (error) { return failure(reply, error); }
+    });
+    const reviewQuery = Type.Object({ view: Type.Union([Type.Literal("ready"), Type.Literal("skipped")]), page: Type.Optional(Type.Integer({ minimum: 1, maximum: 100000 })), pageSize: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+      search: Type.Optional(Type.String({ maxLength: 200 })), sort: Type.Optional(Type.Union([Type.Literal("source"), Type.Literal("destination"), Type.Literal("reason")])), dir: Type.Optional(Type.Union([Type.Literal("asc"), Type.Literal("desc")])) }, { additionalProperties: false });
+    app.get("/api/v1/jobs/file-review/:token", { schema: { params: Type.Object({ token: Type.String({ pattern: "^[a-f0-9-]{36}$" }) }), querystring: reviewQuery } }, async (request, reply) => {
+      if (!await requireAdmin(request, reply)) return;
+      try { return await maintenance.reviewPage((request.params as { token: string }).token, request.query as Static<typeof reviewQuery>); }
+      catch (error) { return failure(reply, error); }
+    });
     app.post("/api/v1/jobs/file-apply", { schema: { body: Type.Object({ token: Type.String({ pattern: "^[a-f0-9-]{36}$" }), fileIds: Type.Optional(fileIds(100)) }, { additionalProperties: false }) } }, async (request, reply) => {
       const admin = await requireAdmin(request, reply);
       if (!admin) return;
@@ -1256,7 +1277,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     const fileCounts = new Map<string, number>();
     const fileLibraries = new Map<string, Set<string>>();
     const fileQualities = new Map<string, Set<string>>();
-    const fileCodecs = new Map<string, Set<VideoCodecName | undefined>>();
+    const fileCodecs = new Map<string, Set<FileVideoCodecName | undefined>>();
     const remuxTitles = new Set<string>();
     for (const file of localFiles) {
       const key = file.itemKey.split(":")[0]!;
@@ -1290,6 +1311,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         ...(typeof item.destinationLibraryId === "string" ? { destinationLibraryId: item.destinationLibraryId.slice(0, 200) } : {}),
         ...(typeof item.minimumAvailability === "string" ? { minimumAvailability: item.minimumAvailability.slice(0, 40) } : {}),
         ...(typeof item.availableAt === "string" ? { availableAt: item.availableAt.slice(0, 32) } : {}),
+        videoCodecOverride: normalizeQualityProfile(item.profile).videoCodecOverride,
         preferredLanguages: normalizeQualityProfile(item.profile).preferredLanguages ?? [],
         ...(item.profile && typeof item.profile === "object" && typeof (item.profile as Record<string, unknown>).name === "string"
           ? { qualityProfile: String((item.profile as Record<string, unknown>).name).slice(0, 40) }
@@ -1320,6 +1342,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         ...(typeof item.destinationLibraryId === "string" ? { destinationLibraryId: item.destinationLibraryId.slice(0, 200) } : {}),
         ...(typeof item.minimumAvailability === "string" ? { minimumAvailability: item.minimumAvailability.slice(0, 40) } : {}),
         ...(typeof item.monitorMode === "string" ? { monitorMode: item.monitorMode.slice(0, 40) } : {}),
+        videoCodecOverride: normalizeQualityProfile(item.profile).videoCodecOverride,
         preferredLanguages: normalizeQualityProfile(item.profile).preferredLanguages ?? [],
         ...(item.profile && typeof item.profile === "object" && typeof (item.profile as Record<string, unknown>).name === "string"
           ? { qualityProfile: String((item.profile as Record<string, unknown>).name).slice(0, 40) }
@@ -1365,6 +1388,46 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     }
   });
 
+  const fileOrder = new Intl.Collator("en", { numeric: true });
+  /** The files of one managed title, in episode and then path order, so each page of them is stable. An answer without paths also has no path order. */
+  const managedFiles = async (kind: "movie" | "series", id: string, byPath: boolean) => {
+    const rows = await (kind === "movie"
+      ? db.selectFrom("media_catalog").selectAll().where("itemKey", "=", id)
+      : db.selectFrom("media_catalog").selectAll().where("itemKey", "like", `${id}:%`)
+    ).execute();
+    // LIKE reads "_" in an id as any character.
+    return rows.filter(file => kind === "movie" || file.itemKey.startsWith(`${id}:`))
+      .sort((a, b) => fileOrder.compare(a.itemKey, b.itemKey) || (byPath ? fileOrder.compare(a.path, b.path) : 0) || a.fileId.localeCompare(b.fileId));
+  };
+  /** The facts of one managed title without its episodes and files. */
+  const managedFacts = async (kind: "movie" | "series", id: string, record: Record<string, unknown>) => {
+    const snapshot = await savedSnapshot({ ...record, kind });
+    const custom = await managedArtwork.versions();
+    return {
+      id,
+      kind,
+      ...(kind === "movie" ? { wantedVersionProfileIds: wantedVersionProfileIds(record), acquiredGuid: record.acquiredGuid ?? null } : {}),
+      title: String((kind === "movie" ? record.title : record.name) ?? "").slice(0, 300),
+      tags: await readTags(kind, id),
+      ...(typeof record.year === "number" ? { year: Math.trunc(record.year) } : {}),
+      monitored: record.monitored === true,
+      ...(typeof record.acquisitionState === "string" ? { acquisitionState: record.acquisitionState.slice(0, 40) } : {}),
+      ...(typeof record.overview === "string" ? { overview: record.overview.slice(0, 5000) } : {}),
+      ...managedArtworkFields(kind, id, record, snapshot, custom),
+      ...(typeof record.provider === "string" ? { provider: record.provider.slice(0, 80) } : {}),
+      ...(typeof record.externalId === "string" ? { externalId: record.externalId.slice(0, 200) } : {}),
+      ...(typeof record.destinationLibraryId === "string" ? { destinationLibraryId: record.destinationLibraryId.slice(0, 200) } : {}),
+      ...(typeof record.minimumAvailability === "string" ? { minimumAvailability: record.minimumAvailability.slice(0, 40) } : {}),
+      ...(typeof record.availableAt === "string" ? { availableAt: record.availableAt.slice(0, 32) } : {}),
+      videoCodecOverride: normalizeQualityProfile(record.profile).videoCodecOverride,
+      preferredLanguages: normalizeQualityProfile(record.profile).preferredLanguages ?? [],
+      ...(typeof record.monitorMode === "string" ? { monitorMode: record.monitorMode.slice(0, 40) } : {}),
+      qualityProfile: normalizeQualityProfile(record.profile).name,
+      manualFields: Array.isArray(record.manualFields) ? record.manualFields.map(String) : [],
+      ...(snapshot ? { metadataSnapshot: publicMovieSnapshot(snapshot) } : {}),
+    };
+  };
+
   app.get(
     "/api/v1/acquisition/managed/:kind/:id",
     { schema: { params: ManagedMediaParams } },
@@ -1373,15 +1436,8 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       if (!actor) return;
       const { kind, id } = request.params as { kind: "movie" | "series"; id: string };
       try {
-        const [record, files] = await Promise.all([
-          getManagedRecord(kind, id),
-          (kind === "movie"
-            ? db.selectFrom("media_catalog").selectAll().where("itemKey", "=", id)
-            : db.selectFrom("media_catalog").selectAll().where("itemKey", "like", `${id}:%`)
-          ).execute(),
-        ]);
-        const snapshot = await savedSnapshot({ ...record, kind });
-        const custom = await managedArtwork.versions();
+        const [record, files] = await Promise.all([getManagedRecord(kind, id), managedFiles(kind, id, !actor.isApiKey)]);
+        const facts = await managedFacts(kind, id, record);
         const episodes = managedEpisodes(record);
         // The release search opens on the first wanted episode that aired. Specials come after the seasons.
         const wanted = kind === "series" ? await seriesProvider().invoke("wanted", {}).catch(() => null) as { wanted?: Array<{ seriesId?: string; episodeKey?: string }> } | null : null;
@@ -1392,27 +1448,9 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         const wantedEpisodeKey = (open.find(episode => !episode.episodeKey.startsWith("S00")) ?? open[0])?.episodeKey;
         return {
           item: {
-            id,
-            kind,
+            ...facts,
             ...(wantedEpisodeKey ? { wantedEpisodeKey } : {}),
-            ...(kind === "movie" ? { wantedVersionProfileIds: wantedVersionProfileIds(record), versionAcquisitions: record.versionAcquisitions, acquiredGuid: record.acquiredGuid ?? null } : {}),
-            title: String((kind === "movie" ? record.title : record.name) ?? "").slice(0, 300),
-            tags: await readTags(kind, id),
-            ...(typeof record.year === "number" ? { year: Math.trunc(record.year) } : {}),
-            monitored: record.monitored === true,
-            ...(typeof record.acquisitionState === "string" ? { acquisitionState: record.acquisitionState.slice(0, 40) } : {}),
-            ...(typeof record.overview === "string" ? { overview: record.overview.slice(0, 5000) } : {}),
-            ...managedArtworkFields(kind, id, record, snapshot, custom),
-            ...(typeof record.provider === "string" ? { provider: record.provider.slice(0, 80) } : {}),
-            ...(typeof record.externalId === "string" ? { externalId: record.externalId.slice(0, 200) } : {}),
-            ...(typeof record.destinationLibraryId === "string" ? { destinationLibraryId: record.destinationLibraryId.slice(0, 200) } : {}),
-            ...(typeof record.minimumAvailability === "string" ? { minimumAvailability: record.minimumAvailability.slice(0, 40) } : {}),
-            ...(typeof record.availableAt === "string" ? { availableAt: record.availableAt.slice(0, 32) } : {}),
-            preferredLanguages: normalizeQualityProfile(record.profile).preferredLanguages ?? [],
-            ...(typeof record.monitorMode === "string" ? { monitorMode: record.monitorMode.slice(0, 40) } : {}),
-            qualityProfile: normalizeQualityProfile(record.profile).name,
-            manualFields: Array.isArray(record.manualFields) ? record.manualFields.map(String) : [],
-            ...(snapshot ? { metadataSnapshot: publicMovieSnapshot(snapshot) } : {}),
+            ...(kind === "movie" ? { versionAcquisitions: record.versionAcquisitions } : {}),
             episodes,
           },
           files: await Promise.all(files.map(async (file) => ({
@@ -1428,6 +1466,87 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         };
       } catch {
         return reply.code(404).send({ error: "Managed item not found." });
+      }
+    },
+  );
+
+  // The title page starts with this answer. Its size does not grow with the files or episodes of the title.
+  app.get(
+    "/api/v1/acquisition/managed/:kind/:id/summary",
+    { schema: { params: ManagedMediaParams } },
+    async (request: Req, reply: any) => {
+      if (!(await requireScopedAccess(request, reply, "acquisition.read"))) return;
+      const { kind, id } = request.params as { kind: "movie" | "series"; id: string };
+      try {
+        const [record, files] = await Promise.all([getManagedRecord(kind, id), managedFiles(kind, id, false)]);
+        const versions = new Map<string, number>();
+        for (const file of files) versions.set(file.versionId ?? "default", (versions.get(file.versionId ?? "default") ?? 0) + 1);
+        const episodes = managedEpisodes(record);
+        return {
+          item: {
+            ...await managedFacts(kind, id, record),
+            localFileCount: files.length,
+            fileQualities: [...new Set(files.map(displayQuality))].sort(),
+            ...videoCodecsOf(files.map(codecOf)),
+            ...remuxField(files.some(isRemux)),
+            ...(kind === "series" ? { episodeCount: episodes.length } : {}),
+          },
+          fileVersions: Object.fromEntries(versions),
+          ...(kind === "series" ? {
+            episodeBacklog: countEpisodeBacklog(episodes, files.map(file => file.itemKey), usageDay(Date.now())),
+            nextSpecial: nextFreeSpecial([...episodes.map(episode => episode.episodeKey), ...files.map(file => file.itemKey.slice(id.length + 1))]),
+          } : {}),
+        };
+      } catch {
+        return reply.code(404).send({ error: "Managed item not found." });
+      }
+    },
+  );
+
+  app.get(
+    "/api/v1/acquisition/managed/:kind/:id/files",
+    { schema: { params: ManagedMediaParams } },
+    async (request: Req, reply: any) => {
+      const actor = await requireScopedAccess(request, reply, "acquisition.read");
+      if (!actor) return;
+      const { kind, id } = request.params as { kind: "movie" | "series"; id: string };
+      try {
+        const [record, rows] = await Promise.all([getManagedRecord(kind, id), managedFiles(kind, id, !actor.isApiKey)]);
+        const files = rows.map(file => ({ ...file, versionId: file.versionId ?? "default", quality: displayQuality(file), ...fileLabels(file),
+          episodeKey: kind === "series" ? file.itemKey.slice(id.length + 1) : undefined }));
+        type File = typeof files[number];
+        const filters = {
+          season: (file: File) => { const season = /^S(\d+)E/i.exec(file.episodeKey ?? "")?.[1]; return season === undefined ? undefined : String(Number(season)); },
+          quality: (file: File) => file.quality,
+          videoCodec: (file: File) => file.videoCodec,
+          bluRayRemux: (file: File) => file.bluRayRemux,
+          libraryId: (file: File) => file.libraryId,
+          versionId: (file: File) => file.versionId,
+        };
+        const page = collectionPage(files, (request.query ?? {}) as Record<string, unknown>, {
+          // An API key does not see names, so its search and sort must not tell them either.
+          ...(actor.isApiKey ? {} : { name: (file: File) => file.path.split(/[\\/]/).pop() }),
+          episodeKey: (file: File) => file.episodeKey,
+          ...filters,
+        }, { filterOnly: Object.keys(filters) });
+        const wanted = kind === "movie" ? wantedVersionProfileIds(record) : [];
+        return {
+          items: await Promise.all(page.items.map(async file => ({
+            fileId: file.fileId,
+            libraryId: file.libraryId,
+            itemKey: file.itemKey,
+            versionId: file.versionId,
+            ...(kind === "movie" ? await versionProfiles.presentation(id, file.versionId, wanted) : {}),
+            ...(actor.isApiKey ? {} : { path: file.path }),
+            quality: file.quality,
+            ...(file.videoCodec ? { videoCodec: file.videoCodec } : {}),
+            ...remuxField(file.bluRayRemux),
+          }))),
+          total: page.total,
+          facets: collectionFacets(files, filters),
+        };
+      } catch {
+        return reply.code(404).send({ error: "The files of this title are unavailable." });
       }
     },
   );
@@ -1646,6 +1765,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
           monitored?: boolean;
           destinationLibraryId?: string;
           wantedVersionProfileIds?: string[];
+          videoCodecOverride?: QualityProfile["videoCodecOverride"] | null;
           qualityProfile?: "any" | "hd" | "uhd";
           languages?: string[];
           minimumAvailability?: "announced" | "in-cinemas" | "released";
@@ -1660,7 +1780,8 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
             if (kind !== "movie") return reply.code(400).send({ error: "Version profiles are supported for movies only." });
             await versionProfiles.validateIds(body.wantedVersionProfileIds);
           }
-          const currentProfile = normalizeQualityProfile(current.profile);
+          const { videoCodecOverride: currentCodec, ...currentProfile } = normalizeQualityProfile(current.profile);
+          const codec = body.videoCodecOverride === undefined ? currentCodec : body.videoCodecOverride;
           const manualFields = new Set(Array.isArray(current.manualFields) ? current.manualFields.map(String) : []);
           for (const field of ["title", "year", "overview", "artworkUrl"] as const) {
             if (Object.prototype.hasOwnProperty.call(body, field)) manualFields.add(field);
@@ -1680,9 +1801,12 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
             ...(body.monitored !== undefined ? { monitored: body.monitored } : {}),
             ...(kind === "movie" && body.wantedVersionProfileIds !== undefined ? { wantedVersionProfileIds: body.wantedVersionProfileIds } : {}),
             ...(body.destinationLibraryId !== undefined ? { destinationLibraryId: body.destinationLibraryId } : {}),
-            ...(body.qualityProfile !== undefined || body.languages !== undefined
-              ? { profile: managedQualityProfile(body.qualityProfile ?? currentProfile.name, body.languages ?? currentProfile.preferredLanguages) }
-              : {}),
+            ...(body.qualityProfile !== undefined || body.languages !== undefined || body.videoCodecOverride !== undefined
+              ? { profile: {
+                ...(body.qualityProfile === undefined && body.languages === undefined ? currentProfile
+                  : managedQualityProfile(body.qualityProfile ?? currentProfile.name, body.languages ?? currentProfile.preferredLanguages)),
+                ...(codec ? { videoCodecOverride: codec } : {}),
+              } } : {}),
             ...(body.minimumAvailability !== undefined ? { minimumAvailability: body.minimumAvailability } : {}),
             ...(body.monitorMode !== undefined ? { monitorMode: body.monitorMode } : {}),
             manualFields: [...manualFields],
@@ -2095,6 +2219,18 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     }
   });
 
+  // Polled by Control: the monitored series whose missing episodes use many automatic searches.
+  app.get("/api/v1/acquisition/backlog", async (request: Req, reply: any) => {
+    if (!(await requireScopedAccess(request, reply, "acquisition.read"))) return;
+    const capability = "dev.tantalar.capability.automation.series";
+    if (!deps.container.hasProviders(capability)) return { series: [] };
+    try {
+      return await deps.container.resolve(capability).invoke("backlog", { minimum: LARGE_BACKLOG });
+    } catch {
+      return reply.code(503).send({ error: "The series backlog is not available now." });
+    }
+  });
+
   app.get("/api/v1/acquisition/wanted", async (request: Req, reply: any) => {
     if (!(await requireScopedAccess(request, reply, "acquisition.read"))) return;
     try {
@@ -2236,20 +2372,22 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       const admin = await requireScopedAccess(request, reply, "acquisition.write");
       if (!admin) return;
       const params = request.params as { kind: "movie" | "series"; id: string };
-      const body = (request.body ?? {}) as { episodeKey?: string; versionId?: string };
+      const body = (request.body ?? {}) as { episodeKey?: string; versionId?: string; refusedIndexers?: string[] };
+      const refusedIndexers = new Set(body.refusedIndexers);
       const runKey = `${params.kind}:${params.id}`;
       // A second click while a search runs gets a clear answer instead of a second indexer round.
       if (autoSearchRunning.has(runKey)) return reply.code(409).send({ error: "An automatic search for this title is already running." });
       autoSearchRunning.add(runKey);
       try {
-        const result = await autoSearchManaged(deps.container, decisions, jobs, deps.bus, qualitySettings, params.kind, params.id, body);
+        const result = await autoSearchManaged(deps.container, decisions, jobs, deps.bus, qualitySettings, params.kind, params.id, body,
+          { manual: true, progress: new PluginDocumentStore(deps.db), refusedIndexers });
         await audit(admin, "release.auto-search", params.kind, params.id, {
           ...(body.versionId ? { versionId: body.versionId } : {}),
           ...(body.episodeKey ? { episodeKey: body.episodeKey } : {}),
           ...(result.refused ? { refused: result.refused } : {}),
           grabbed: result.attempts.filter(attempt => attempt.outcome === "grabbed").length,
         });
-        return result;
+        return refusedIndexers.size ? { ...result, refusedIndexers: [...refusedIndexers] } : result;
       } catch (error) {
         const message = error instanceof Error ? error.message : "";
         if (/unknown (movie|series)|not found/i.test(message)) return reply.code(404).send({ error: "Managed item not found." });
@@ -2274,7 +2412,11 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         const chosen = result.candidates.find((candidate) =>
           releaseFingerprint(candidate) === body.releaseId,
         );
-        if (!chosen) return reply.code(409).send({ error: "That release is no longer available. Search again." });
+        if (!chosen) {
+          return reply.code(409).send({ error: result.deferred
+            ? "The indexers are paused or at their search limit. Search again later."
+            : "That release is no longer available. Search again." });
+        }
         const assessment = result.verdict.assessments?.find((item) => item.guid === chosen.release.guid);
         if (!result.verdict.rankedGuids.includes(chosen.release.guid)
           && !isConfirmedOverride(result.context.profile, chosen, assessment, body.overrideReasons)) {
@@ -3712,7 +3854,15 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       await audit(admin, "mcp.connection.tested", "plugin", MCP_PLUGIN_ID, { ok: false, code: "transport_disabled" });
       return { ok: false, code: "transport_disabled", checks: [] };
     }
-    const apiKey = (request.body as { apiKey: string }).apiKey;
+    const { apiKey: presented, keyId } = request.body as { apiKey: string; keyId?: string };
+    // A request header drops outer spaces, so the owner check must read the same value as the test.
+    const apiKey = presented.trim();
+    // A passed test for another key would say that the selected key works. An invalid value fails the test itself.
+    const owner = keyId ? await deps.auth.verifyApiKey(apiKey) : null;
+    if (owner && owner.id !== keyId) {
+      await audit(admin, "mcp.connection.tested", "plugin", MCP_PLUGIN_ID, { ok: false, code: "key_mismatch" });
+      return { ok: false, code: "key_mismatch", checks: [], tools: [] };
+    }
     const checks: Array<{ name: "initialize" | "ping" | "tools/list"; ok: boolean }> = [];
     let code: string | null = null;
     let tools: unknown[] = [];

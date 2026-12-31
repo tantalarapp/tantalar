@@ -1,6 +1,6 @@
 <img src="packaging/desktop/icons/icon.png" width="72" height="72" alt="">
 
-# Tantalar 0.1.0 Alpha
+# Tantalar 0.1.1 Alpha
 
 **Search. Manage. Play.** Tantalar finds films and shows as NZBs and torrents, downloads them, files them in your library and plays them. It is one app, and you host it yourself.
 

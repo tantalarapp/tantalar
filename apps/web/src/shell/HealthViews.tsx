@@ -9,12 +9,14 @@ import { serverNow } from "../server-clock";
 import { formatBytes } from "../format-bytes";
 import { STORAGE_STATUS_LABEL, StorageIssues, storageSummary, useStorageCheck, type StorageCheckView } from "../components/DatabaseStorage";
 import { SupportBundle } from "../components/SupportBundle";
+import { StatusIndicator, StatusMark, type StatusTone } from "../components/StatusIndicator";
 import type { ControlArea, ControlChild } from "./ControlSurface";
 import { issueHref } from "./control-routes";
-import { UpdateLine } from "./UpdatesPage";
+import { UpdateNotice } from "./UpdatesPage";
 import { releaseName } from "./overview-timeline-model";
 import { remainingTimeLabel } from "../admin/DownloadProgress";
 import { importStatus, runningJobs } from "./ActivityIndicator";
+import { backlogActions, pausedIndexerActions, useIndexerHealth } from "./indexer-health";
 import { useLibraryScans, type LibraryScanRow, type LibraryScanSummary } from "./overview-scans";
 import { incidentName, DismissAllIncidents, IncidentDismissalStatus, IncidentRows, useIncidentDismissals, useIncidentReview, type Incident, type IncidentDismissal } from "./IncidentReview";
 import "./health.css";
@@ -31,6 +33,8 @@ type Action = {
   run?: () => void;
   /** Opens one record instead of a page. */
   href?: string;
+  /** One link for each record, in place of the button. */
+  links?: ReadonlyArray<{ href: string; label: string; note: string }>;
   tone: Exclude<HealthTone, "healthy">;
   /** A second control beside the action, such as Dismiss all. */
   aside?: React.ReactNode;
@@ -264,8 +268,10 @@ function summarizeHealth(baseTone: HealthTone, actions: readonly Action[], incid
   return { tone, faults, incidents, reason };
 }
 
+const STATUS_TONE = { healthy: "success", degraded: "warning", blocked: "danger", unavailable: "unknown" } as const satisfies Record<HealthTone, StatusTone>;
+
 function Status({ tone, children }: { tone: HealthTone; children?: string }) {
-  return <span className={`health-status health-status--${tone}`}>{children ?? toneLabel(tone)}</span>;
+  return <StatusIndicator tone={STATUS_TONE[tone]}>{children ?? toneLabel(tone)}</StatusIndicator>;
 }
 
 function LoadingHealth() {
@@ -301,8 +307,7 @@ function count(value: number, one: string, many: string): string {
   return `${value.toLocaleString()} ${value === 1 ? one : many}`;
 }
 
-type ScanTone = "active" | "quiet" | "degraded" | "blocked";
-type ScanView = { text: string; tone: ScanTone; time: string | null; detail: string | null; progress: number | null };
+type ScanView = { text: string; tone: StatusTone; time: string | null; detail: string | null; progress: number | null };
 
 function scanRowView(row: LibraryScanRow): ScanView {
   const state = row.state;
@@ -316,29 +321,24 @@ function scanRowView(row: LibraryScanRow): ScanView {
       return { text, tone: "active", time: state.startedAt ? `started ${formatAgo(state.startedAt)}` : null, detail: null, progress };
     }
     case "finished":
-      return { text: state.withErrors ? "Scanned with errors" : "Scanned", tone: state.withErrors ? "degraded" : "quiet", time: formatAgo(state.at), detail: null, progress: null };
+      return { text: state.withErrors ? "Scanned with errors" : "Scanned", tone: state.withErrors ? "warning" : "success", time: formatAgo(state.at), detail: null, progress: null };
     case "failed":
       return {
         text: { failed: "Scan failed", interrupted: "Scan interrupted", blocked: "Scan blocked" }[state.result],
-        tone: "blocked",
+        tone: "danger",
         time: state.at ? formatAgo(state.at) : null,
         detail: state.reason,
         progress: null,
       };
     case "skipped":
-      return { text: "Library disabled", tone: "quiet", time: null, detail: null, progress: null };
+      return { text: "Library disabled", tone: "neutral", time: null, detail: null, progress: null };
     case "none":
-      return { text: row.nextRunAt ? "First scan scheduled" : "No scan on record", tone: "quiet", time: row.nextRunAt ? formatRelative(row.nextRunAt) : null, detail: null, progress: null };
+      return { text: row.nextRunAt ? "First scan scheduled" : "No scan on record", tone: "neutral", time: row.nextRunAt ? formatRelative(row.nextRunAt) : null, detail: null, progress: null };
   }
 }
 
 function SectionLink({ children, onClick }: { children: string; onClick: () => void }) {
   return <button type="button" className="overview-link" onClick={onClick}>{children}</button>;
-}
-
-/** The live lamp: a small square that is lit only while work is running. */
-function Lamp({ tone = "live" }: { tone?: "live" | HealthTone }) {
-  return <span className={`desk-lamp desk-lamp--${tone}`} aria-hidden="true" />;
 }
 
 /** A library whose last scan did not finish needs a rescan or a fix. */
@@ -401,7 +401,7 @@ function useActiveDownloads() {
 }
 
 /**
- * Failed downloads, jobs and library scans. Overview and System Health both
+ * Failed downloads, jobs and library scans, paused indexers and large backlogs. Overview and System Health both
  * use this rule, so they always name the same problems.
  */
 function useOpenIssues(report: DiagnosticsReport | undefined) {
@@ -409,6 +409,8 @@ function useOpenIssues(report: DiagnosticsReport | undefined) {
   const downloads = useActiveDownloads();
   // The sidebar badges use the same key, so this adds no poll.
   const jobIssues = useQuery({ queryKey: ["jobs", "attention"], queryFn: () => api.jobAttention(), retry: false });
+  // The navigation polls these.
+  const search = useIndexerHealth();
   const queue = downloads.data;
   // The issue list names each failed download and respects acknowledgements, so it replaces the plain count.
   const status = report?.work.queue && queue?.issues
@@ -425,8 +427,12 @@ function useOpenIssues(report: DiagnosticsReport | undefined) {
       ...issueAction(queue?.issues ?? [], (queue?.failed ?? 0) + (queue?.imports?.failed ?? 0) + (queue?.spaceWait ?? 0), "downloads"),
       ...issueAction(jobs, jobs.length, "jobs"),
       ...(scans.pending || jobIssues.isPending ? [] : scanActions(scans.summary.rows.filter((row) => !acknowledgedScans.has(row.libraryId)))),
+      // A large backlog can be the cause of a pause, so it comes first.
+      ...backlogActions(search.backlogs),
+      ...pausedIndexerActions(search.paused),
     ],
     refetch: () => {
+      search.refetch();
       scans.refetch();
       void downloads.refetch();
       void jobIssues.refetch();
@@ -703,6 +709,23 @@ function RunningNow({ report, reportPending, live, scans, scansPending, onNaviga
 
 // ---- Overview: attention and library -------------------------------------
 
+const SHOWN_LINKS = 3;
+
+function ActionLinks({ links }: { links: NonNullable<Action["links"]> }) {
+  const [showAll, setShowAll] = useState(false);
+  const rest = links.length - SHOWN_LINKS;
+  return (
+    <>
+      <ul className="action-links">
+        {(showAll ? links : links.slice(0, SHOWN_LINKS)).map((link) => (
+          <li key={link.href}><a href={link.href}>{link.label}</a><span>{link.note}</span></li>
+        ))}
+      </ul>
+      {!showAll && rest > 0 ? <SectionLink onClick={() => setShowAll(true)}>{`Show ${rest} more`}</SectionLink> : null}
+    </>
+  );
+}
+
 function AttentionList({ summary, onNavigate }: { summary: HealthSummary; onNavigate: Navigate }) {
   const [showAll, setShowAll] = useState(false);
   const rows = [...summary.faults, ...(summary.incidents ? [summary.incidents] : [])];
@@ -719,12 +742,13 @@ function AttentionList({ summary, onNavigate }: { summary: HealthSummary; onNavi
           const titleId = `${baseId}-${index}`;
           return (
             <li key={`${action.area}:${action.child ?? ""}:${action.title}`} className="attention-item" data-kind={action.kind ?? "fault"}>
-              <span className="attention-item__lamp"><Lamp tone={action.kind === "incident" ? "unavailable" : action.tone} /></span>
-              <span className="attention-item__body">
+              <span className="attention-item__mark"><StatusMark tone={action.kind === "incident" ? "neutral" : STATUS_TONE[action.tone]} /></span>
+              <div className="attention-item__body">
                 <span className="attention-item__title" id={titleId}>{action.title}</span>
                 <span className="attention-item__detail">{action.detail}</span>
-              </span>
-              <Group className="attention-item__action" gap="xs">
+                {action.links ? <ActionLinks links={action.links} /> : null}
+              </div>
+              {action.links ? null : <Group className="attention-item__action" gap="xs">
                 {action.href
                   ? <Button component="a" href={action.href} variant="default" size="xs" aria-describedby={titleId}>{action.label}</Button>
                   : <Button variant="default" size="xs" aria-describedby={titleId}
@@ -732,7 +756,7 @@ function AttentionList({ summary, onNavigate }: { summary: HealthSummary; onNavi
                     {action.label}
                   </Button>}
                 {action.aside}
-              </Group>
+              </Group>}
             </li>
           );
         })}
@@ -804,10 +828,7 @@ function ScanLanes({ scans, onNavigate }: { scans: LibraryScanSummary; onNavigat
     <div className="desk-scans" data-testid="overview-scans">
       <div className="desk-scans__head">
         <div className="desk-scans__summary">
-          <span className={scans.scanning > 0 ? "desk-scans__state desk-scans__state--active" : "desk-scans__state"}>
-            {scans.scanning > 0 ? <Lamp /> : null}
-            {headline}
-          </span>
+          {scans.scanning > 0 ? <StatusIndicator tone="active">{headline}</StatusIndicator> : <span>{headline}</span>}
           <span>{schedule}</span>
         </div>
         <div className="overview-links">
@@ -826,10 +847,7 @@ function ScanLanes({ scans, onNavigate }: { scans: LibraryScanSummary; onNavigat
             return (
               <li key={row.libraryId} className="desk-lane" data-testid={`overview-scan-${row.libraryId}`} data-state={row.state.kind}>
                 <span className="desk-lane__name">{row.name}</span>
-                <span className={`desk-lane__status desk-lane__status--${view.tone}`}>
-                  {view.tone === "active" ? <Lamp /> : null}
-                  {view.text}
-                </span>
+                <StatusIndicator tone={view.tone} className="desk-lane__status">{view.text}</StatusIndicator>
                 <span className="desk-lane__time">{view.time ?? ""}</span>
                 {view.detail ? <span className="desk-lane__detail">{view.detail}</span> : null}
               </li>
@@ -917,6 +935,7 @@ export function OverviewDashboard({ onNavigate }: { onNavigate: Navigate }) {
       {incidents.dialog}
       <header className="health-overview-toolbar">
         <Title order={1} id="overview-heading">Overview</Title>
+        <UpdateNotice />
         <div className="health-overview-toolbar__controls">
           <div className="health-overview-toolbar__state" data-testid="overview-status">
             {summary ? (
@@ -939,7 +958,6 @@ export function OverviewDashboard({ onNavigate }: { onNavigate: Navigate }) {
       {query.isError ? <LoadFailure message={(query.error as Error).message} retry={refresh} /> : null}
       <IncidentDismissalStatus dismissal={dismissal} />
       {summary && (summary.faults.length > 0 || summary.incidents) ? <AttentionList summary={summary} onNavigate={onNavigate} /> : null}
-      <UpdateLine />
       <OverviewTimeline onNavigate={onNavigate} />
       <LibrarySection report={report} reportFailed={query.isError} onNavigate={onNavigate} scans={scans.summary} scansPending={scans.pending} />
       <RunningNow report={report} reportPending={query.isPending} live={live} scans={scans.summary} scansPending={scans.pending} onNavigate={onNavigate} />
@@ -1024,12 +1042,12 @@ function ProblemsTable({ actions, onNavigate }: { actions: readonly Action[]; on
             return (
               <div className="health-table__row" role="row" data-testid="health-problem-row" data-kind={action.kind ?? "fault"} key={`${action.area}:${action.child ?? ""}:${action.title}`}>
                 <strong className="health-table__name" role="cell">{action.title}</strong>
-                <div className="health-table__detail" role="cell">{action.detail}</div>
+                <div className="health-table__detail" role="cell">{action.detail}{action.links ? <ActionLinks links={action.links} /> : null}</div>
                 <div className="health-table__value" role="cell">
-                  {action.kind === "incident" ? <Status tone="unavailable">Past</Status> : <Status tone={action.tone} />}
+                  {action.kind === "incident" ? <StatusIndicator tone="neutral">Past</StatusIndicator> : <Status tone={action.tone} />}
                 </div>
                 <div className="health-table__action" role="cell">
-                  {here ? <span aria-hidden="true">—</span>
+                  {action.links ? null : here ? <span aria-hidden="true">—</span>
                     : action.href ? <a href={action.href}>{action.label}</a>
                       : <button type="button" onClick={action.run ?? (() => onNavigate(action.area, action.child))}>{action.label}</button>}
                 </div>

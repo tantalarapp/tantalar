@@ -94,38 +94,6 @@
   gap: calc(var(--tantalar-space-unit, 4px) * 1.5);
 }
 
-.tantalar-film-lists__tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px calc(var(--tantalar-space-unit, 4px) * 2);
-  border: 1px solid var(--tantalar-color-border, #2d3039);
-  border-radius: 4px;
-  background: var(--tantalar-color-surface-raised, #1f222b);
-  color: var(--tantalar-color-text-dimmed, #a3a8b3);
-  font-size: 0.75rem;
-  font-weight: 500;
-  line-height: 1.4;
-  font-variant-numeric: tabular-nums;
-}
-
-.tantalar-film-lists__tag[data-tone="auto"] {
-  border-color: var(--tantalar-color-primary, #c4f000);
-  background: var(--tantalar-color-surface-raised, #1f222b);
-  color: var(--tantalar-color-text, #f2f4ee);
-}
-
-.tantalar-film-lists__tag[data-tone="review"] {
-  border-color: var(--tantalar-color-warning, #ffb547);
-  background: var(--tantalar-color-surface-raised, #1f222b);
-  color: var(--tantalar-color-text, #f2f4ee);
-}
-
-.tantalar-film-lists__tag[data-tone="error"] {
-  border-color: var(--tantalar-color-danger, #ff6f6a);
-  background: var(--tantalar-color-surface-raised, #1f222b);
-  color: var(--tantalar-color-danger, #ff6f6a);
-}
-
 .tantalar-film-lists__danger-btn {
   color: var(--tantalar-color-danger, #ff6f6a);
 }

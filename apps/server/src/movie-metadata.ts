@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { parseEpisodeItemKey, type EpisodeItemKey, type EpisodeMetadata, type MediaCastMember, type MediaMetadataSnapshot, type VideoCodecName } from "@tantalar/contracts";
+import { parseEpisodeItemKey, type EpisodeItemKey, type EpisodeMetadata, type MediaCastMember, type MediaMetadataSnapshot, type FileVideoCodecName } from "@tantalar/contracts";
 import type { ServiceContainer } from "./container.js";
 import type { Kysely } from "kysely";
 import type { Db } from "@tantalar/db";
@@ -464,7 +464,7 @@ export function createMovieMetadataService(container: ServiceContainer, db?: Kys
 
   const codecOf = (fileId: string, facts?: { path: string }) => facts && fileVideoCodec(probeDetail?.(fileId), facts.path, importedSource?.(fileId)?.videoCodec);
   /** The known video formats of catalog files. A file without a known one is left out. */
-  const videoCodecs = async (fileIds: readonly string[]): Promise<ReadonlyMap<string, VideoCodecName>> => {
+  const videoCodecs = async (fileIds: readonly string[]): Promise<ReadonlyMap<string, FileVideoCodecName>> => {
     const files = await fileFacts?.(fileIds);
     return new Map(fileIds.flatMap(fileId => {
       const codec = codecOf(fileId, files?.get(fileId));

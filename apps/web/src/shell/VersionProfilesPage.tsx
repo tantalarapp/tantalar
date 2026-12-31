@@ -5,6 +5,7 @@ import { api, type VersionProfile, type VersionProfileInput } from "../api";
 import { DenseGrid, initialExplorerQuery } from "../admin/DenseGrid";
 import { QualityProfileEditor } from "./QualityPage";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
+import { CodecTag } from "../components/CodecTag";
 import { metadataLabel } from "../state-label";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { PageActions } from "../components/PageActions";
@@ -20,6 +21,7 @@ function ProfileQuality({ profile }: { profile: VersionProfile }) {
     {quality.preferredQualities.map(value => <QualityTag key={value} value={value} />)}
     {quality.preferredQualities.length > 1 ? <Text component="span" size="xs" c="dimmed">{quality.upgradeAllowed ? `Upgrades until ${quality.cutoff}` : "No upgrades"}</Text> : null}
     {quality.remuxOnly ? <Text component="span" size="xs" c="dimmed">Blu-ray Remux only</Text> : null}
+    {quality.preferredVideoCodec ? <Text component="span" size="xs" c="dimmed">Prefers <CodecTag value={quality.preferredVideoCodec} /></Text> : null}
   </span>;
 }
 
@@ -89,7 +91,7 @@ export function VersionProfilesPage() {
     </Text>
     {profiles.isPending ? <Text size="sm" c="dimmed" role="status">Loading version profiles…</Text> : null}
     {short ? <div className="tantalar-settings-panel">
-      <Table className="tantalar-version-table" aria-label="Version profiles" data-testid="version-profiles-table">
+      <Table withRowBorders={false} className="tantalar-version-table tantalar-striped" aria-label="Version profiles" data-testid="version-profiles-table">
         <Table.Thead><Table.Tr><Table.Th>Profile</Table.Th><Table.Th>Quality</Table.Th><Table.Th className="tantalar-version-library">Library</Table.Th><Table.Th aria-label="Actions" /></Table.Tr></Table.Thead>
         <Table.Tbody>{profiles.data.items.map(profile => <Table.Tr key={profile.id}>
           <Table.Th scope="row">{profile.name}</Table.Th>

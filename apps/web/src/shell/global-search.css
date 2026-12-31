@@ -199,28 +199,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.tantalar-global-search__status {
-  flex: none;
-  color: var(--tantalar-color-text-dimmed, #a3a8b3);
-  font-size: 0.75rem;
-  white-space: nowrap;
-}
-/* A small mark keeps the state readable without colour: filled square, hollow square, none. */
-.tantalar-global-search__status::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 6px;
-  vertical-align: 1px;
-  border-radius: 1px;
-}
-.tantalar-global-search__status[data-status="in-library"] { color: var(--tantalar-color-text, #f2f4ee); }
-.tantalar-global-search__status[data-status="in-library"]::before { background: var(--tantalar-color-primary, #c4f000); }
-.tantalar-global-search__status:is([data-status="managed-no-file"], [data-status="managed"])::before {
-  border: 1px solid currentColor;
-}
-.tantalar-global-search__status[data-status="available"]::before { display: none; }
+.tantalar-global-search__status { flex: none; white-space: nowrap; }
+.tantalar-global-search__status:not(.tantalar-status) { color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: 0.8125rem; }
 
 /* "p" makes these colours win against the colour of all text in the header. */
 p.tantalar-global-search__note {

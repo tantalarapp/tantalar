@@ -1,0 +1,190 @@
+/* The saved API keys. The list has no frame of its own, so it fits a plain page and a panel. */
+.tantalar-keys {
+  --key-u: var(--tantalar-space-unit, 4px);
+  display: grid;
+  gap: calc(var(--key-u) * 3);
+  min-width: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.tantalar-keys:focus,
+.tantalar-key__panel:focus {
+  outline: none;
+}
+
+.tantalar-keys:focus-visible,
+.tantalar-key__panel:focus-visible {
+  outline: 2px solid var(--tantalar-color-primary, #c4f000);
+  outline-offset: 2px;
+}
+
+.tantalar-keys p,
+.tantalar-keys h4,
+.tantalar-keys ul {
+  margin: 0;
+}
+
+.tantalar-keys__empty,
+.tantalar-keys__foot {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+}
+
+.tantalar-keys__list {
+  display: grid;
+  gap: calc(var(--key-u) * 3);
+  min-width: 0;
+}
+
+.tantalar-keys__list > ul {
+  min-width: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tantalar-keys__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--key-u) * 2);
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-key {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: calc(var(--key-u) * 3) calc(var(--key-u) * 4);
+  padding: calc(var(--key-u) * 3) 0;
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+}
+
+.tantalar-key:last-child {
+  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
+}
+
+.tantalar-key__facts {
+  display: grid;
+  gap: var(--key-u);
+  min-width: 0;
+}
+
+.tantalar-key__name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--key-u) calc(var(--key-u) * 2);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tantalar-key__name > span:first-child {
+  min-width: 0;
+}
+
+.tantalar-key__name [data-state="soon"] {
+  --tag-hue: var(--tag-warning);
+}
+
+.tantalar-key__dates,
+.tantalar-key__scopes code {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+}
+
+.tantalar-key__dates {
+  font-variant-numeric: tabular-nums;
+}
+
+/* A narrow screen moves a whole date to the next line. */
+.tantalar-key__dates > span {
+  display: inline-block;
+}
+
+/* The default red text is too weak on its light fill. */
+.tantalar-key__revoke.mantine-Button-root:not(:disabled) {
+  border-color: color-mix(in srgb, var(--tantalar-color-danger, #ff6f6a) 45%, var(--tantalar-color-border, #2d3039));
+  background: transparent;
+  color: var(--tantalar-color-danger, #ff6f6a);
+}
+
+@media (hover: hover) {
+  .tantalar-key__revoke.mantine-Button-root:not(:disabled):hover {
+    background: color-mix(in srgb, var(--tantalar-color-danger, #ff6f6a) 10%, transparent);
+  }
+}
+
+.tantalar-key__scopes code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.tantalar-key__actions,
+.tantalar-key__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--key-u) * 2);
+}
+
+.tantalar-key__panel {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: calc(var(--key-u) * 3);
+  min-width: 0;
+  padding: calc(var(--key-u) * 4);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface, #171920);
+}
+
+.tantalar-key__panel > form {
+  display: grid;
+  gap: calc(var(--key-u) * 3);
+}
+
+.tantalar-key__panel h4 {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tantalar-key__panel p {
+  max-width: 65ch;
+}
+
+.tantalar-key__secret {
+  padding: calc(var(--key-u) * 3);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: calc(var(--tantalar-radius-md, 8px) * .5);
+  background: var(--tantalar-color-bg, #10121a);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.tantalar-key__copied {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+}
+
+.tantalar-key__result[data-ok="true"] {
+  color: var(--tantalar-color-success, #4fd394);
+}
+
+.tantalar-key__result[data-ok="false"] {
+  color: var(--tantalar-color-danger, #ff6f6a);
+}
+
+@media (max-width: 47.99em) {
+  .tantalar-key {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (pointer: coarse) {
+  .tantalar-key__actions .mantine-Button-root,
+  .tantalar-key__buttons .mantine-Button-root {
+    min-height: 44px;
+  }
+}

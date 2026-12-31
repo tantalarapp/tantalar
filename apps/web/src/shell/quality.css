@@ -51,16 +51,18 @@
 
 /* The presets are far above the end of the page, so the save actions stay in view. */
 .quality-save-bar { position: sticky; bottom: 0; z-index: 3; padding-block: calc(var(--tantalar-space-unit) * 3); border-top: 1px solid var(--tantalar-color-border); background: var(--tantalar-color-bg); }
-.quality-codec { max-width: 65ch; }
-.quality-codec .mantine-Select-wrapper { max-width: calc(var(--tantalar-space-unit) * 60); }
+/* The checkbox sits on the middle line of the input, not of the input and its label. */
+.quality-upgrade .mantine-Checkbox-root { display: flex; align-items: center; min-height: 1.875rem; }
+.quality-upgrade .mantine-Checkbox-body { align-items: center; }
 
 /* Size presets: the choice, then the saved and selected sizes with a storage estimate. */
 .quality-presets { display: grid; gap: calc(var(--tantalar-space-unit) * 3); margin-bottom: calc(var(--tantalar-space-unit) * 3); }
 .quality-presets-choice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: calc(var(--tantalar-space-unit) * 3); }
 .quality-preset-preview { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--mantine-font-size-sm); font-variant-numeric: tabular-nums; }
 .quality-preset-preview th,
-.quality-preset-preview td { padding: calc(var(--tantalar-space-unit) * 2) var(--tantalar-space-unit); border-bottom: 1px solid var(--tantalar-color-border); text-align: start; vertical-align: top; }
-.quality-preset-preview tbody tr:last-child > * { border-bottom: 0; }
+.quality-preset-preview td { padding: calc(var(--tantalar-space-unit) * 2) var(--tantalar-space-unit); text-align: start; vertical-align: top; }
+.quality-preset-preview tr > :first-child { padding-inline-start: calc(var(--tantalar-space-unit) * 2); }
+.quality-preset-preview tr > :last-child { padding-inline-end: calc(var(--tantalar-space-unit) * 2); }
 .quality-preset-preview tbody th { font-weight: 400; }
 .quality-preset-preview thead th { color: var(--tantalar-color-text-dimmed); font-size: var(--mantine-font-size-xs); font-weight: 400; }
 .quality-preset-preview th:first-child { width: calc(var(--tantalar-space-unit) * 19); }
@@ -76,7 +78,6 @@
 .quality-remux-choice > .mantine-Checkbox-root { flex: 1 1 0; max-width: 65ch; }
 
 /* Size definitions: one bar per quality. Min and max are the ends of the filled range, preferred is the dot. */
-.quality-size-definitions { border-top: 1px solid var(--tantalar-color-border); }
 .quality-size-row {
   display: grid;
   grid-template-columns: calc(var(--tantalar-space-unit) * 16) minmax(0, 1fr);
@@ -94,15 +95,14 @@
 .quality-size-head { grid-template-columns: calc(var(--tantalar-space-unit) * 19) minmax(0, 1fr) repeat(3, calc(var(--tantalar-space-unit) * 24)); }
 .quality-size-head > span:nth-child(2) { padding-inline-start: calc(var(--tantalar-space-unit) * 3); }
 .quality-size-head {
-  padding: calc(var(--tantalar-space-unit) * 2) var(--tantalar-space-unit);
-  border-bottom: 1px solid var(--tantalar-color-border);
+  padding: calc(var(--tantalar-space-unit) * 2);
   color: var(--tantalar-color-text-dimmed);
   font-size: var(--mantine-font-size-xs);
 }
 .quality-size-row {
-  padding: calc(var(--tantalar-space-unit) * 4) var(--tantalar-space-unit);
-  border-bottom: 1px solid var(--tantalar-color-border);
+  padding: calc(var(--tantalar-space-unit) * 4) calc(var(--tantalar-space-unit) * 2);
 }
+.quality-size-row:nth-child(even) { background: var(--tantalar-row-stripe); }
 .quality-size-row > .tantalar-metadata-tag { justify-self: start; }
 .quality-size-range { grid-column: 2; row-gap: calc(var(--tantalar-space-unit) * 2); min-width: 0; }
 .quality-size-track { min-width: 0; padding-inline: calc(var(--tantalar-space-unit) * 3); }
@@ -237,3 +237,41 @@
 }
 /* Keeps a focused control above the save actions. */
 .quality-size-range :is(input, [role="slider"]) { scroll-margin-bottom: calc(var(--tantalar-space-unit) * 20); }
+
+.quality-profiles { container-type: inline-size; }
+@container (max-width: 760px) {
+  .quality-profiles table,
+  .quality-profiles tbody { display: block; }
+  .quality-profiles thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .quality-profiles tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    row-gap: 6px;
+    padding: 10px 10px 14px;
+  }
+  .quality-profiles tbody :is(th, td) { padding: 0; }
+  .quality-profiles td:last-child { grid-area: 1 / 2; }
+  .quality-profiles td:last-child button { min-width: 60px; min-height: 40px; }
+  .quality-profiles td[data-label] {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 7rem minmax(0, 1fr);
+    gap: 4px;
+    align-items: center;
+    justify-items: start;
+  }
+  .quality-profiles td[data-label]::before {
+    content: attr(data-label);
+    color: var(--mantine-color-dimmed);
+    font-size: var(--mantine-font-size-xs);
+  }
+  .quality-profiles td[data-label] > * { grid-column: 2; }
+  .quality-profiles td[data-label] > .mantine-Group-root { flex-wrap: wrap; gap: 4px; }
+}

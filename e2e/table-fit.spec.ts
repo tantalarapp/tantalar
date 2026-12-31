@@ -115,3 +115,54 @@ test("managed title cards name the file resolutions apart from the target", asyn
     }
   }
 });
+
+const MIXED = [
+  { ...title("tbbt", "The Big Bang Theory", 2007, ["1080p", "576p", "578p"]), videoCodecs: ["hevc"] },
+  { ...title("long", "The Extraordinary Voyages of the Northern Lighthouse Keepers and Their Distant Relations", 2019, ["2160p", "1080p", "720p", "576p", "480p"]), videoCodecs: ["av1", "h264", "hevc", "vp9"], bluRayRemux: true, qualityProfile: "uhd" },
+  { ...title("wanted", "Harbour Lights", 2024, []), monitored: true, acquisitionState: "wanted", qualityProfile: "any" },
+  { ...title("plain", "Modern Family", 2009, ["1080p"]), videoCodecs: ["h264"], monitored: true, acquisitionState: "available" },
+  { ...title("unknown", "Countryside", 1998, ["unknown"]), year: undefined },
+];
+
+test("managed title cards group their files and keep the actions on the same lines", async ({ page }) => {
+  await prepare(page, { scheme: "dark" });
+  await page.route(url => url.pathname === "/api/v1/acquisition/managed", route => route.fulfill({ json: { items: MIXED, total: MIXED.length, tags: [], facets: { videoCodec: ["av1", "h264", "hevc", "vp9"], bluRayRemux: ["true"] } } }));
+  await page.goto("/#/admin/media/managed");
+  const grid = page.getByTestId("managed-titles-grid");
+  for (const width of [360, 390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 1000 });
+    for (const layout of ["Small tiles", "Medium tiles", "Large tiles", "Two columns"]) {
+      await grid.getByRole("button", { name: `${layout} layout` }).click();
+      const card = grid.getByRole("listitem", { name: /^The Extraordinary/ });
+      await expect(card).toContainText("2019Unmonitored");
+      const files = card.getByText("Files", { exact: true }).locator("..");
+      // The qualities and the codecs are separate lines under one label, so no codec reads as part of one quality.
+      await expect(files.locator(".tantalar-explorer__group > div")).toHaveText(["2160p1080p720p576p480p", "AV1H.264HEVCVP9", "Blu-ray Remux"]);
+      await expect(files.getByRole("button", { name: "Filter Codec: VP9" })).toBeVisible();
+      await expect(files.getByRole("button", { name: "Filter Release type: Blu-ray Remux" })).toBeVisible();
+      await expect(card.getByText("Target", { exact: true }).locator("..")).toHaveText("TargetUHD");
+      const faults = await grid.evaluate(node => {
+        const found: string[] = [];
+        const rows = new Map<number, { search: DOMRect; edit: DOMRect }[]>();
+        for (const item of node.querySelectorAll<HTMLElement>("[role=listitem]")) {
+          const box = item.getBoundingClientRect();
+          const buttons = [...item.querySelectorAll<HTMLElement>(".tantalar-managed-actions > *")];
+          const [search, edit] = buttons.slice(-2).map(button => button.getBoundingClientRect());
+          rows.set(Math.round(box.top), [...rows.get(Math.round(box.top)) ?? [], { search: search!, edit: edit! }]);
+          if (item.querySelector(".tantalar-explorer__facts")!.getBoundingClientRect().height > 24) found.push("the year and the status take more than one line");
+          for (const part of item.querySelectorAll<HTMLElement>(".tantalar-managed-actions > *, .tantalar-explorer__facts, .tantalar-explorer__basics *")) {
+            const inner = part.getBoundingClientRect();
+            if (inner.right > box.right + 0.5 || inner.left < box.left - 0.5 || part.scrollWidth > part.clientWidth + 1 && getComputedStyle(part).display !== "inline") found.push(`outside or cut: ${part.textContent}`);
+          }
+        }
+        for (const row of rows.values()) for (const key of ["search", "edit"] as const) {
+          if (new Set(row.map(card => Math.round(card[key].top))).size > 1) found.push(`${key} is not on one line`);
+        }
+        if (document.documentElement.scrollWidth > innerWidth) found.push("the page scrolls sideways");
+        return found;
+      });
+      expect(faults, `${layout} at ${width}`).toEqual([]);
+      await page.screenshot({ path: test.info().outputPath(`cards-${layout.replace(" ", "-").toLowerCase()}-${width}.png`), fullPage: true, animations: "disabled" });
+    }
+  }
+});

@@ -398,7 +398,7 @@ describe("Plugins", () => {
     expect(within(row).getByText("TMDB Metadata")).toBeTruthy();
     expect(within(row).getByText(id)).toBeTruthy();
     expect(within(row).getByText("Healthy").getAttribute("data-tone")).toBe("success");
-    expect(within(screen.getByTestId("plugin-dev.tantalar.plugin.vpn-manager")).getByText("Failed").getAttribute("data-tone")).toBe("error");
+    expect(within(screen.getByTestId("plugin-dev.tantalar.plugin.vpn-manager")).getByText("Failed").getAttribute("data-tone")).toBe("danger");
     expect(screen.getByText("2 plugins · 1 healthy")).toBeTruthy();
     fireEvent.click(within(row).getByRole("button", { name: "Details for TMDB Metadata" }));
     const pane = await screen.findByTestId("plugin-details");

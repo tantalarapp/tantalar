@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { fillSafely, signIn } from "./helpers";
+import { serveTitleLists } from "./managed-title";
 import { BUILT_IN_THEMES } from "../apps/web/src/theme/tokens";
 
 for (const theme of ["dark", "light", "graphite"] as const) {
@@ -33,6 +34,7 @@ for (const theme of ["dark", "light", "graphite"] as const) {
         }
         return route.fulfill({ json: { item: { ...movie, episodes: [] }, files: files() } });
       });
+      await serveTitleLists(page, () => ({ item: { ...movie, episodes: [] }, files: files() }));
       await page.route("**/api/v1/catalog/page?**", route => route.fulfill({ json: { items: files(), page: 1, pageSize: 25, total: files().length, totalPages: 1 } }));
       await signIn(page);
       await page.goto("/#/admin/acquisition/versions");
@@ -59,6 +61,7 @@ for (const theme of ["dark", "light", "graphite"] as const) {
       await expect(movieEditor.getByText("All changes saved.")).toBeVisible();
       expect(movie.wantedVersionProfileIds).toEqual(["default", "four-k"]);
       await page.reload();
+      await movieEditor.getByRole("button", { name: "Files", exact: true }).click();
       await expect(movieEditor.getByLabel("Version: 4K", { exact: true })).toBeVisible();
       await movieEditor.getByRole("heading", { name: "Match a file from the library" }).scrollIntoViewIfNeeded();
       await expect(movieEditor.getByLabel("Version: Default", { exact: true })).toBeVisible();
@@ -84,7 +87,7 @@ for (const [theme, width] of [["dark", 390], ["graphite", 1440]] as const) {
     const profiles = [{ id: "default", name: "Default", qualityProfile: null },
       { id: "four-k", name: "4K HDR", qualityProfile: null, destinationLibraryId: "movies-4k" }];
     const file = { fileId: "legacy-4k", itemKey: movie.id, libraryId: "movies-4k", path: "/movies-4k/Observatory 2160p.mkv",
-      quality: "2160p", versionId: "default", versionName: "Default", showVersionBadge: true };
+      quality: "2160p", versionId: "default", versionName: "Default", showVersionBadge: true, videoCodec: "hevc" };
     const destination = "/movies-4k/The Last Observatory (2026)/The Last Observatory (2026) 2160p - 4K HDR.mkv";
     const moves: unknown[] = [];
     await page.route("**/api/v1/users/*/ui-preferences", route => route.fulfill({ json: { preferences: {
@@ -96,6 +99,7 @@ for (const [theme, width] of [["dark", 390], ["graphite", 1440]] as const) {
     ] } }));
     await page.route(url => url.pathname === "/api/v1/acquisition/managed", route => route.fulfill({ json: { items: [movie], total: 1, tags: [], facets: {} } }));
     await page.route("**/api/v1/acquisition/managed/movie/movie-observatory", route => route.fulfill({ json: { item: { ...movie, episodes: [] }, files: [file] } }));
+    await serveTitleLists(page, () => ({ item: { ...movie, episodes: [] }, files: [file] }));
     await page.route("**/api/v1/catalog/page?**", route => route.fulfill({ json: { items: [file], page: 1, pageSize: 200, total: 1, totalPages: 1 } }));
     await page.route("**/api/v1/acquisition/managed/movie/movie-observatory/match", route => {
       const body = route.request().postDataJSON();
@@ -108,6 +112,9 @@ for (const [theme, width] of [["dark", 390], ["graphite", 1440]] as const) {
     await signIn(page);
     await page.goto("/#/admin/media/managed");
     await page.getByRole("link", { name: "Edit The Last Observatory", exact: true }).click();
+    await page.getByRole("button", { name: "Files", exact: true }).click();
+    await page.getByRole("button", { name: "Move to version", exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: test.info().outputPath(`movable-${theme}-${width}.png`), animations: "disabled" });
     await page.getByRole("button", { name: "Move to version", exact: true }).click();
     const confirmation = page.getByRole("dialog", { name: "Move file to version", exact: true });
     await expect(confirmation.getByText("Move Observatory 2160p.mkv from Default to 4K HDR?")).toBeVisible();

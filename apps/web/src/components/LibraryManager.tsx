@@ -3,7 +3,7 @@ import { ActionNotice, useActionFeedback } from "./ActionNotice";
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { LIBRARY_DEFAULTS_KEY } from "./LibraryDefaultsSetting";
-import { IconCheckmark, IconExclamationmarkTriangle, IconMagnifyingglass } from "symbols-react";
+import { IconMagnifyingglass } from "symbols-react";
 import {
   Alert,
   Button,
@@ -23,6 +23,7 @@ import { api, type LibraryFolderListing, type LibraryRecord, type LibraryScanSta
 import { useLibraryScans, useMergeLibraryScan } from "../library-scans";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RowActions } from "./RowActions";
+import { StatusIndicator } from "./StatusIndicator";
 import { PaneFooter, SidePane } from "./SidePane";
 import { isInsideRoots, LibraryFolderPicker, rootList } from "./LibraryFolderPicker";
 import "./library-list.css";
@@ -224,19 +225,17 @@ function checkNotice(name: string, check: ValidationResult): [string, "success" 
 /** One short access state for a row of the compact list. The full guidance shows under the row only when it needs action. */
 function AccessSummary({ check, checking }: { check: ValidationResult | undefined; checking: boolean }) {
   if (checking) {
-    return <span className="tantalar-library-list__access" aria-busy="true"><Loader size={12} aria-hidden="true" />Checking access…</span>;
+    return <span className="tantalar-library-list__checking" aria-busy="true"><Loader size={16} aria-hidden="true" />Checking access…</span>;
   }
-  if (!check) return <span className="tantalar-library-list__access">Access not checked</span>;
+  if (!check) return <StatusIndicator tone="unknown">Access not checked</StatusIndicator>;
   if (!check.ok) {
-    return <span className="tantalar-library-list__access" data-tone="error"><IconExclamationmarkTriangle aria-hidden="true" />Needs attention</span>;
+    return <StatusIndicator tone="warning">Needs attention</StatusIndicator>;
   }
   if (readOnly(check)) {
-    return <span className="tantalar-library-list__access" data-tone="warning"><IconExclamationmarkTriangle aria-hidden="true" />Read-only</span>;
+    return <StatusIndicator tone="warning">Read-only</StatusIndicator>;
   }
   return (
-    <span className="tantalar-library-list__access" data-tone="success" data-testid="library-access-ok">
-      <IconCheckmark aria-hidden="true" />{check.access ? "Read and write" : "Path is ready"}
-    </span>
+    <StatusIndicator tone="success" data-testid="library-access-ok">{check.access ? "Read and write" : "Path is ready"}</StatusIndicator>
   );
 }
 

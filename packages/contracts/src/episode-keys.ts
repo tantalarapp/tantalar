@@ -75,3 +75,37 @@ export function isEpisodeItemKey(itemKey: string): boolean {
 export function seriesOfItemKey(itemKey: string): string {
   return itemKey.split("/")[0]!.replace(LOOSE_EPISODE_SUFFIX, "");
 }
+
+/** The special after the last one in `taken`, so a new local special never takes a number in use. */
+export function nextFreeSpecial(taken: Iterable<string>): string {
+  let last = 0;
+  for (const key of taken) {
+    const special = /^S0+E(\d+)(?:-?E(\d+))?$/i.exec(key);
+    if (special) last = Math.max(last, Number(special[1]), Number(special[2] ?? 0));
+  }
+  return `S00E${pad(last + 1)}`;
+}
+
+/** Episodes of a series, and those that monitoring would search for because they have no file. */
+export interface EpisodeBacklog {
+  readonly episodes: number;
+  /** Aired on or before today. */
+  readonly past: number;
+  /** Without an air date, so they can be past ones. */
+  readonly undated: number;
+}
+
+/** Counts the backlog of a series. A local episode is never searched for, and a file can hold several episodes. */
+export function countEpisodeBacklog(
+  episodes: ReadonlyArray<{ readonly episodeKey: string; readonly airDate?: string | null; readonly local?: boolean }>,
+  fileItemKeys: readonly string[],
+  today: string,
+): EpisodeBacklog {
+  const held = new Set(fileItemKeys.flatMap(itemKey => parseEpisodeItemKey(itemKey)?.episodeKeys ?? []));
+  const missing = episodes.filter(episode => !episode.local && !held.has(episode.episodeKey));
+  return {
+    episodes: episodes.length,
+    past: missing.filter(episode => episode.airDate && episode.airDate <= today).length,
+    undated: missing.filter(episode => !episode.airDate).length,
+  };
+}

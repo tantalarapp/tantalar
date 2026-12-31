@@ -186,17 +186,25 @@
   margin-block-start: 0.5rem;
 }
 
+/* The log takes the full width. It gives up a column only while a record is open beside it. */
 .tantalar-audit-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 17fr) minmax(18rem, 3fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   min-width: 0;
   border-top: 1px solid var(--tantalar-color-border);
 }
 
+.tantalar-audit-workspace:has(> .tantalar-audit-workspace__inspector) {
+  grid-template-columns: minmax(0, 17fr) minmax(18rem, 3fr);
+}
+
 .tantalar-audit-workspace__log {
   min-width: 0;
   padding-block-start: 0.75rem;
+}
+
+.tantalar-audit-workspace:has(> .tantalar-audit-workspace__inspector) > .tantalar-audit-workspace__log {
   padding-inline-end: 0.75rem;
 }
 
@@ -244,12 +252,7 @@
 
 @media (max-width: 74.99em) {
   .tantalar-audit-workspace {
-    display: block;
     border-top: 0;
-  }
-
-  .tantalar-audit-workspace__log {
-    padding-inline-end: 0;
   }
 }
 

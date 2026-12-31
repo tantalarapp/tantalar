@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { detectVideoCodec } from "@tantalar/contracts";
+import { detectFileVideoCodec, detectVideoCodec } from "@tantalar/contracts";
 import { DownloadJobStore, LibraryRepository, PluginDocumentStore } from "@tantalar/db";
 import { boot, type Kernel } from "../apps/server/src/kernel.js";
 import { createListRevision } from "../apps/server/src/kept-lists.js";
@@ -33,30 +33,54 @@ describe("detectVideoCodec", () => {
   ])("gives no format for %j", name => expect(detectVideoCodec(name)).toBeUndefined());
 });
 
+describe("detectFileVideoCodec", () => {
+  it.each([
+    ["Film.2024.1080p.WEB-DL.AV1-GROUP.mkv", "av1"], ["Film (2024) [av1 10bit].mkv", "av1"], ["film_av01_.mp4", "av1"], ["Film.2024.DDP5.1AV1.mkv", "av1"], ["Film AV1 av01.mkv", "av1"],
+    ["Film 2024 VP9.webm", "vp9"], ["film-vp09.mp4", "vp9"], ["Film.VP8.webm", "vp8"], ["film.vp08.webm", "vp8"],
+    ["Film x265.mkv", "hevc"], ["Film H.264.mkv", "h264"],
+  ])("reads %s as %s", (name, codec) => expect(detectFileVideoCodec(name)).toBe(codec));
+  it.each([
+    "", "Film.2024.2160p.WEB-DL.webm", "Film AV1 x265.mkv", "Film av01 x265.mkv", "Film AV1 x264.mkv", "Film VP8 VP9.webm", "Film AV1 VP9.mkv", "Film AV1 XviD.mkv", "Film VC-1.mkv", "Film x266.mkv",
+    "Film AV10.mkv", "Film AV001.mkv", "Film AV 1.mkv", "Film VP-9.mkv", "Film VP90.mkv", "Film MVP9.mkv", "FilmAV1.mkv", "Film AV1an.mkv",
+  ])("gives no format for %j", name => expect(detectFileVideoCodec(name)).toBeUndefined());
+  it("leaves the format of a release name as it is", () => {
+    for (const name of ["Film.2024.AV1-GROUP", "Film.2024.VP9", "Film.2024.VP8", "Film.2024.av01"]) expect(detectVideoCodec(name), name).toBeUndefined();
+  });
+});
+
 describe("fileVideoCodec", () => {
   it("prefers the measured format to the file name", () => {
     expect(fileVideoCodec(detail(video("hevc")), "/media/Film x264.mkv")).toBe("hevc");
     expect(fileVideoCodec(detail(video("h264")), "/media/Film x265.mkv")).toBe("h264");
-    expect(fileVideoCodec(detail(video("av1")), "/media/Film x265.mkv")).toBeUndefined();
+    for (const codec of ["av1", "vp9", "vp8"]) expect(fileVideoCodec(detail(video(codec)), "/media/Film x265.mkv")).toBe(codec);
+    expect(fileVideoCodec(detail(video("hevc")), "/media/Film AV1.mkv")).toBe("hevc");
+    // A measured format without a name here is not the one of the file name.
+    for (const codec of ["mpeg2video", "vc1", "unknown"]) expect(fileVideoCodec(detail(video(codec)), "/media/Film AV1.mkv"), codec).toBeUndefined();
   });
   it("reads the file name only without a measured format, and never the folder", () => {
     expect(fileVideoCodec(undefined, "/media/Film x265.mkv")).toBe("hevc");
     expect(fileVideoCodec(detail(), "/media/Film x265.mkv")).toBe("hevc");
     expect(fileVideoCodec(detail(video(undefined)), "/media/Film x265.mkv")).toBe("hevc");
     expect(fileVideoCodec(undefined, "/media/x265/Film.mkv")).toBeUndefined();
+    expect(fileVideoCodec(undefined, "/media/Film AV1.mkv")).toBe("av1");
+    expect(fileVideoCodec(detail(), "/media/Film VP9.webm")).toBe("vp9");
+    expect(fileVideoCodec(undefined, "/media/AV1/Film.mkv")).toBeUndefined();
   });
   it("takes the format of the imported release only without a measured format and without a label in the file name", () => {
     expect(fileVideoCodec(undefined, "/media/Film (2024).mkv", "hevc")).toBe("hevc");
     expect(fileVideoCodec(detail(), "/media/Film (2024).mkv", "h264")).toBe("h264");
-    expect(fileVideoCodec(detail(video("av1")), "/media/Film (2024).mkv", "hevc")).toBeUndefined();
+    expect(fileVideoCodec(detail(video("av1")), "/media/Film (2024).mkv", "hevc")).toBe("av1");
     expect(fileVideoCodec(detail(video("h264")), "/media/Film (2024).mkv", "hevc")).toBe("h264");
     expect(fileVideoCodec(undefined, "/media/Film x264.mkv", "hevc")).toBe("h264");
-    for (const label of ["AV1", "x264 x265", "VP9"]) expect(fileVideoCodec(undefined, `/media/Film ${label}.mkv`, "hevc"), label).toBeUndefined();
+    for (const [label, codec] of [["AV1", "av1"], ["av01", "av1"], ["VP9", "vp9"], ["vp08", "vp8"]]) expect(fileVideoCodec(undefined, `/media/Film ${label}.mkv`, "hevc"), label).toBe(codec);
+    for (const label of ["x264 x265", "AV1 x265", "av01 vp09", "XviD"]) expect(fileVideoCodec(undefined, `/media/Film ${label}.mkv`, "hevc"), label).toBeUndefined();
   });
   it("takes the picture of the file when it has more video streams", () => {
     expect(fileVideoCodec(detail(video("h264"), video("hevc", true)), "Film.mkv")).toBe("hevc");
     expect(fileVideoCodec(detail(video("hevc"), video("hevc")), "Film.mkv")).toBe("hevc");
     expect(fileVideoCodec(detail(video("h264"), video("hevc")), "Film x265.mkv")).toBeUndefined();
+    expect(fileVideoCodec(detail(video("h264"), video("av1", true)), "Film.mkv")).toBe("av1");
+    expect(fileVideoCodec(detail(video("av1"), video("vp9")), "Film AV1.mkv")).toBeUndefined();
     expect(fileVideoCodec(detail(video(undefined, true), video("hevc")), "Film.mkv")).toBeUndefined();
     expect(fileVideoCodec(detail({ ...video("mjpeg", true), type: "other" }, video("hevc")), "Film.mkv")).toBe("hevc");
   });
@@ -106,6 +130,10 @@ describe("answers of the server", () => {
     await add("named", films, "existing:named", "/media/films/Named x265.mkv");
     await add("episode-1", shows, `${seriesId}:S01E01`, "/media/shows/Fixture Show/Fixture Show S01E01.mkv", "h264");
     await add("episode-2", shows, `${seriesId}:S01E02`, "/media/shows/Fixture Show/Fixture Show S01E02 BluRay REMUX.mkv", "hevc");
+    await add("web-1", shows, "existing:web-1", "/media/shows/Web Show/Season 1/Web Show S01E01.webm", "vp9");
+    await add("web-2", shows, "existing:web-2", "/media/shows/Web Show/Season 1/Web Show S01E02 AV1.mkv");
+    await add("web-3", shows, "existing:web-3", "/media/shows/Web Show/Season 1/Web Show S01E03 AV1 x265.mkv");
+    await add("web-4", shows, "existing:web-4", "/media/shows/Web Show/Season 1/Web Show S01E04 VP8.webm");
     const jobs = new DownloadJobStore(kernel.db);
     for (const [index, title] of ["Queued.2024.1080p.x265", "Queued.2024.1080p.BluRay.REMUX.AVC", "Queued.2024.1080p"].entries()) {
       await jobs.create({ itemKey: `movie-queued-${index}`, title, source: "torrent", providerPluginId: "fixture", providerJobId: `job-${index}`, sourceRef: `sha256:${String(index).repeat(64)}` });
@@ -116,12 +144,13 @@ describe("answers of the server", () => {
     await mount("dev.tantalar.plugin.serving", SERVING, "serving");
     url = await kernel.listen("127.0.0.1", 0);
     // The server gives the catalog to the module after its start.
-    await vi.waitFor(async () => expect((await get("/library")).items).toHaveLength(6), { timeout: 8_000, interval: 100 });
+    await vi.waitFor(async () => expect((await get("/library")).items).toHaveLength(10), { timeout: 8_000, interval: 100 });
   }, 60_000);
   afterAll(async () => { try { await kernel?.shutdown(); } finally { cleanupTempDirectories(); } });
 
   it("names the format of each library file", async () => {
-    const files = { "copy-a": "hevc", "copy-b": "h264", other: undefined, named: "hevc", "episode-1": "h264", "episode-2": "hevc" };
+    const files = { "copy-a": "hevc", "copy-b": "h264", other: "av1", named: "hevc", "episode-1": "h264", "episode-2": "hevc",
+      "web-1": "vp9", "web-2": "av1", "web-3": undefined, "web-4": "vp8" };
     expect(codecs((await get("/library")).items)).toEqual(files);
     expect(codecs((await get("/catalog")).items)).toEqual(files);
     expect(codecs((await get("/catalog/page")).items)).toEqual(files);
@@ -133,19 +162,21 @@ describe("answers of the server", () => {
   it("filters the files before paging", async () => {
     expect(await get("/catalog/page?videoCodec=hevc&sort=path&dir=asc&pageSize=1&page=2")).toMatchObject({ total: 3, items: [{ fileId: "copy-a" }] });
     expect((await get("/catalog/page?videoCodec=h264")).total).toBe(2);
-    expect((await get("/catalog/page?videoCodec=av1")).total).toBe(0);
+    expect(await get("/catalog/page?videoCodec=av1&sort=path&dir=asc")).toMatchObject({ total: 2, items: [{ fileId: "other" }, { fileId: "web-2" }] });
+    expect((await get("/catalog/page?videoCodec=vp9")).total).toBe(1);
   });
 
   it("lists, filters and counts the formats of films and shows", async () => {
     const list = await get("/library?explorer=1");
-    expect(list.facets.videoCodec).toEqual(["h264", "hevc"]);
+    expect(list.facets.videoCodec).toEqual(["av1", "h264", "hevc", "vp8", "vp9"]);
+    expect(await get("/library?explorer=1&filter_kind=movie&filter_videoCodec=av1")).toMatchObject({ total: 1, items: [{ fileId: "other", videoCodec: "av1" }] });
     const film = list.items.find((item: { itemKey: string }) => item.itemKey === movieId);
     expect(film.videoCodecs).toEqual(["h264", "hevc"]);
     expect(film).not.toHaveProperty("videoCodec");
     expect(list.items.find((item: { fileId: string }) => item.fileId === "named").videoCodec).toBe("hevc");
     for (const codec of ["hevc", "h264"]) {
       expect((await get(`/library?explorer=1&filter_kind=movie&filter_videoCodec=${codec}`)).items.map((item: { itemKey: string }) => item.itemKey)).toContain(movieId);
-      expect(await get(`/library?explorer=1&group=series&filter_videoCodec=${codec}`)).toMatchObject({ total: 1, facets: { videoCodec: ["h264", "hevc"] }, items: [{ videoCodecs: ["h264", "hevc"] }] });
+      expect(await get(`/library?explorer=1&group=series&filter_videoCodec=${codec}`)).toMatchObject({ total: 1, facets: { videoCodec: ["av1", "h264", "hevc", "vp8", "vp9"] }, items: [{ videoCodecs: ["h264", "hevc"] }] });
     }
     expect((await get("/library?explorer=1&group=series")).items[0]).not.toHaveProperty("videoCodec");
     // The code is not a word of a title.
@@ -154,9 +185,12 @@ describe("answers of the server", () => {
 
   it("lists and filters the formats of managed titles", async () => {
     const list = await get("/acquisition/managed?explorer=1");
-    expect(codecs(list.items, "id")).toEqual({ [movieId]: ["h264", "hevc"], [otherId]: undefined, [seriesId]: ["h264", "hevc"] });
-    expect(list.facets.videoCodec).toEqual(["h264", "hevc"]);
+    expect(codecs(list.items, "id")).toEqual({ [movieId]: ["h264", "hevc"], [otherId]: ["av1"], [seriesId]: ["h264", "hevc"] });
+    expect(list.facets.videoCodec).toEqual(["av1", "h264", "hevc"]);
     expect((await get("/acquisition/managed?explorer=1&filter_videoCodec=hevc")).total).toBe(2);
+    expect(await get("/acquisition/managed?explorer=1&filter_videoCodec=av1")).toMatchObject({ total: 1, items: [{ id: otherId }] });
+    expect(await get(`/acquisition/managed/movie/${otherId}/files?filter_videoCodec=av1`)).toMatchObject({ total: 1, facets: { videoCodec: ["av1"] }, items: [{ fileId: "other", videoCodec: "av1" }] });
+    expect((await get(`/acquisition/managed/movie/${otherId}/summary`)).item.videoCodecs).toEqual(["av1"]);
     expect((await get("/acquisition/managed?explorer=1&search=hevc")).total).toBe(0);
   });
 
@@ -185,8 +219,8 @@ describe("answers of the server", () => {
       const session = await kernel.auth.createSession(id);
       headers = { cookie: `tantalar_session=${session.token}; tantalar_csrf=${session.csrfToken}`, "x-csrf-token": session.csrfToken };
       const list = await get("/library?explorer=1");
-      expect(codecs(list.items)).toEqual({ "copy-a": "hevc", other: undefined, named: "hevc" });
-      expect(list.facets.videoCodec).toEqual(["hevc"]);
+      expect(codecs(list.items)).toEqual({ "copy-a": "hevc", other: "av1", named: "hevc" });
+      expect(list.facets.videoCodec).toEqual(["av1", "hevc"]);
       expect(list.facets.bluRayRemux).toEqual([]);
       expect(codecs((await get("/library/copy-a/versions")).versions)).toEqual({ "copy-a": "hevc" });
     } finally { headers = admin; await hide(films); }
@@ -233,6 +267,13 @@ describe("answers of the server", () => {
   it("filters the Blu-ray remuxes before paging", async () => {
     expect(await get("/catalog/page?bluRayRemux=true&sort=path&dir=asc&pageSize=1&page=2")).toMatchObject({ total: 2, items: [{ fileId: "episode-2" }] });
     expect((await get("/catalog/page?bluRayRemux=true&videoCodec=h264")).total).toBe(1);
+  });
+
+  it("groups AV1, VP9 and VP8 files, from a measurement or from the file name", async () => {
+    for (const codec of ["av1", "vp8", "vp9"]) {
+      expect(await get(`/library?explorer=1&group=series&filter_videoCodec=${codec}`), codec)
+        .toMatchObject({ total: 1, facets: { videoCodec: ["av1", "h264", "hevc", "vp8", "vp9"] }, items: [{ videoCodecs: ["av1", "vp8", "vp9"] }] });
+    }
   });
 
   it("follows a renamed file in the kept lists", async () => {

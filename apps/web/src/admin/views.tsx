@@ -48,6 +48,7 @@ import { assembleChains, reconstructDecision, type DecisionNarrative } from "../
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Disclosure } from "../components/Disclosure";
 import { SidePane } from "../components/SidePane";
+import { StatusIndicator } from "../components/StatusIndicator";
 import "./audit.css";
 import "./client-apps.css";
 import "../shell/settings-panels.css";
@@ -109,7 +110,7 @@ function DownloadTitle({ item }: { item: DownloadJob | WantedLedgerItem }) {
     <Text size="sm" fw={600}>{media?.title ?? item.title}</Text>
     <VersionBadge {...item} />
     {media?.quality && <QualityTag value={media.quality} />}
-    {facts.length > 0 || codec || remux ? <Text size="xs" c="dimmed">{facts.filter(Boolean).join(" · ")}{codec ? <> <CodecTag quiet value={codec} /></> : null}{remux ? <> <RemuxTag quiet value /></> : null}</Text> : null}
+    {facts.length > 0 || codec || remux ? <Text size="xs" c="dimmed">{facts.filter(Boolean).join(" · ")}{codec ? <> <CodecTag value={codec} /></> : null}{remux ? <> <RemuxTag value /></> : null}</Text> : null}
   </div>;
 }
 
@@ -593,8 +594,10 @@ export function WantedView({
     let failedIds: string[];
     if (action === "search") {
       // Automatic search queues the best release for each title, as Auto search does on Managed titles.
+      let refusedIndexers: string[] | undefined;
       const result = await runBulk(targets, async item => {
-        const found = await api.autoSearchManaged(item.kind, item.id, { ...(item.episodeKey ? { episodeKey: item.episodeKey } : {}), ...(item.versionId ? { versionId: item.versionId } : {}) });
+        const found = await api.autoSearchManaged(item.kind, item.id, { ...(refusedIndexers ? { refusedIndexers } : {}), ...(item.episodeKey ? { episodeKey: item.episodeKey } : {}), ...(item.versionId ? { versionId: item.versionId } : {}) });
+        refusedIndexers = found.refusedIndexers ?? refusedIndexers;
         if (!found.attempts.some(attempt => attempt.outcome === "grabbed")) throw new Error(autoSearchMiss(found));
       });
       summary = result.failed.length
@@ -969,11 +972,12 @@ export function AuditView({ typePrefix = "" }: { readonly typePrefix?: string } 
       accessorKey: "category",
       size: 116,
       cell: ({ row }) => <Text size="xs">{row.original.category}</Text>,
+      meta: { fold: 3 },
     },
-    { id: "source", header: "Source", accessorKey: "source", size: 72 },
-    { id: "actor", header: "Actor", accessorKey: "actor", size: 135 },
+    { id: "source", header: "Source", accessorKey: "source", size: 72, meta: { fold: 2 } },
+    { id: "actor", header: "Actor", accessorKey: "actor", size: 135, meta: { fold: 4 } },
     { id: "action", header: "Action", accessorKey: "action", size: 210 },
-    { id: "target", header: "Target", accessorKey: "target", size: 165 },
+    { id: "target", header: "Target", accessorKey: "target", size: 165, meta: { fold: 5 } },
     {
       id: "trace",
       header: "Trace",
@@ -984,6 +988,7 @@ export function AuditView({ typePrefix = "" }: { readonly typePrefix?: string } 
           {row.original.correlationId ?? row.original.causationId ?? "—"}
         </Text>
       ),
+      meta: { fold: 1 },
     },
   ];
 
@@ -1041,11 +1046,9 @@ export function AuditView({ typePrefix = "" }: { readonly typePrefix?: string } 
             )}
           />
         </Box>
-        {!narrowInspector ? (
+        {selectedEntry && !narrowInspector ? (
           <aside className="tantalar-audit-workspace__inspector" aria-label="Audit inspector panel">
-            {selectedEntry ? (
-              <OperationsLogInspector entry={selectedEntry} onClose={() => setSelectedEntry(null)} />
-            ) : null}
+            <OperationsLogInspector entry={selectedEntry} onClose={() => setSelectedEntry(null)} />
           </aside>
         ) : null}
       </div>
@@ -1281,7 +1284,7 @@ function ClientRemotePanel({ protocol, status, remote }: { protocol: ClientProto
     <section className="tantalar-settings-panel client-apps__remote" aria-labelledby={`${protocol}-remote-heading`} data-testid={`${protocol}-remote`}>
       <div className="tantalar-settings-panel__head">
         <h2 id={`${protocol}-remote-heading`}>Remote playback</h2>
-        <Text component="span" className="tantalar-inline-state" data-tone={state.tone} data-testid={`${protocol}-remote-state`}>{state.label}</Text>
+        <StatusIndicator tone={state.tone} data-testid={`${protocol}-remote-state`}>{state.label}</StatusIndicator>
       </div>
       <p className="tantalar-settings-panel__lead">
         Invited people use a private HTTPS address to play your library away from home. Control stays on your local network.
@@ -1507,7 +1510,7 @@ export function ClientAppsView({ protocol }: { readonly protocol: ClientProtocol
       <section className="tantalar-settings-panel client-apps__connect" aria-labelledby={`${protocol}-status-heading`}>
         <div className="tantalar-settings-panel__head">
           <h2 id={`${protocol}-status-heading`}>Connect {article} {name} app</h2>
-          <Text component="span" className="tantalar-inline-state" data-tone={state.tone} data-testid={`${protocol}-state`}>{state.label}</Text>
+          <StatusIndicator tone={state.tone} data-testid={`${protocol}-state`}>{state.label}</StatusIndicator>
         </div>
         <p className="tantalar-settings-panel__lead">Use {article} {name} app to watch your Tantalar library. You do not need a separate {name} server.</p>
         <ol className="tantalar-settings-steps" aria-label="How to connect">
@@ -1594,9 +1597,9 @@ export function ClientAppsView({ protocol }: { readonly protocol: ClientProtocol
             { id: "lastSeenAt", header: "Last seen", accessorKey: "lastSeenAt", size: 170, cell: ({ row }) => formatDateTime(row.original.lastSeenAt), meta: { dataType: "time" } },
             { id: "status", header: "Status", accessorFn: (device) => (device.active ? "Active" : "Revoked"), size: 110,
               cell: ({ row }) => (
-                <Text component="span" className="tantalar-inline-state" data-tone={row.original.active ? "success" : "neutral"}>
+                <StatusIndicator tone={row.original.active ? "success" : "neutral"}>
                   {row.original.active ? "Active" : "Revoked"}
-                </Text>
+                </StatusIndicator>
               ) },
             { id: "actions", header: "Actions", enableHiding: false, enableSorting: false, size: 120,
               cell: ({ row }) => row.original.active ? (
@@ -1739,11 +1742,11 @@ export function ActivityView() {
 
   const columns: ReadonlyArray<ColumnDef<OperationsLogEntry, unknown>> = [
     { id: "occurredAt", header: "When", accessorKey: "occurredAt", size: 150, cell: ({ row }) => <Text size="xs">{formatDateTime(row.original.occurredAt)}</Text>, meta: { dataType: "time" } },
-    { id: "category", header: "Category", accessorKey: "category", size: 116, cell: ({ row }) => <Text size="xs">{row.original.category}</Text> },
+    { id: "category", header: "Category", accessorKey: "category", size: 116, cell: ({ row }) => <Text size="xs">{row.original.category}</Text>, meta: { fold: 3 } },
     { id: "action", header: "Operation", accessorKey: "action", size: 250 },
-    { id: "target", header: "Subject", accessorKey: "target", size: 180 },
-    { id: "source", header: "Source", accessorKey: "actor", size: 90 },
-    { id: "trace", header: "Trace", accessorFn: (entry) => entry.correlationId ?? entry.causationId ?? "—", size: 180 },
+    { id: "target", header: "Subject", accessorKey: "target", size: 180, meta: { fold: 4 } },
+    { id: "source", header: "Source", accessorKey: "actor", size: 90, meta: { fold: 2 } },
+    { id: "trace", header: "Trace", accessorFn: (entry) => entry.correlationId ?? entry.causationId ?? "—", size: 180, meta: { fold: 1 } },
   ];
 
   return (
@@ -1808,11 +1811,9 @@ export function ActivityView() {
             )}
           />
         </main>
-        {!narrowInspector ? (
-        <aside className="tantalar-audit-workspace__inspector" aria-label="Trace inspector panel">
-            {selectedEntry ? (
-              <OperationsLogInspector entry={selectedEntry} onClose={() => setSelectedEntry(null)} narrative={narrative} />
-            ) : null}
+        {selectedEntry && !narrowInspector ? (
+          <aside className="tantalar-audit-workspace__inspector" aria-label="Trace inspector panel">
+            <OperationsLogInspector entry={selectedEntry} onClose={() => setSelectedEntry(null)} narrative={narrative} />
           </aside>
         ) : null}
       </div>

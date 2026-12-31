@@ -31,10 +31,22 @@ jobs:
       posthog_key: ${{ vars.PUBLIC_POSTHOG_KEY }}
       posthog_host: ${{ vars.PUBLIC_POSTHOG_HOST }}
 
-  # The Mac, Windows and Linux downloads, each tested on its own system.
+  # Linux and Windows downloads ship with the main release without waiting on GitHub's macOS queue.
   packages:
     needs: version
     uses: ./.github/workflows/packages.yml
+    with:
+      include_linux: true
+      desktop_systems: windows
+    secrets: inherit
+
+  # Built in parallel and attached to the GitHub release as soon as a macOS runner finishes.
+  packages-macos:
+    needs: version
+    uses: ./.github/workflows/packages.yml
+    with:
+      include_linux: false
+      desktop_systems: macos
     secrets: inherit
 
   version:
@@ -156,8 +168,22 @@ jobs:
           wait "$push_amd64" || rc=1
           wait "$push_arm64" || rc=1
           test "$rc" -eq 0
-          docker buildx imagetools create --tag "$IMAGE" "$IMAGE-amd64" "$IMAGE-arm64"
-          digest="$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')"
+          # GHCR tags can lag briefly behind push completion; retry manifest assembly and inspect.
+          created=0
+          for i in $(seq 1 6); do
+            if docker buildx imagetools create --tag "$IMAGE" "$IMAGE-amd64" "$IMAGE-arm64"; then
+              created=1
+              break
+            fi
+            sleep 5
+          done
+          test "$created" -eq 1
+          digest=""
+          for i in $(seq 1 6); do
+            digest="$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}' || true)"
+            if [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then break; fi
+            sleep 5
+          done
           docker logout ghcr.io
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -248,16 +274,20 @@ jobs:
           path: artifacts
       - uses: actions/download-artifact@v4
         with:
-          pattern: packages-*
-          merge-multiple: true
+          name: packages-linux
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-windows
           path: release
       # The website and install.sh use these exact names. See docs/release.md.
+      # macOS attaches via `attach-macos` once its runner finishes so the rest of the release is never blocked.
       - name: Collect the downloads
         shell: bash # with pipefail: a missing file stops the release
         run: |
           cp packaging/install.sh packaging/install.ps1 docker/compose.yml release/
           cd release
-          sha256sum Tantalar-mac.dmg Tantalar-windows.exe tantalar-linux-x64.tar.gz tantalar-linux-arm64.tar.gz \
+          sha256sum Tantalar-windows.exe tantalar-linux-x64.tar.gz tantalar-linux-arm64.tar.gz \
             install.sh install.ps1 compose.yml | tee SHA256SUMS
       - uses: actions/setup-node@v4
         with:
@@ -295,6 +325,60 @@ jobs:
     if: needs.version.outputs.latest == 'true'
     uses: ./.github/workflows/website.yml
     secrets: inherit
+
+  # Attaches Tantalar-mac.dmg and re-signs update.json + SHA256SUMS after the rest of the release is live.
+  attach-macos:
+    needs: [version, publish, announce, packages-macos]
+    runs-on: ubuntu-24.04
+    environment: release-signing
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-macos
+          path: release
+      - name: Download published release files
+        shell: bash
+        run: |
+          for file in Tantalar-windows.exe tantalar-linux-x64.tar.gz tantalar-linux-arm64.tar.gz install.sh install.ps1 compose.yml; do
+            gh release download "$GITHUB_REF_NAME" --pattern "$file" --dir release
+          done
+      - name: Update SHA256SUMS with macOS
+        shell: bash
+        run: |
+          cd release
+          sha256sum Tantalar-mac.dmg Tantalar-windows.exe tantalar-linux-x64.tar.gz tantalar-linux-arm64.tar.gz \
+            install.sh install.ps1 compose.yml | tee SHA256SUMS
+      - name: Re-sign the release file with macOS included
+        env:
+          TANTALAR_IMAGE_DIGEST: ${{ needs.publish.outputs.digest }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: node scripts/update-feed.mjs release --key-env RELEASE_SIGNING_KEY
+      - run: node scripts/update-feed.mjs release --verify
+      - name: Upload macOS package and updated metadata
+        run: |
+          cd release
+          gh release upload "$GITHUB_REF_NAME" --clobber Tantalar-mac.dmg
+          gh release upload "$GITHUB_REF_NAME" --clobber SHA256SUMS update.json
+      - name: Verify uploaded macOS download
+        shell: bash
+        run: |
+          expected="$(cd release && awk '$2 == "Tantalar-mac.dmg" { print $1 }' SHA256SUMS)"
+          test -n "$expected"
+          url="https://github.com/tantalarapp/tantalar/releases/download/$GITHUB_REF_NAME/Tantalar-mac.dmg"
+          found="$(curl -fsSL --retry 5 --retry-all-errors "$url" | sha256sum | cut -d' ' -f1)"
+          test "$found" = "$expected"
 
   # Run separately so a registry outage does not block the website or downloads.
   docker-hub:

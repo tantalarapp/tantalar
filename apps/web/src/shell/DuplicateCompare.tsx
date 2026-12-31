@@ -8,6 +8,7 @@
  * The server decides what is safe. It refuses, with a 409, a pair that would
  * remove the primary file of a title; the message shows next to the buttons.
  */
+import { CodecTag } from "../components/CodecTag";
 import { codecLabel, REMUX_LABEL } from "../state-label";
 import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -236,7 +237,7 @@ function CompareFile({ group, file, other, showFolder, fullName, keep, onChoose 
     <span className="duplicate-compare__facts">
       <span data-changed={file.quality !== other.quality || undefined}><span>Quality</span><span>{file.quality && file.quality !== "unknown" ? file.quality : "Unknown"}</span></span>
       {/* Both cards keep the same rows, so a codec that only one file has shows on both. */}
-      {codec || otherCodec ? <span data-changed={codec !== otherCodec || undefined}><span>Codec</span><span>{codec ?? "Unknown"}</span></span> : null}
+      {codec || otherCodec ? <span data-changed={codec !== otherCodec || undefined}><span>Codec</span><span>{codec ? <CodecTag value={file.videoCodec} /> : "Unknown"}</span></span> : null}
       {file.bluRayRemux || other.bluRayRemux ? <span data-changed={!file.bluRayRemux !== !other.bluRayRemux || undefined}><span>Release type</span><span>{file.bluRayRemux ? REMUX_LABEL : "No label"}</span></span> : null}
       <span data-changed={file.sizeBytes !== other.sizeBytes || undefined}><span>Size</span><span>{sizeLabel(file.sizeBytes, other.sizeBytes)}</span></span>
       {showFolder ? <span data-changed data-stacked><span>Folder</span><span translate={folder === "" ? undefined : "no"}>{folderText(file.path)}</span></span> : null}

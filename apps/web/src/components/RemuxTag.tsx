@@ -12,10 +12,10 @@ export interface RemuxLabelled { readonly bluRayRemux?: boolean }
 const FILTER_ID = "bluRayRemux";
 const FILTER_LABEL = "Release type";
 
-/** Nothing without the label. `quiet` is the outline of the HDR tag, for Media. */
-export function RemuxTag({ value, quiet = false }: { readonly value?: boolean; readonly quiet?: boolean }) {
+/** Nothing without the label. */
+export function RemuxTag({ value }: { readonly value?: boolean }) {
   return value === true
-    ? <span className={quiet ? "tantalar-hdr-tag" : "tantalar-metadata-tag"} data-kind="remux" title="The release or file name says Blu-ray Remux">{REMUX_LABEL}</span>
+    ? <span className="tantalar-metadata-tag" data-kind="remux" title="The release or file name says Blu-ray Remux">{REMUX_LABEL}</span>
     : null;
 }
 

@@ -18,9 +18,27 @@ export function labelKind(field: string): "type" | "quality" | "state" | "codec"
 /** The one name of this label. A filter sends the value "true". */
 export const REMUX_LABEL = "Blu-ray Remux";
 
+export type CodecName = "hevc" | "h264" | "av1" | "vp9" | "vp8";
+
+const CODEC_LABELS: Readonly<Record<CodecName, string>> = { hevc: "HEVC", h264: "H.264", av1: "AV1", vp9: "VP9", vp8: "VP8" };
+
+/** Each spelling without its separators. x265 and x264 are encoders of HEVC and H.264. */
+const CODEC_ALIASES: Readonly<Record<string, CodecName>> = {
+  hevc: "hevc", h265: "hevc", x265: "hevc", hvc1: "hevc", hev1: "hevc",
+  h264: "h264", x264: "h264", avc: "h264", avc1: "h264",
+  av1: "av1", av01: "av1", vp9: "vp9", vp09: "vp9", vp8: "vp8", vp08: "vp8",
+};
+
+/** The one name of a video codec for every spelling of it, or undefined for another value, such as "unknown". */
+export function codecName(value: unknown): CodecName | undefined {
+  const key = String(value ?? "").toLowerCase().replace(/[\s._-]+/g, "");
+  return Object.hasOwn(CODEC_ALIASES, key) ? CODEC_ALIASES[key] : undefined;
+}
+
 /** Short name of a video codec, or null for a value without one, such as "unknown". */
 export function codecLabel(value: unknown): string | null {
-  return ({ hevc: "HEVC", h264: "H.264", av1: "AV1", vp9: "VP9", vp8: "VP8" } as Record<string, string>)[String(value ?? "")] ?? null;
+  const name = codecName(value);
+  return name ? CODEC_LABELS[name] : null;
 }
 
 /** Display aliases only. Queries and actions continue to use the original value. */

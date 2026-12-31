@@ -3,7 +3,7 @@
  * with audio, subtitle, quality and version selection; seek with resume reporting; autoplay next episode from the
  * library's series ordering; accessible keyboard controls and live regions.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Text, Title } from "@mantine/core";
 import { IconChevronLeft } from "symbols-react";
@@ -28,6 +28,7 @@ import { useMediaLists } from "../media/MediaLists";
 import { nextInPlaylist, previousInPlaylist } from "../media/lists";
 import { chunks, playlistBlock, useLookups } from "../media/lookups";
 import { keepVersion, replacePlayer } from "../player/return";
+import { CodecTag, factLine, versionDetail } from "../components/CodecTag";
 import { codecLabel, REMUX_LABEL } from "../state-label";
 
 const SEEK_PREVIEW_POLL_MS = 3_000;
@@ -911,7 +912,8 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
   const sourceCodec = probedCodec && probedCodec !== "unknown" ? probedCodec : currentVersion?.videoCodec;
   // A title with one file has no list of versions, so its label is on the open file.
   const remux = negotiation?.versions?.length ? remuxVersion(currentVersion) : item?.bluRayRemux === true;
-  const versionLabel = (version: PlaybackVersion, codec = true) => [version.profileName, version.quality, codec ? codecLabel(version.videoCodec) : null, remuxVersion(version) ? REMUX_LABEL : null].filter(Boolean).join(" · ");
+  const versionFacts = (version: PlaybackVersion, codec: ReactNode) => [version.profileName, version.quality, codec, remuxVersion(version) ? REMUX_LABEL : null].filter(Boolean);
+  const codecTag = (version: PlaybackVersion) => codecLabel(version.videoCodec) ? <CodecTag value={version.videoCodec} /> : null;
   const audioLabel = (track: AudioTrack, index: number) => `Track ${index + 1} · ${languageLabel(track.lang)} · ${track.codec.toUpperCase()}${track.default ? " · Default" : ""}`;
   const hlsDecision = decision?.mode === "hls" ? decision : undefined;
   const actualEncoder = startedEncoder ?? hlsDecision?.videoEncoder;
@@ -955,8 +957,9 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
   const autoConvertsHdrToSdr = hdrSourceAt2160 && Boolean(hlsDecision && !copied) && hdrScreen();
   const settings: PlayerSetting[] = [
     ...(negotiation?.versions && negotiation.versions.length > 1 ? [{
-      id: "version", label: "Version", value: negotiation.versionId ?? "",  valueLabel: currentVersion ? versionLabel(currentVersion) : "Default",
-      disabled: switching, options: negotiation.versions.map(version => ({ value: version.id, label: `${versionLabel(version, !namesCodec(version))}${version.directPlay ? "" : " · Converted"}`, detail: version.detail })),
+      id: "version", label: "Version", value: negotiation.versionId ?? "",  valueLabel: currentVersion ? versionFacts(currentVersion, codecLabel(currentVersion.videoCodec)).join(" · ") : "Default",
+      valueContent: currentVersion ? factLine(versionFacts(currentVersion, codecTag(currentVersion))) : undefined,
+      disabled: switching, options: negotiation.versions.map(version => ({ value: version.id, label: factLine([...versionFacts(version, namesCodec(version) ? null : codecTag(version)), version.directPlay ? null : "Converted"]), detail: version.detail ? versionDetail(version.detail) : undefined })),
       onSelect: (id: string) => { if (!switching && id !== negotiation.versionId) void switchPlayback(id); },
     }] : []),
     { id: "audio", label: "Audio", value: selectedAudio ? String(selectedAudio.streamIndex) : "", valueLabel: selectedAudio ? `${languageLabel(selectedAudio.lang)} · ${selectedAudio.codec.toUpperCase()}` : "Default",
@@ -1024,8 +1027,8 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
     { label: "Version", value: currentVersion?.profileName ?? "Default" },
     { label: "Resolution", value: videoSize || (plannedSize ? `${plannedSize[1]} × ${plannedSize[2]}`
       : hlsDecision && actualHeight ? `${actualHeight}p` : currentVersion?.quality || (sourceHeight ? `${sourceHeight}p` : "Unavailable")) },
-    { label: "Source", value: [...(remux ? [REMUX_LABEL] : []), ...[sourceCodec, selectedAudio?.codec ?? negotiation?.mediaInfo?.audioCodec]
-      .map(codec => codecLabel(codec) ?? codec?.toUpperCase() ?? "Unknown")].join(" · ") },
+    { label: "Source", value: factLine([remux ? REMUX_LABEL : null, codecLabel(sourceCodec) ? <CodecTag value={sourceCodec} /> : sourceCodec?.toUpperCase() ?? "Unknown",
+      (selectedAudio?.codec ?? negotiation?.mediaInfo?.audioCodec)?.toUpperCase() ?? "Unknown"]) },
     ...(hdrSource && decision ? [{ label: "Dynamic range", value: hdrPicture ? hdrSource : `SDR, from ${hdrSource}` }] : []),
   ];
   const codecs = useMemo(() => probeBrowserCodecs(), []);
@@ -1050,7 +1053,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
       ...(limit ? [{ label: "Video limit", value: limit }] : []),
       { label: "Viewport", value: video ? `${video.clientWidth} × ${video.clientHeight} · ${window.devicePixelRatio || 1}×` : "None" },
       ...(engine?.recoveries ? [{ label: "Stream recoveries", value: String(engine.recoveries) }] : []),
-      { label: "Browser video", value: codecs.video.join(", ") },
+      { label: "Browser video", value: <span className="tantalar-file-tags">{codecs.video.map(codec => <CodecTag key={codec} value={codec} />)}</span> },
       { label: "Browser audio", value: codecs.audio.join(", ") },
     ];
   };
@@ -1104,7 +1107,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
               {item?.episode || item?.kind === "movie" ? <Text className="tantalar-player__summary">
                 {[item.episode ? `${item.episode.episodeKey} · ${item.episode.title}` : null, movieSummary(item)].filter(Boolean).join(" · ")}
               </Text> : null}
-              {hdrPicture ? <span className="tantalar-hdr-tag">HDR</span> : null}
+              {hdrPicture ? <span className="tantalar-metadata-tag">HDR</span> : null}
             </div> : null}
           </div>
         </>}>

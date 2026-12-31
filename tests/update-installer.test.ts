@@ -98,6 +98,14 @@ describe("where the button works", () => {
     chmodSync(join(base, "Applications"), 0o700);
   });
 
+  it("explains when the macOS package is still building for a newly published release", async () => {
+    const installer = create("mac");
+    const withoutMac = { ...release, files: { "Tantalar-windows.exe": release.files["Tantalar-windows.exe"]! } };
+    expect(await installer.blocked(withoutMac)).toBe("The macOS download for this release is still building. Check again in a few minutes.");
+    await expect(installer.start(withoutMac)).rejects.toThrow("still building");
+    expect(await installer.blocked(release)).toBeNull();
+  });
+
   it("needs the update units on Linux", async () => {
     expect(await create("linux", "1.0.0", { env: { TANTALAR_UPDATE_STATUS: undefined } }).blocked()).toContain("no update service");
     const bin = join(base, "bin");

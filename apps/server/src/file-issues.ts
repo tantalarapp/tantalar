@@ -22,6 +22,8 @@ import { duplicateGroups } from "./duplicate-evidence.js";
 export type FileIssueKind = "duplicate" | "misplaced" | "name";
 /** duplicateGroup is an opaque ID that all files of one suspected duplicate group share. */
 export interface FileIssue { fileId: string; source: string; destination: string; issues: FileIssueKind[]; duplicateGroup?: string; error?: string }
+/** The part of the issue list that a person looks at. It covers all pages. */
+export interface FileIssueFilter { issue?: FileIssueKind; duplicateGroup?: string; search?: string }
 interface Scheme { name: string; episodeTemplate: string; movieTemplate: string }
 type SeriesRecord = { name?: string; year?: number; episodes?: Array<{ episodeKey: string; title?: string | null }> };
 type MovieRecord = { title?: string; year?: number };
@@ -37,7 +39,7 @@ const IMPORT_ONLY = /\{(?:codec|language|group|edition)\}/;
 const CHUNK = 500;
 
 const fail = (message: string, statusCode: number) => Object.assign(new Error(message), { statusCode });
-const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+export const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Same rules as renderFor and renderTemplate in plugins/library/src/plugin.ts. */
 function render(req: Record<string, unknown>, scheme: Scheme): string {
@@ -153,6 +155,15 @@ export async function fileIssues(db: Kysely<Db>, container: ServiceContainer, li
   return items.sort((a, b) => compare(a.source, b.source) || compare(a.fileId, b.fileId));
 }
 
+export function filterIssues(all: readonly FileIssue[], filter: FileIssueFilter): FileIssue[] {
+  const search = filter.search?.trim().toLowerCase();
+  return all.filter(item => (!filter.issue || item.issues.includes(filter.issue)) && (!filter.duplicateGroup || item.duplicateGroup === filter.duplicateGroup)
+    && (!search || item.source.toLowerCase().includes(search) || item.destination.toLowerCase().includes(search)));
+}
+
+/** A rename can fix this file. Suspected duplicates and files with an error need a person. */
+export const canFixIssue = (item: FileIssue): boolean => !item.error && !item.issues.includes("duplicate") && item.source !== item.destination;
+
 const Query = Type.Object({
   libraryId: Type.String({ minLength: 1, maxLength: 200 }),
   scheme: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
@@ -174,13 +185,10 @@ export function registerFileIssueRoutes(app: FastifyInstance, deps: { db: Kysely
     catch (error) { return reply.code((error as { statusCode?: number }).statusCode ?? 500).send({ error: safeJobError(error) }); }
     const counts = { duplicate: 0, misplaced: 0, name: 0 };
     for (const item of all) for (const issue of item.issues) counts[issue]++;
-    const search = query.search?.trim().toLowerCase();
     const field = query.sort ?? "source", direction = query.dir === "desc" ? -1 : 1;
-    const matched = all
-      .filter(item => (!query.issue || item.issues.includes(query.issue)) && (!query.duplicateGroup || item.duplicateGroup === query.duplicateGroup)
-        && (!search || item.source.toLowerCase().includes(search) || item.destination.toLowerCase().includes(search)))
+    const matched = filterIssues(all, query)
       .sort((a, b) => direction * compare(a[field], b[field]) || compare(a.fileId, b.fileId));
     const pageSize = query.pageSize ?? 25, start = ((query.page ?? 1) - 1) * pageSize;
-    return { items: matched.slice(start, start + pageSize), total: matched.length, counts };
+    return { items: matched.slice(start, start + pageSize), total: matched.length, fixable: matched.filter(canFixIssue).length, counts };
   });
 }

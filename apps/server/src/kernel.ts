@@ -70,7 +70,7 @@ import { SystemLoadMonitor, parseSystemLoadEvent } from "./system-load.js";
 import { primaryDownloadDisk, readDownloadDisk } from "./ops-routes.js";
 import { FAILED_RECHECK_MS, hasDownloadSyncWork, QueueJobOwners, reportLostDownload, syncDownloadJobs, type ImportHandoff } from "./download-manager.js";
 import { getStrictVerification } from "./import-verification.js";
-import { autoSearchManaged, hasAutomaticIndexer, normalizeQualityProfile, runAutomaticAcquisition } from "./acquisition/managed-search.js";
+import { autoSearchManaged, DEFERRED_REASON, hasAutomaticIndexer, normalizeQualityProfile, runAutomaticAcquisition } from "./acquisition/managed-search.js";
 import { candidateMatchesExisting, FilmListService } from "./film-lists.js";
 import { MediaSegmentStore } from "./media-segments.js";
 import { SeekPreviewService } from "./seek-previews.js";
@@ -323,6 +323,11 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
           if (operation === "resolve-download") {
             const { indexerId, url, title } = payload as { indexerId: string; url: string; title: string };
             return indexerSettings.resolveDownload(indexerId, url, title);
+          }
+          if (operation === "unsuccessful") {
+            const { repeatKey, indexerIds } = payload as { repeatKey: string; indexerIds: string[] };
+            await indexerSettings.unsuccessful(repeatKey, indexerIds);
+            return {};
           }
           if (operation === "status") {
             const indexers = (await indexerSettings.list()).filter(indexer => indexer.enabled);
@@ -1158,7 +1163,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
       if (!movieId) throw new Error("managed movies provider returned no movieId");
       await acquireReturnedFiles(db, container, "movie", movieId, result);
       if (searchOnAdd && await hasAutomaticIndexer(container)) {
-        await autoSearchManaged(container, releaseDecisions, downloadJobs, bus, qualitySettings, "movie", movieId).catch(() => undefined);
+        await autoSearchManaged(container, releaseDecisions, downloadJobs, bus, qualitySettings, "movie", movieId, {}, { progress: documents }).catch(() => undefined);
       }
       return { id: movieId };
     },
@@ -1799,8 +1804,9 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     idle: async () => !queueOwners.hasImportFailure && !queueOwners.mustForgetImported(container) && !await hasDownloadSyncWork(downloadJobs, performance.now() - lastDownloadSync < FAILED_RECHECK_MS) });
   await scheduler.declareJob("core", "wanted-search", "every 15m", async ({ runId }) => {
     if (!await hasAutomaticIndexer(container)) return { state: "skipped", outcome: "No indexer allows automatic search." };
-    const result = await runAutomaticAcquisition(container, releaseDecisions, downloadJobs, bus, 20, runId, qualitySettings, documents);
-    return { state: result.failed ? "partial" : result.eligible ? "succeeded" : "skipped", outcome: `${result.searched} searched, ${result.grabbed} grabbed, ${result.skipped} skipped, ${result.failed} failed.`, counts: result };
+    const { deferred, ...result } = await runAutomaticAcquisition(container, releaseDecisions, downloadJobs, bus, 20, runId, qualitySettings, documents);
+    return { state: result.failed ? "partial" : result.eligible ? "succeeded" : "skipped", outcome: `${result.searched} searched, ${result.grabbed} grabbed, ${result.skipped} skipped, ${result.failed} failed.`, counts: result,
+      ...(deferred ? { reasons: [DEFERRED_REASON] } : {}) };
   }, { name: "Missing media search", scope: "Monitored movies and episodes", resource: "acquisition-search" });
   await scheduler.declareJob("core", "upgrade-search", "every 6h", ({ runId }) => runUpgradeSearch(db, container, downloadJobs, releaseDecisions, bus, qualitySettings, runId),
     { name: "Quality upgrade search", scope: "Installed, monitored movies and episodes", resource: "acquisition-search" });

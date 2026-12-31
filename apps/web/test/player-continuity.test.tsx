@@ -104,7 +104,7 @@ describe("a film with two files of the same version", () => {
     render(wrap(<Routed />));
     await opened("copy-a");
     const options = openVersions();
-    expect(options.map(option => option.textContent)).toEqual(["Default · 1080p MP4 · H264", "Default · 1080p MKV · HEVC"]);
+    expect(options.map(option => option.textContent)).toEqual(["Default · 1080p MP4 · H.264", "Default · 1080p MKV · HEVC"]);
     fireEvent.click(options[1]!);
     await opened("copy-b");
     expect(parseHash(window.location.hash)).toEqual({ name: "player", fileId: "film", versionId: "copy-b", ...(query === "?playlist=p1" ? { playlistId: "p1" } : {}) });

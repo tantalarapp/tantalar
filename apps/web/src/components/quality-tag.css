@@ -1,38 +1,90 @@
-/* Keep the label in the theme text colour. Only the border and fill indicate the tier. */
-.tantalar-quality-tag { white-space: nowrap; font-variant-numeric: tabular-nums; }
+/*
+ * The one look of every tag: a soft tint of its own colour, without a border. A tag names its value,
+ * so the colour is never the only cue. A page sets `--tag-hue` at most, and never the shape.
+ */
+:root,
+/* Artwork and the player are dark in every theme. */
+:is(.tantalar-title__heading, .tantalar-player__surface) {
+  --tag-uhd: #c4ed61;
+  --tag-fhd: #74dded;
+  --tag-hd: #bba4ff;
+  --tag-sd: #e8d27c;
+  --tag-hevc: #ff91bd;
+  --tag-h264: #ffad78;
+  --tag-av1: #5ddbc0;
+  --tag-vp9: #8fb8ff;
+  --tag-vp8: #e39ff2;
+}
+:root {
+  --tag-base: #101219;
+  --tag-dimmed: color-mix(in srgb, var(--tantalar-color-text-dimmed, #a3a8b3) 82%, var(--tantalar-color-text, #f2f4ee));
+  --tag-neutral: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 50%, var(--tag-dimmed));
+  --tag-primary: var(--tantalar-color-primary, #c4f000);
+  --tag-success: var(--tantalar-color-success, #4fd394);
+  --tag-warning: var(--tantalar-color-warning, #ffb547);
+  --tag-danger: color-mix(in srgb, var(--tantalar-color-danger, #ff6f6a) 82%, var(--tantalar-color-text, #f2f4ee));
+}
+/* The same hues, dark enough to read on a light tint. */
+:root[data-mantine-color-scheme="light"] {
+  --tag-base: var(--tantalar-color-bg, #fff);
+  --tag-uhd: #465d00;
+  --tag-fhd: #07596a;
+  --tag-hd: #5b34b8;
+  --tag-sd: #6b5200;
+  --tag-hevc: #a01c58;
+  --tag-h264: #8f3d08;
+  --tag-av1: #07614f;
+  --tag-vp9: #1f4fa8;
+  --tag-vp8: #7d2a94;
+  --tag-primary: color-mix(in srgb, var(--tantalar-color-primary) 78%, var(--tantalar-color-text));
+  --tag-success: color-mix(in srgb, var(--tantalar-color-success) 72%, var(--tantalar-color-text));
+  --tag-warning: color-mix(in srgb, var(--tantalar-color-warning) 55%, var(--tantalar-color-text));
+  --tag-danger: color-mix(in srgb, var(--tantalar-color-danger) 78%, var(--tantalar-color-text));
+}
+:is(.tantalar-title__heading, .tantalar-player__surface) {
+  --tag-base: #101219;
+  --tag-neutral: color-mix(in srgb, var(--tantalar-color-media-text, #f2f4ee) 84%, var(--tag-base));
+}
 
-:is(.tantalar-metadata-tag, .tantalar-explorer__label-button)[data-tier="uhd"] {
-  border-color: color-mix(in srgb, var(--tantalar-color-primary, #c4f000) 62%, var(--tantalar-color-border, #2d3039));
-  background: color-mix(in srgb, var(--tantalar-color-primary, #c4f000) 16%, var(--tantalar-color-surface-raised, #1f222b));
+.tantalar-metadata-tag, .tantalar-explorer__label-button {
+  --tag-hue: var(--tag-neutral);
+  display: inline-flex; align-items: center; max-width: 100%; padding: 0 8px; border: 0; border-radius: 5px;
+  background: color-mix(in srgb, var(--tag-hue) 13%, var(--tag-base)); color: var(--tag-hue);
+  font: inherit; font-size: calc(var(--tantalar-font-size-base, 15px) * 12 / 15); font-weight: 600; line-height: 22px;
+  font-variant-numeric: tabular-nums; text-align: start; text-decoration: none; overflow-wrap: anywhere;
 }
-:is(.tantalar-metadata-tag, .tantalar-explorer__label-button)[data-tier="fhd"] {
-  border-color: color-mix(in srgb, var(--mantine-color-cyan-6) 58%, var(--tantalar-color-border));
-  background: color-mix(in srgb, var(--mantine-color-cyan-6) 14%, var(--tantalar-color-surface-raised));
-}
-:is(.tantalar-metadata-tag, .tantalar-explorer__label-button)[data-tier="hd"] {
-  border-color: color-mix(in srgb, var(--mantine-color-violet-5) 52%, var(--tantalar-color-border));
-  background: color-mix(in srgb, var(--mantine-color-violet-5) 14%, var(--tantalar-color-surface-raised));
-}
-:is(.tantalar-metadata-tag, .tantalar-explorer__label-button)[data-tier="sd"] {
-  border-color: color-mix(in srgb, var(--tantalar-color-warning, #ffb547) 45%, var(--tantalar-color-border, #2d3039));
-  background: color-mix(in srgb, var(--tantalar-color-warning, #ffb547) 8%, var(--tantalar-color-surface-raised, #1f222b));
-}
-:is(.tantalar-metadata-tag, .tantalar-explorer__label-button)[data-tier="unknown"] {
-  border-style: dashed;
-  color: var(--tantalar-color-text-dimmed, #a3a8b3);
-  background: transparent;
-}
+@media (max-width: 35.99em) { .tantalar-metadata-tag, .tantalar-explorer__label-button { padding-inline: 6px; } }
+.tantalar-explorer__label-button { cursor: pointer; transition: background-color 150ms ease; }
+@media (hover: hover) { .tantalar-explorer__label-button:hover { background: color-mix(in srgb, var(--tag-hue) 19%, var(--tag-base)); } }
+.tantalar-explorer__label-button:active { background: color-mix(in srgb, var(--tag-hue) 24%, var(--tag-base)); }
+.tantalar-explorer__label-button:focus-visible { outline: 2px solid var(--tantalar-color-primary, #c4f000); outline-offset: 2px; }
+/* Forced colours remove the tint, so the edge of a tag needs a line. */
+@media (forced-colors: active) { .tantalar-metadata-tag, .tantalar-explorer__label-button { border: 1px solid; } }
 
-/* A target is a goal, not a file: outline only, so it never reads as one more file resolution. */
-.tantalar-quality-tag[data-role="target"] { background: transparent; }
+/* A short value never breaks. */
+:is([data-tier], [data-codec], [data-kind="remux"]):is(.tantalar-metadata-tag, .tantalar-explorer__label-button) { white-space: nowrap; }
 
-/* A quiet outline in the colour of the text beside it: on a title page, in the Versions menu and in the player. */
-.tantalar-hdr-tag {
-  display: inline-block; flex-shrink: 0; padding: 0 5px; border: 1px solid color-mix(in srgb, currentColor 55%, transparent);
-  border-radius: 4px; font-size: 11px; font-weight: 600; line-height: 16px; vertical-align: 1px; white-space: nowrap;
-}
-/* The space is after each tag, so a tag that wraps starts on the line of the text above it. */
-:is(.tantalar-title__meta, .tantalar-media-episode__meta, .tantalar-download-title, .mantine-Menu-item) .tantalar-hdr-tag { margin: 2px 2px 2px 0; }
+[data-tier="uhd"] { --tag-hue: var(--tag-uhd); }
+[data-tier="fhd"] { --tag-hue: var(--tag-fhd); }
+[data-tier="hd"] { --tag-hue: var(--tag-hd); }
+[data-tier="sd"] { --tag-hue: var(--tag-sd); }
+[data-tier="unknown"] { --tag-hue: var(--tag-dimmed); }
+/* One colour for each video codec, the same on every screen, and never the colour of a quality. */
+[data-codec="hevc"] { --tag-hue: var(--tag-hevc); }
+[data-codec="h264"] { --tag-hue: var(--tag-h264); }
+[data-codec="av1"] { --tag-hue: var(--tag-av1); }
+[data-codec="vp9"] { --tag-hue: var(--tag-vp9); }
+[data-codec="vp8"] { --tag-hue: var(--tag-vp8); }
+.tantalar-metadata-tag[data-tone="primary"] { --tag-hue: var(--tag-primary); }
+.tantalar-metadata-tag[data-tone="success"] { --tag-hue: var(--tag-success); }
+.tantalar-metadata-tag[data-tone="warning"] { --tag-hue: var(--tag-warning); }
+.tantalar-metadata-tag:is([data-tone="danger"], [data-tone="error"]) { --tag-hue: var(--tag-danger); }
+
+/* A target is a goal, not a file: an outline without the tint, so it never reads as one more file. */
+.tantalar-quality-tag[data-role="target"] { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tag-hue) 45%, transparent); }
+
+/* In a line of text, the space after each tag keeps a tag that wraps at the start of its line. */
+:is(.tantalar-title__meta, .tantalar-media-episode__meta, .tantalar-download-title, .mantine-Menu-item) .tantalar-metadata-tag { margin: 2px 2px 2px 0; }
 
 /* The tags of one file share the first column of its row. */
 .tantalar-file-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; }

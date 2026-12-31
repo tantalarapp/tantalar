@@ -13,7 +13,7 @@
  */
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { normalizeIpAddress } from "@tantalar/config";
-import { seriesOfItemKey, trackInLanguage, type PlaybackNegotiation, type PlaybackVersion, type VideoCodecName } from "@tantalar/contracts";
+import { seriesOfItemKey, trackInLanguage, type PlaybackNegotiation, type PlaybackVersion, type FileVideoCodecName } from "@tantalar/contracts";
 import { searchLibrary } from "./library-search.js";
 import { homeDiscovery, libraryTitles, representative, titleCard } from "./home-discovery.js";
 import { relatedTitles } from "./related-titles.js";
@@ -42,7 +42,7 @@ export interface ServingDeps {
   probeDetail?: (fileId: string) => MediaProbeDetail | undefined;
   versionNames?: () => Promise<Record<string, string>>;
   /** The known video formats of catalog files: measured, or else from the file name. */
-  videoCodecs?: (fileIds: readonly string[]) => Promise<ReadonlyMap<string, VideoCodecName>>;
+  videoCodecs?: (fileIds: readonly string[]) => Promise<ReadonlyMap<string, FileVideoCodecName>>;
   /** The catalog files that come from a Blu-ray remux, from the release name of the import or else from the file name. */
   bluRayRemuxes?: (fileIds: readonly string[]) => Promise<ReadonlySet<string>>;
   enrichItems?: ReturnType<typeof createMovieMetadataService>["enrichItems"];

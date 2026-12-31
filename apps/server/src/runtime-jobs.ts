@@ -33,10 +33,10 @@ export async function registerLibraryJobs(scheduler: Scheduler, library: Library
     const libraries = await library.list();
     for (const lib of libraries) {
       const owner = `core.library.${lib.id}`;
-      await scheduler.declareJob(owner, "rename", "every 24h", ({ runId, input }) => {
+      await scheduler.declareJob(owner, "rename", "every 24h", ({ runId, input, progress }) => {
         const ids = input?.fileIds;
         if (ids !== undefined && (!Array.isArray(ids) || !ids.every(id => typeof id === "string"))) throw new Error("Invalid rename selection.");
-        return maintenance.run(lib.id, "rename", runId, typeof input?.planToken === "string" ? input.planToken : undefined, ids);
+        return maintenance.run(lib.id, "rename", runId, typeof input?.planToken === "string" ? input.planToken : undefined, ids, progress);
       }, { name: "Rename files", scope: lib.name, enabled: false, manualOnly: true, resource: `library:${lib.id}` });
       // Off by default. Only the library's rename settings turn it on or change its time.
       await scheduler.declareJob(owner, AUTO_RENAME_JOB, "daily 04:00", ({ runId }) => maintenance.autoRename(lib.id, runId),

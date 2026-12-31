@@ -6,13 +6,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, CopyButton, Skeleton, Switch, Text } from "@mantine/core";
-import { IconCheckmark, IconCheckmarkCircle, IconExclamationmarkTriangle, IconSquareOnSquare, IconXmark, IconXmarkCircle } from "symbols-react";
+import { IconArrowUpCircleFill, IconCheckmark, IconCheckmarkCircle, IconExclamationmarkTriangle, IconSquareOnSquare, IconXmark, IconXmarkCircle } from "symbols-react";
 import type { AvailableUpdate, InstallHistoryEntry, ReleaseHistoryEntry, ReleaseNotes, UpdateHistory, UpdateStatus } from "@tantalar/contracts";
 import { api } from "../api";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Disclosure } from "../components/Disclosure";
 import { SegmentedButtonGroup } from "../components/SegmentedSwitch";
+import { StatusMark } from "../components/StatusIndicator";
 import { formatDateTime, formatShortDate } from "../date";
 import { show } from "../notifications";
 import {
@@ -174,10 +175,6 @@ export function UpdatesPage({ onUpdated = () => window.location.reload() }: { on
   );
 }
 
-function StatusLamp({ tone }: { tone: "ready" | "available" | "warning" | "error" | "live" }) {
-  return <span className="updates-lamp" data-tone={tone} aria-hidden="true" />;
-}
-
 function StatusHero({
   status,
   nightly,
@@ -194,7 +191,7 @@ function StatusHero({
     : available ? `Tantalar ${available.label} is available`
       : check.error ? "Could not check for updates"
         : check.lastCheckedAt ? "Tantalar is up to date" : "Not checked for updates yet";
-  const tone = available ? "available" : check.error ? "warning" : "ready";
+  const tone = nightly || available ? "info" : check.error ? "warning" : check.lastCheckedAt ? "success" : "unknown";
   const lastLabel = lastResult
     ? available?.notes.find((notes) => notes.version === lastResult.version)?.label
       ?? (lastResult.version === current.version ? current.label : lastResult.version)
@@ -204,7 +201,7 @@ function StatusHero({
     <section className="updates-card updates-hero" data-available={available ? true : undefined} aria-labelledby="updates-version-heading">
       <div className="updates-card__head updates-head">
         <div className="updates-head__title">
-          <StatusLamp tone={tone} />
+          <StatusMark tone={tone} />
           <h2 id="updates-version-heading">{heading}</h2>
         </div>
         {nightly ? null : (
@@ -595,7 +592,7 @@ function UpdateProgressView({
       <section className="updates-card updates-live" aria-labelledby="updates-progress-heading">
         <div className="updates-card__head updates-live__head">
           <div className="updates-head__title">
-            <StatusLamp tone={late ? "warning" : "live"} />
+            <StatusMark tone={late ? "warning" : "active"} />
             <h2 id="updates-progress-heading">
               {late ? "The update takes longer than normal" : `Updating to ${label}`}
             </h2>
@@ -969,10 +966,10 @@ function ReleaseHistory({
                   <div className="updates-release__head">
                     <div className="updates-release__identity">
                       <h3>{release.url ? <Link href={release.url}>{release.label}</Link> : release.label}</h3>
-                      {isAvailable ? <span className="updates-badge updates-badge--available">Available</span> : null}
-                      {isInstalled ? <span className="updates-badge updates-badge--installed">Installed</span> : null}
+                      {isAvailable ? <span className="tantalar-metadata-tag updates-available">Available</span> : null}
+                      {isInstalled ? <span className="tantalar-metadata-tag" data-tone="primary">Installed</span> : null}
                       {release.version !== release.label && release.label !== release.version.replace("-", " ") ? (
-                        <code className="updates-changelog__tag">{release.version}</code>
+                        <span className="tantalar-metadata-tag">{release.version}</span>
                       ) : null}
                     </div>
                     {release.day ? (
@@ -1028,8 +1025,8 @@ function InstallHistory({ installs, currentVersion }: { installs: readonly Insta
                   <strong className={install.error ? "updates-failed" : undefined}>
                     {install.label}{install.error ? " did not install" : null}
                   </strong>
-                  {isCurrent ? <span className="updates-badge updates-badge--installed">Current</span> : null}
-                  {install.error ? <span className="updates-badge updates-badge--failed">Failed</span> : null}
+                  {isCurrent ? <span className="tantalar-metadata-tag" data-tone="primary">Current</span> : null}
+                  {install.error ? <span className="tantalar-metadata-tag" data-tone="danger">Failed</span> : null}
                 </div>
                 {install.error ? <span className="updates-install__detail">{install.error}</span>
                   : install.from ? <span className="updates-install__transition">Replaced {install.from.label}</span> : null}
@@ -1055,13 +1052,17 @@ function InstallHistory({ installs, currentVersion }: { installs: readonly Insta
   );
 }
 
-/** One quiet line on the Overview. An update is not a fault, so it stays out of the health status. */
-export function UpdateLine() {
+/** The action in the Overview heading. An update is not a fault, so it stays out of the health status. */
+export function UpdateNotice() {
   const available = useUpdates().data?.available;
   if (!available) return null;
   return (
-    <p className="updates-line" data-testid="update-line">
-      Tantalar {available.label} is available. <a className="updates-link" href={UPDATES_HREF}>See what changes</a>
-    </p>
+    <a className="update-notice" data-testid="update-notice" href={UPDATES_HREF} title={`See what changes in Tantalar ${available.label}`}>
+      <IconArrowUpCircleFill className="update-notice__icon" aria-hidden="true" />
+      <span className="update-notice__copy">
+        <span className="update-notice__title">Update available</span>{" "}
+        <span className="update-notice__detail"><span>{available.label}</span> <span className="update-notice__notes">Release notes</span></span>
+      </span>
+    </a>
   );
 }

@@ -138,7 +138,7 @@ describe("Blu-ray Remux only", () => {
     const pane = within(await screen.findByRole("dialog"));
     const box = pane.getByRole("checkbox", { name: "Blu-ray Remux only" }) as HTMLInputElement;
     expect(box.checked).toBe(false);
-    expect(pane.getByText(/does not verify/)).toBeTruthy();
+    expect(pane.getByText(/checks the name, not the video/)).toBeTruthy();
     fireEvent.click(box);
     fireEvent.click(pane.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
@@ -168,6 +168,29 @@ describe("Blu-ray Remux only", () => {
     const sent = await save(saved);
     expect(sent.remuxSizes!.movie["2160p"].max).toBe(100 / movie);
     expect(sent.profiles[1]!.remuxOnly).toBeUndefined();
+  });
+
+  it("sits next to the codec of a version profile, which starts from the quality profile and saves on its own", async () => {
+    const initial = configuration(), quality = { ...initial.profiles[1]!, preferredVideoCodec: "hevc" as const };
+    initial.profiles[0]!.preferredVideoCodec = "h264";
+    vi.spyOn(api, "quality").mockResolvedValue(initial);
+    vi.spyOn(api, "libraries").mockResolvedValue({ libraries: [] } as never);
+    vi.spyOn(api, "versionProfilesPage").mockResolvedValue({ items: [{ id: "archive", name: "Archive", qualityProfile: quality }, { id: "plain", name: "Living room", qualityProfile: initial.profiles[1]! }], total: 2, facets: {} } as never);
+    const updated = vi.spyOn(api, "updateVersionProfile").mockResolvedValue(undefined as never);
+    show(<VersionProfilesPage />);
+    expect(within(await screen.findByRole("row", { name: /Archive/ })).getByText("HEVC").getAttribute("data-codec")).toBe("hevc");
+    expect(within(screen.getByRole("row", { name: /Living room/ })).queryByText(/^Prefers/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Archive" }));
+    const pane = within(await screen.findByRole("dialog"));
+    const codec = () => pane.getByRole("textbox", { name: "Preferred video codec" }) as HTMLInputElement;
+    expect(codec().value).toBe("HEVC (H.265)");
+    fireEvent.change(pane.getByLabelText("Start from quality profile"), { target: { value: "hd" } });
+    expect(codec().value).toBe("H.264 (AVC)");
+    fireEvent.click(codec());
+    fireEvent.click(await screen.findByRole("option", { name: "No preference" }));
+    fireEvent.click(pane.getByRole("button", { name: "Save profile" }));
+    await waitFor(() => expect(updated).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(JSON.stringify(updated.mock.calls[0]![1]))).toEqual({ name: "Archive", qualityProfile: configuration().profiles[0] });
   });
 
   it("shows in the version profile list and saves from its editor", async () => {

@@ -26,10 +26,24 @@ export function MediaArtwork({ src, title, variant = "poster", compact = false }
   );
 }
 
-export function movieSummary(item: MoviePresentation): string {
-  const year = item.year ?? item.metadataSnapshot?.year;
+/** The year or air date, and the runtime. A fact without data is undefined. */
+function movieFacts(item: MoviePresentation) {
   const runtime = item.episode ? item.episode.runtimeMinutes : item.metadataSnapshot?.runtimeMinutes;
-  return [item.episode?.airDate ?? year ?? "Year unavailable", runtime ? `${runtime} min${!item.episode && item.metadataSnapshot?.kind === "series" ? " typical episode" : ""}` : "Runtime unavailable"].join(" · ");
+  return {
+    date: item.episode?.airDate ?? item.year ?? item.metadataSnapshot?.year,
+    runtime: runtime ? `${runtime} min${!item.episode && item.metadataSnapshot?.kind === "series" ? " typical episode" : ""}` : undefined,
+  };
+}
+
+export function movieSummary(item: MoviePresentation): string {
+  const { date, runtime } = movieFacts(item);
+  return [date ?? "Year unavailable", runtime ?? "Runtime unavailable"].join(" · ");
+}
+
+/** The same summary without the facts that have no data. */
+export function knownMovieSummary(item: MoviePresentation): string {
+  const { date, runtime } = movieFacts(item);
+  return [date, runtime].filter(Boolean).join(" · ");
 }
 
 /** `media` omits the artwork, version and episode heading that the Media detail hero shows. */

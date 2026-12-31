@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Checkbox, Group, NumberInput, Select, Stack, Table, Tabs, Text, Title } from "@mantine/core";
 import { api, type QualityConfiguration } from "../api";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
+import { CodecTag } from "../components/CodecTag";
 import { metadataLabel } from "../state-label";
 import { PaneFooter, SidePane } from "../components/SidePane";
 import { IconLine3Horizontal } from "symbols-react";
@@ -88,7 +89,7 @@ function SizeDefinitions({ scope, label, rules, runtime, scale, sizeText, setSiz
   </div>;
 }
 
-const same = (a: QualityConfiguration, b: QualityConfiguration) => a.preferredVideoCodec === b.preferredVideoCodec && a.recycleBinDays === b.recycleBinDays
+const same = (a: QualityConfiguration, b: QualityConfiguration) => a.recycleBinDays === b.recycleBinDays
   && JSON.stringify([a.profiles, a.sizes, a.remuxSizes]) === JSON.stringify([b.profiles, b.sizes, b.remuxSizes]);
 
 export function QualityPage() {
@@ -153,10 +154,6 @@ export function QualityPage() {
     setRemux(on ? closedRemux ?? saved.remuxSizes ?? openRemuxSizes() : undefined);
   };
   const resetRemux = () => { setClosedRemux(null); clearRemuxText(); setRemux(saved.remuxSizes); };
-  const setCodec = (codec: string | null) => {
-    const { preferredVideoCodec: _previous, ...rest } = value;
-    update(codec === "hevc" || codec === "h264" ? { ...rest, preferredVideoCodec: codec } : rest);
-  };
   const save = async () => {
     if (blocked) { setNote(blocked, "error"); return; }
     setBusy(true);
@@ -164,7 +161,7 @@ export function QualityPage() {
     catch (error) { setNote((error as Error).message, "error"); }
     finally { setBusy(false); }
   };
-  // The profile pane saves its own profile only. Sizes and the codec stay a draft until Save changes.
+  // The profile pane saves its own profile only. Sizes stay a draft until Save changes.
   const saveProfile = async (index: number, profile: QualityConfiguration["profiles"][number]) => {
     const profiles = saved.profiles.map((p, i) => i === index ? profile : p);
     setBusy(true);
@@ -177,20 +174,18 @@ export function QualityPage() {
     <Tabs defaultValue="profiles" keepMounted={false}>
       <Tabs.List aria-label="Quality management views"><Tabs.Tab value="profiles">Profiles</Tabs.Tab><Tabs.Tab value="sizes">Quality definitions</Tabs.Tab><Tabs.Tab value="recycling">Recycle bin</Tabs.Tab></Tabs.List>
       <Tabs.Panel value="profiles" pt="md"><Stack gap="xs">
-        <Table.ScrollContainer minWidth={660}><Table verticalSpacing="sm" horizontalSpacing="sm" aria-label="Quality profiles">
-          <Table.Thead><Table.Tr><Table.Th>Profile</Table.Th><Table.Th>Qualities · best first</Table.Th><Table.Th>Upgrade until</Table.Th><Table.Th>Proper / repack</Table.Th><Table.Th aria-label="Actions" /></Table.Tr></Table.Thead>
+        <div className="quality-profiles"><Table withRowBorders={false} className="tantalar-striped" verticalSpacing="sm" horizontalSpacing="xs" aria-label="Quality profiles">
+          <Table.Thead><Table.Tr><Table.Th>Profile</Table.Th><Table.Th>Qualities · best first</Table.Th><Table.Th>Upgrade until</Table.Th><Table.Th>Proper / repack</Table.Th><Table.Th>Codec</Table.Th><Table.Th aria-label="Actions" /></Table.Tr></Table.Thead>
           <Table.Tbody>{value.profiles.map((profile, index) => <Table.Tr key={profile.name}>
             <Table.Th scope="row" fw={600} style={{ whiteSpace: "nowrap" }}>{metadataLabel("quality", profile.name)}</Table.Th>
-            <Table.Td><Group gap="xs" wrap="nowrap">{profile.preferredQualities.map(quality => <QualityTag key={quality} value={quality} />)}</Group>{profile.remuxOnly && <Text size="xs" c="dimmed" mt={4}>Blu-ray Remux only</Text>}</Table.Td>
-            <Table.Td>{profile.upgradeAllowed ? <QualityTag value={profile.cutoff} /> : "Disabled"}</Table.Td>
-            <Table.Td>{profile.preferProperRepack ? "Preferred" : "No preference"}</Table.Td>
+            <Table.Td data-label="Best first"><Group gap="xs" wrap="nowrap">{profile.preferredQualities.map(quality => <QualityTag key={quality} value={quality} />)}</Group>{profile.remuxOnly && <Text size="xs" c="dimmed" mt={4}>Blu-ray Remux only</Text>}</Table.Td>
+            <Table.Td data-label="Upgrade until">{profile.upgradeAllowed ? <QualityTag value={profile.cutoff} /> : "Disabled"}</Table.Td>
+            <Table.Td data-label="Proper / repack">{profile.preferProperRepack ? "Preferred" : "No preference"}</Table.Td>
+            <Table.Td data-label="Codec">{profile.preferredVideoCodec ? <CodecTag value={profile.preferredVideoCodec} /> : "No preference"}</Table.Td>
             <Table.Td><Button size="compact-xs" variant="default" aria-label={`Edit ${metadataLabel("quality", profile.name)} profile`} onClick={() => setEditing({ index, profile: { ...profile, preferredQualities: [...profile.preferredQualities] } })}>Edit</Button></Table.Td>
           </Table.Tr>)}</Table.Tbody>
-        </Table></Table.ScrollContainer>
+        </Table></div>
         <Text size="xs" c="dimmed">Size alone does not trigger replacement. Resolution downgrades are blocked.</Text>
-        <Select className="quality-codec" mt="md" label="Preferred video codec" value={value.preferredVideoCodec ?? "none"} disabled={busy} allowDeselect={false}
-          description="Applies to all profiles. Quality and proper / repack rank first, then the codec, then size. Other codecs stay allowed, and the codec never causes a replacement."
-          data={[{ value: "none", label: "No preference" }, { value: "hevc", label: "HEVC (H.265)" }, { value: "h264", label: "H.264 (AVC)" }]} onChange={setCodec} />
       </Stack></Tabs.Panel>
       <Tabs.Panel value="sizes" pt="md"><Stack>
         <Text size="sm" c="dimmed" maw="65ch">Presets set the preferred and maximum sizes of 1080p and 2160p. Estimates use the reference runtime, so real totals differ.</Text>
@@ -246,13 +241,17 @@ export function QualityProfileEditor({ profile, busy, change }: {
   change: (update: Partial<QualityConfiguration["profiles"][number]>) => void;
 }) {
   return <Stack gap="md">
-        <Group justify="space-between" align="center">
+        <Group className="quality-upgrade" justify="space-between" align="flex-end">
           <Checkbox label="Allow upgrades" checked={profile.upgradeAllowed} disabled={busy} onChange={e => change({ upgradeAllowed: e.currentTarget.checked })} />
           <Select label="Upgrade until" size="xs" w={130} value={profile.cutoff} disabled={busy || !profile.upgradeAllowed} data={profile.preferredQualities.map(q => ({ value: q, label: metadataLabel("quality", q) }))} onChange={cutoff => cutoff && change({ cutoff })} />
         </Group>
         <Checkbox label="Prefer proper / repack releases" checked={profile.preferProperRepack} disabled={busy} onChange={e => change({ preferProperRepack: e.currentTarget.checked })} />
         <Checkbox label="Blu-ray Remux only" checked={!!profile.remuxOnly} disabled={busy} onChange={e => change({ remuxOnly: e.currentTarget.checked || undefined })}
-          description="Accepts a release only when its name clearly says both Blu-ray and REMUX. Tantalar does not verify that the video is the original from the disc. Allowed qualities and upgrades stay the same. Sizes have no limit unless Blu-ray Remux sizes are set in Quality definitions." />
+          description="Accepts only releases named as a Blu-ray Remux. Tantalar checks the name, not the video." />
+        <Select label="Preferred video codec" value={profile.preferredVideoCodec ?? "none"} disabled={busy} allowDeselect={false}
+          description="Ranks after quality and proper / repack. Other codecs stay allowed, and the codec never causes a replacement."
+          data={[{ value: "none", label: "No preference" }, { value: "hevc", label: "HEVC (H.265)" }, { value: "h264", label: "H.264 (AVC)" }]}
+          onChange={codec => change({ preferredVideoCodec: codec === "hevc" || codec === "h264" ? codec : undefined })} />
         <QualityOrder qualities={profile.preferredQualities} cutoff={profile.cutoff} busy={busy} change={preferredQualities => change({ preferredQualities })} />
   </Stack>;
 }

@@ -18,6 +18,11 @@ export interface IndexerDeps {
 }
 
 const LimitsBody = Type.Object({
+  automaticPerHour: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
+  automaticPerDay: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
+  spacingSeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
+  repeatHours: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
+  recoveryMinutes: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
   maxSearchesPerWindow: Type.Optional(Type.Integer({ minimum: 0 })),
   windowMs: Type.Optional(Type.Integer({ minimum: 0 })),
   retentionDays: Type.Optional(Type.Integer({ minimum: 0 })),

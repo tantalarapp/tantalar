@@ -1,28 +1,25 @@
-import { type DragEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useDebouncedValue } from "@mantine/hooks";
-import { Alert, Button, FileButton, Group, Modal, NativeSelect, Stack, Text, TextInput, Textarea, Title } from "@mantine/core";
-import { api, type EpisodePresentation, type ManagedArtworkVariant, type ManagedMediaDetail, type ManagedMediaItem, type ManagedMediaPolicy, type ManagedMediaUpdate, type MetadataReview } from "../api";
-import { DenseGrid, initialExplorerQuery, type ExplorerQuery } from "../admin/DenseGrid";
+import { type DragEvent, useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Alert, Button, FileButton, Group, NativeSelect, Stack, Text, TextInput, Textarea, Title } from "@mantine/core";
+import { api, type ApiError, type ManagedArtworkVariant, type ManagedMediaItem, type ManagedMediaPolicy, type ManagedMediaUpdate, type MetadataReview } from "../api";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
 import { ConfirmDialog } from "../components/ConfirmDialog";
-import { MediaArtwork, movieSummary } from "../components/MovieMetadata";
+import { knownMovieSummary, MediaArtwork } from "../components/MovieMetadata";
 import { MovieVersionSelect } from "../components/MovieVersionSelect";
-import { CodecTag, distinctCodecs } from "../components/CodecTag";
+import { CodecTag, distinctCodecs, fullName } from "../components/CodecTag";
 import { RemuxTag } from "../components/RemuxTag";
 import { QualityTag } from "../components/QualityTag";
-import { VersionBadge } from "../components/VersionBadge";
 import { metadataLabel } from "../state-label";
 import { TitleTags } from "./ReleaseSearchPage";
 import { useAutoSearch } from "./auto-search";
-import { plural } from "./file-management-model";
-import { describeCatalogPath, EPISODE_KEY, specialChoices } from "./IdentifyFile";
+import { type Backlog, largeCount, LargeMonitoringDialog, searchesPastEpisodes, wantsPastEpisodes } from "./large-monitoring";
+import { ManagedTitleEpisodes } from "./ManagedTitleEpisodes";
+import { ManagedTitleFiles } from "./ManagedTitleFiles";
 import "./managed-title.css";
 
 import {
   isManageSection,
   managedTitleHref,
-  matchingHref,
   releasesHref,
   type ManageSection,
   type ManagedTitleTarget,
@@ -48,6 +45,8 @@ interface ManageForm {
   artworkUrl: string;
   destinationLibraryId: string;
   qualityProfile: ManagedMediaPolicy["qualityProfile"];
+  /** "inherit" follows the quality profile. */
+  videoCodec: NonNullable<ManagedMediaItem["videoCodecOverride"]> | "inherit";
   languages: string;
   minimumAvailability: ManagedMediaPolicy["minimumAvailability"];
   monitorMode: ManagedMediaPolicy["monitorMode"];
@@ -63,6 +62,7 @@ function formFor(item: ManagedMediaItem): ManageForm {
     artworkUrl: "",
     destinationLibraryId: item.destinationLibraryId ?? "",
     qualityProfile: item.qualityProfile === "any" || item.qualityProfile === "uhd" ? item.qualityProfile : "hd",
+    videoCodec: item.videoCodecOverride ?? "inherit",
     languages: (item.preferredLanguages ?? []).join(", "),
     minimumAvailability: item.minimumAvailability === "announced" || item.minimumAvailability === "in-cinemas" ? item.minimumAvailability : "released",
     monitorMode: item.monitorMode === "future" || item.monitorMode === "missing" || item.monitorMode === "none" ? item.monitorMode : "all",
@@ -70,11 +70,11 @@ function formFor(item: ManagedMediaItem): ManageForm {
   };
 }
 
+/** Help goes below the input, so the inputs of one row stay on one line. */
+const HELP_BELOW: ("label" | "input" | "description" | "error")[] = ["label", "input", "description", "error"];
+
 const ARTWORK_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const ARTWORK_LIMIT = 8 * 1024 * 1024;
-/** Files that the match list shows at once. The server allows no more in one answer. */
-const MATCH_PAGE_SIZE = 200;
-const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 function readBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -130,24 +130,37 @@ function ArtworkSlot({ item, variant, busy, onUpload, onReset }: {
   );
 }
 
+/** What removing managed titles does. One title and a bulk removal say the same. */
+export function RemovalEffects({ count }: { count: number }) {
+  return <Text size="sm">
+    Files in your libraries stay on disk. Tantalar stops managing {count === 1 ? "this title" : "these titles"} and searching for new releases.
+    Downloads that are not in a library yet are cancelled and deleted. Uploaded artwork and tags are deleted.
+  </Text>;
+}
+
 const SECTIONS: ReadonlyArray<{ id: ManageSection; label: string; series?: true }> = [
   { id: "details", label: "Details" },
   { id: "artwork", label: "Artwork" },
   { id: "monitoring", label: "Monitoring and quality" },
   { id: "files", label: "Files" },
   { id: "episodes", label: "Episodes", series: true },
-  { id: "remove", label: "Remove" },
 ];
+
+/** Files and Episodes can be long, so each has its own view. The other sections share one. */
+const viewOf = (section: ManageSection) => section === "files" || section === "episodes" ? section : "overview";
 
 /** The full management page for one managed title. Deep link: `#/admin/media/managed/<kind>/<id>`. */
 export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem["kind"]; id: string; section?: ManageSection }) {
   const client = useQueryClient();
   const [notice, setNotice, noticeSeverity, noticeRevision] = useActionFeedback();
   const autoSearch = useAutoSearch(setNotice);
-  const [current, setCurrent] = useState<ManageSection>(section ?? "details");
+  const [current, setCurrent] = useState<ManageSection>(!section || (section === "episodes" && kind !== "series") ? "details" : section);
+  const view = viewOf(current);
+  // A list loads when its section opens for the first time. It then keeps its page, search and choices.
+  const [visited, setVisited] = useState<ReadonlySet<ManageSection>>(() => new Set([current]));
   const detail = useQuery({
-    queryKey: ["admin", "media", "managed", kind, id, "detail"],
-    queryFn: ({ signal }) => api.managedMediaDetail(kind, id, signal),
+    queryKey: ["admin", "media", "managed", kind, id, "summary"],
+    queryFn: ({ signal }) => api.managedMediaSummary(kind, id, signal),
     retry: false,
   });
   const item = detail.data?.item;
@@ -160,18 +173,7 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
   const [metadataReview, setMetadataReview] = useState<MetadataReview | null>(null);
   const [artworkBusy, setArtworkBusy] = useState<{ variant: ManagedArtworkVariant; action: "upload" | "reset" } | null>(null);
   const [artworkError, setArtworkError] = useState("");
-  const [matchFileId, setMatchFileId] = useState("");
-  const [matchSearch, setMatchSearch] = useState("");
-  const [matchQuery] = useDebouncedValue(matchSearch.trim(), 300);
-  const [matchEpisodeKey, setMatchEpisodeKey] = useState("");
-  /** The person chose "Another number" and types the episode. */
-  const [otherEpisode, setOtherEpisode] = useState(false);
-  const [matchVersionId, setMatchVersionId] = useState("default");
-  const [matchError, setMatchError] = useState<ReactNode>("");
-  const [movePending, setMovePending] = useState<{ fileId: string; path: string; versionId: string; destination: string } | null>(null);
-  const moveTrigger = useRef<HTMLElement | null>(null);
-  const moveRow = useRef<HTMLElement | null>(null);
-  const [episodeQuery, setEpisodeQuery] = useState<ExplorerQuery>(initialExplorerQuery);
+  const [backlog, setBacklog] = useState<Backlog | null>(null);
 
   // Load the form once per title. A refetch after a save sets it again.
   useEffect(() => {
@@ -179,7 +181,6 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
     const next = formFor(item);
     setForm(next);
     setBaseline(next);
-    setMatchVersionId(item.wantedVersionProfileIds?.[0] ?? "default");
   }, [item, form]);
   // A refresh can change the title while the form is open. Fields that the person did not edit
   // follow it, so a save does not store old provider text as an edit.
@@ -202,58 +203,51 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
-  // A deep link to a section scrolls to it after the title loads.
-  const scrolled = useRef(false);
+  // A deep link and a section link scroll to the section after it is on the page.
+  const scrollTo = useRef<{ section: ManageSection; smooth: boolean } | null>(section ? { section: current, smooth: false } : null);
   useEffect(() => {
-    if (!item || !section || scrolled.current) return;
-    scrolled.current = true;
-    document.getElementById(`manage-${section}`)?.scrollIntoView?.({ block: "start" });
-  }, [item, section]);
+    const target = scrollTo.current;
+    if (!item || !target) return;
+    scrollTo.current = null;
+    // On a phone the section links scroll sideways. The open one goes to the middle.
+    const link = document.querySelector<HTMLElement>(".manage-nav__link[aria-current]");
+    if (link?.parentElement) link.parentElement.scrollLeft = link.offsetLeft - (link.parentElement.clientWidth - link.offsetWidth) / 2;
+    document.getElementById(`manage-${target.section}`)?.scrollIntoView?.({ block: "start",
+      behavior: target.smooth && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "smooth" : "auto" });
+  });
 
-  const versionProfiles = useQuery({ queryKey: ["version-profiles", "all"], queryFn: ({ signal }) => api.versionProfiles(signal), retry: false });
+  const goTo = (target: ManageSection) => {
+    // From another view the page jumps. A smooth scroll there would run through content that just changed.
+    scrollTo.current = { section: target, smooth: viewOf(target) === view };
+    setCurrent(target);
+    setVisited(open => open.has(target) ? open : new Set([...open, target]));
+    window.history.replaceState(window.history.state, "", managedTitleHref(kind, id, target));
+  };
+  // A link elsewhere in Control can name another section of the title that is open.
+  useEffect(() => {
+    const follow = () => {
+      const [path, search] = window.location.hash.split("?");
+      const target = new URLSearchParams(search).get("section");
+      if (path !== managedTitleHref(kind, id)) return;
+      goTo(isManageSection(target) && (target !== "episodes" || kind === "series") ? target : "details");
+    };
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
+  });
+
+  const quality = useQuery({ queryKey: ["quality"], queryFn: api.quality, retry: false });
   const libraries = useQuery({ queryKey: ["admin", "libraries"], queryFn: api.libraries, retry: false });
   const writableDestinations = useQuery({ queryKey: ["admin", "acquisition", "destinations", kind], queryFn: () => api.importDestinations(kind), retry: false });
   const destinationBlocked = (libraryId?: string) => Boolean(libraryId && writableDestinations.data
     && !writableDestinations.data.libraries.some(library => library.id === libraryId));
-  const matchLibraryId = versionProfiles.data?.profiles.find(profile => profile.id === matchVersionId)?.destinationLibraryId ?? form?.destinationLibraryId;
-  const matchFiles = useQuery({
-    queryKey: ["admin", "catalog", "match", matchLibraryId, matchQuery],
-    queryFn: ({ signal }) => api.catalogPage({ pageSize: MATCH_PAGE_SIZE, libraryId: matchLibraryId, ...(matchQuery ? { search: matchQuery } : {}), signal }),
-    enabled: Boolean(item && matchLibraryId),
-    // The last list stays on screen while a new search of the same library runs.
-    placeholderData: (previous, query) => query?.queryKey[3] === matchLibraryId ? previous : undefined,
-    retry: false,
-  });
-  const matchTotal = matchFiles.data?.total ?? 0;
-  // The list does not show the answer for the typed text yet.
-  const matchSearching = matchSearch.trim() !== matchQuery || matchFiles.isPlaceholderData;
-  const episodePage = useQuery({
-    queryKey: ["admin", "media", "episodes", id, episodeQuery],
-    queryFn: ({ signal }) => api.managedEpisodes(id, episodeQuery, signal),
-    enabled: kind === "series",
-    placeholderData: keepPreviousData,
-  });
-
   const refreshAll = async () => {
     await Promise.all([
-      detail.refetch(),
+      // The facts of this title, and its files or episodes when they are open.
       client.invalidateQueries({ queryKey: ["admin", "media", "managed"] }),
       // Media shows the same artwork and titles.
       client.invalidateQueries({ queryKey: ["library"] }),
     ]);
   };
-
-  const libraryName = (libraryId: string) => libraries.data?.libraries.find(library => library.id === libraryId)?.name ?? "Unknown library";
-  const wantedMoveVersions = new Set(item?.wantedVersionProfileIds ?? ["default"]);
-  const isMoveRecovery = (file: { fileId?: string; versionId?: string }) => Boolean(file.versionId && file.versionId !== "default"
-    && item?.acquiredGuid === `file:${file.fileId}`);
-  const moveTargets = (file: { fileId?: string; libraryId: string; versionId?: string }) => item?.kind === "movie" && ((file.versionId ?? "default") === "default" || isMoveRecovery(file))
-    ? (versionProfiles.data?.profiles ?? []).filter(profile => profile.id !== "default"
-      && wantedMoveVersions.has(profile.id)
-      && (!isMoveRecovery(file) || profile.id === file.versionId)
-      && !detail.data?.files.some(other => other.fileId !== file.fileId && (other.versionId ?? "default") === profile.id)
-      && (profile.destinationLibraryId ?? item.destinationLibraryId) === file.libraryId)
-    : [];
 
   if (detail.isLoading) return <Text role="status" aria-busy="true" className="manage-page">Loading title…</Text>;
   if (detail.isError || !item || !detail.data) {
@@ -267,9 +261,9 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
       </Alert>
     </Stack>;
   }
-  const files: ManagedMediaDetail["files"] = detail.data.files;
+  const summary = detail.data;
 
-  const save = async (confirmed = false) => {
+  const save = async (confirmed = false, monitorMode = form?.monitorMode) => {
     if (!form || working) return;
     setFormError("");
     if (!form.title.trim()) { setFormError("Enter a title."); return; }
@@ -277,16 +271,22 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
       if (!form.wantedVersionProfileIds.length) { setFormError("Select at least one version."); return; }
       const selected = new Set(form.wantedVersionProfileIds);
       const removed = new Set((item.wantedVersionProfileIds ?? ["default"]).filter(value => !selected.has(value)));
-      const retained = files.filter(file => removed.has(file.versionId ?? "default"));
-      if (removed.size && retained.length && !confirmed) { setRemovalPending(true); return; }
+      const retained = [...removed].some(version => summary.fileVersions[version]);
+      // The question is in Monitoring and quality, also when the save starts in Files.
+      if (retained && !confirmed) { setRemovalPending(true); if (view !== "overview") goTo("monitoring"); return; }
+    }
+    if (kind === "series" && !confirmed && wantsPastEpisodes(monitorMode) && !searchesPastEpisodes(item)) {
+      const large = largeCount(item.title, summary.episodeBacklog);
+      if (large) { setBacklog(large); return; }
     }
     const update: ManagedMediaUpdate = {
       ...(kind === "movie" ? { wantedVersionProfileIds: form.wantedVersionProfileIds } : {}),
       ...(form.destinationLibraryId && form.destinationLibraryId !== item.destinationLibraryId ? { destinationLibraryId: form.destinationLibraryId } : {}),
       qualityProfile: form.qualityProfile,
+      ...(form.videoCodec !== (item.videoCodecOverride ?? "inherit") ? { videoCodecOverride: form.videoCodec === "inherit" ? null : form.videoCodec } : {}),
       languages: form.languages.split(",").map(value => value.trim()).filter(Boolean),
       minimumAvailability: form.minimumAvailability,
-      ...(kind === "series" ? { monitorMode: form.monitorMode } : { monitored: form.monitored }),
+      ...(kind === "series" ? { monitorMode } : { monitored: form.monitored }),
       ...(form.title.trim() !== item.title ? { title: form.title.trim() } : {}),
       ...(form.year && Number(form.year) !== item.year ? { year: Number(form.year) } : {}),
       ...(form.overview !== (item.overview ?? "") ? { overview: form.overview } : {}),
@@ -313,7 +313,6 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
       setMetadataReview(null);
       setNotice(`${item.title} metadata refreshed. Your edited fields were kept.`);
       await refreshAll();
-      if (kind === "series") await episodePage.refetch();
     } catch (error) {
       const review = (error as { review?: MetadataReview }).review;
       if (review) { setMetadataReview(review); return; }
@@ -353,71 +352,13 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
     }
   };
 
-  const openMove = async (file: { fileId: string; path: string; versionId: string }, trigger: HTMLElement) => {
-    moveTrigger.current = trigger;
-    moveRow.current = document.getElementById(`managed-file-${file.fileId}`);
-    setWorking("move-preview");
-    setMatchError("");
-    try {
-      const preview = await api.previewManagedMediaMove(kind, id, file.fileId, file.versionId);
-      setMovePending({ ...file, path: preview.rename.source, destination: preview.rename.destination });
-    } catch (error) { setMatchError(error instanceof Error ? error.message : "The move could not be prepared."); }
-    finally { setWorking(null); }
-  };
-  const returnMoveFocus = () => {
-    const target = moveTrigger.current?.isConnected && !moveTrigger.current.matches(":disabled") ? moveTrigger.current : moveRow.current;
-    if (target?.isConnected) target.focus();
-  };
-
-  const matchFile = async (trigger: HTMLElement) => {
-    if (!matchFileId || (kind === "series" && !EPISODE_KEY.test(matchEpisodeKey))) return;
-    const selectedFile = matchFiles.data?.items.find(file => file.fileId === matchFileId);
-    if (selectedFile?.itemKey === id && moveTargets(selectedFile).some(profile => profile.id === matchVersionId)) {
-      await openMove({ fileId: selectedFile.fileId, path: selectedFile.path, versionId: matchVersionId }, trigger);
-      return;
-    }
-    setMatchError("");
-    setWorking("match");
-    try {
-      // The person chose the number, so one that the series does not list becomes a local episode.
-      const result = kind === "series"
-        ? await api.matchManagedEpisode(id, matchFileId, matchEpisodeKey)
-        : await api.matchManagedMedia(kind, id, matchFileId, undefined, matchVersionId);
-      setNotice(["Catalog file matched.", ...(result.warnings ?? [])].join(" "), result.warnings?.length ? "warning" : "success");
-      setMatchFileId("");
-      setMatchEpisodeKey("");
-      setOtherEpisode(false);
-      await Promise.all([refreshAll(), matchFiles.refetch(), kind === "series" && episodePage.refetch()]);
-    } catch (error) {
-      setMatchError(error instanceof Error && "code" in error && error.code === "movie_copy_conflict"
-        ? <>This movie already has a file. <a href={matchingHref({ fileId: matchFileId })}>Review the copies in Matching</a></>
-        : error instanceof Error ? error.message : "The file could not be matched.");
-    } finally {
-      setWorking(null);
-    }
-  };
-
-  const moveFile = async () => {
-    if (!movePending) return;
-    setMatchError("");
-    setWorking("move");
-    try {
-      const result = await api.matchManagedMedia("movie", id, movePending.fileId, undefined, movePending.versionId, true, movePending.destination);
-      setNotice(["File moved to version.", ...(result.warnings ?? [])].join(" "), result.warnings?.length ? "warning" : "success");
-      setMovePending(null);
-      setMatchFileId("");
-      await Promise.all([refreshAll(), matchFiles.refetch()]);
-    } catch (error) {
-      setMatchError(error instanceof Error ? error.message : "The file could not be moved.");
-    } finally {
-      setWorking(null);
-    }
-  };
-
   const remove = async () => {
     setWorking("delete");
     try {
-      await api.deleteManagedMedia(kind, id);
+      await api.deleteManagedMedia(kind, id).catch((error: unknown) => {
+        // The title is already gone, for example after a request that timed out.
+        if ((error as ApiError)?.status !== 404) throw error;
+      });
       setDeletePending(false);
       await client.invalidateQueries({ queryKey: ["admin", "media", "managed"] });
       window.location.hash = "/admin/media/managed";
@@ -429,17 +370,26 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
     }
   };
 
-  const goTo = (target: ManageSection) => {
-    setCurrent(target);
-    document.getElementById(`manage-${target}`)?.scrollIntoView?.({ block: "start", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-    window.history.replaceState(window.history.state, "", managedTitleHref(kind, id, target));
-  };
+  // The default follows the profile that is selected in the form, also before a save.
+  const selectedProfile = quality.data?.profiles.find(profile => profile.name === form?.qualityProfile);
+  const profileCodec = selectedProfile && (selectedProfile.preferredVideoCodec ? fullName(selectedProfile.preferredVideoCodec) : "no preference");
 
-  const facts = [kind === "movie" ? "Movie" : "Series", movieSummary(item), item.metadataSnapshot?.certification].filter(Boolean).join(" · ");
-  const qualities = item.fileQualities?.length ? item.fileQualities : [...new Set(files.map(file => file.quality || "unknown"))];
+  const facts = [kind === "movie" ? "Movie" : "Series", knownMovieSummary(item), item.metadataSnapshot?.certification].filter(Boolean).join(" · ");
+  const qualities = item.fileQualities ?? [];
   const destination = libraries.data?.libraries.find(library => library.id === item.destinationLibraryId)?.name;
   const canAutoSearch = item.monitored && item.acquisitionState !== "available";
   const sections = SECTIONS.filter(entry => !entry.series || kind === "series");
+
+  const saveBar = (
+    <div className="manage-savebar" data-dirty={dirty || undefined} role="group" aria-label="Save changes">
+      {formError ? <Text role="alert" size="sm" c="var(--tantalar-color-danger)">{formError}</Text>
+        : <Text size="sm" c="dimmed" aria-live="polite">{dirty ? "You have unsaved changes." : "All changes saved."}</Text>}
+      <Group gap="xs">
+        <Button type="button" variant="default" disabled={!dirty || Boolean(working)} onClick={() => { setForm(baseline); setFormError(""); setRemovalPending(false); }}>Discard</Button>
+        <Button type="button" onClick={() => void save()} loading={working === "save"} disabled={!dirty || Boolean(working) || (kind === "movie" && !form?.wantedVersionProfileIds.length)}>Save changes</Button>
+      </Group>
+    </div>
+  );
 
   return (
     <div className="manage-page">
@@ -453,8 +403,8 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
           <div className="manage-hero__tags" aria-label="Status and quality">
             <span className="tantalar-metadata-tag" data-kind="state">{managedState(item)}</span>
             {qualities.length ? qualities.map(quality => <QualityTag key={quality} value={quality} />) : <span className="tantalar-metadata-tag">No file</span>}
-            {distinctCodecs([...item.videoCodecs ?? [], ...files.map(file => file.videoCodec)]).map(codec => <CodecTag key={codec} value={codec} />)}
-            <RemuxTag value={item.bluRayRemux || files.some(file => file.bluRayRemux)} />
+            {distinctCodecs(item.videoCodecs ?? []).map(codec => <CodecTag key={codec} value={codec} />)}
+            <RemuxTag value={item.bluRayRemux} />
             {item.qualityProfile ? <QualityTag value={item.qualityProfile} role="target" /> : null}
           </div>
           {destination ? <Text size="sm">Saves to {destination}</Text> : null}
@@ -462,6 +412,7 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
             <Button component="a" href={releasesHref(kind, id)} size="sm">Search releases</Button>
             {canAutoSearch ? <Button type="button" variant="default" size="sm" loading={autoSearch.isRunning(item)} onClick={() => void autoSearch.run(item)}>Auto search</Button> : null}
             <Button type="button" variant="default" size="sm" loading={working === "refresh"} disabled={Boolean(working)} onClick={() => void refreshMetadata()}>Refresh metadata</Button>
+            <Button type="button" variant="default" size="sm" className="managed-remove" loading={working === "delete"} disabled={Boolean(working)} onClick={() => setDeletePending(true)}>Remove title</Button>
           </Group>
         </div>
       </header>
@@ -480,6 +431,7 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
 
         {/* Not a form: the tag editor and file matching inside keep their own Enter behaviour. */}
         <div className="manage-content">
+          <div className="manage-overview" hidden={view !== "overview"}>
           <section id="manage-details" className="manage-section" aria-labelledby="manage-details-heading">
             <Title order={2} size="h3" id="manage-details-heading">Details</Title>
             <Text size="sm" c="dimmed">Changes here stay when you refresh metadata. {item.manualFields?.length ? `Edited by you: ${item.manualFields.map(field => field === "artworkUrl" ? "poster" : field).join(", ")}.` : ""}</Text>
@@ -520,15 +472,18 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
                   data={[{ value: "all", label: "All episodes" }, { value: "future", label: "Future episodes" }, { value: "missing", label: "Missing episodes" }, { value: "none", label: "None" }]} />
               ) : (
                 <NativeSelect label="Monitor" value={form.monitored ? "yes" : "no"} onChange={event => setForm({ ...form, monitored: event.currentTarget.value === "yes" })}
-                  description="Monitored titles get automatic searches and upgrades."
+                  description="Monitored titles get automatic searches and upgrades." inputWrapperOrder={HELP_BELOW}
                   data={[{ value: "yes", label: "Monitored" }, { value: "no", label: "Unmonitored" }]} />
               )}
               <NativeSelect label="Quality profile" value={form.qualityProfile} onChange={event => setForm({ ...form, qualityProfile: event.currentTarget.value as ManageForm["qualityProfile"] })}
                 data={[{ value: "any", label: "Any quality" }, { value: "hd", label: "HD — prefer 1080p" }, { value: "uhd", label: "UHD — prefer 2160p" }]} />
               <NativeSelect label="Minimum availability" value={form.minimumAvailability} onChange={event => setForm({ ...form, minimumAvailability: event.currentTarget.value as ManageForm["minimumAvailability"] })}
                 data={[{ value: "announced", label: "Announced" }, { value: "in-cinemas", label: "In cinemas" }, { value: "released", label: "Released" }]} />
-              <TextInput label="Languages" name="languages" autoComplete="off" description="Separate languages with commas. Leave empty to accept all." value={form.languages} onChange={event => setForm({ ...form, languages: event.currentTarget.value })} />
-              <NativeSelect label="Destination library" value={form.destinationLibraryId} className="manage-fields__wide"
+              <NativeSelect label="Preferred video codec" value={form.videoCodec} onChange={event => setForm({ ...form, videoCodec: event.currentTarget.value as ManageForm["videoCodec"] })}
+                description="Ranks releases of the same quality. Other codecs stay allowed." inputWrapperOrder={HELP_BELOW}
+                data={[{ value: "inherit", label: profileCodec ? `Use profile default: ${profileCodec}` : "Use profile default" }, { value: "none", label: "No preference" }, { value: "hevc", label: fullName("hevc") }, { value: "h264", label: fullName("h264") }]} />
+              <TextInput label="Languages" name="languages" autoComplete="off" description="Separate languages with commas. Leave empty to accept all." inputWrapperOrder={HELP_BELOW} value={form.languages} onChange={event => setForm({ ...form, languages: event.currentTarget.value })} />
+              <NativeSelect label="Destination library" value={form.destinationLibraryId} inputWrapperOrder={HELP_BELOW}
                 onChange={event => setForm({ ...form, destinationLibraryId: event.currentTarget.value })}
                 description={destinationBlocked(item.destinationLibraryId) ? "Tantalar cannot write to this library. You can still save the title details. New downloads need a writable library." : undefined}
                 data={(libraries.data?.libraries ?? [])
@@ -537,7 +492,7 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
                     // The server keeps the current library for metadata edits and rejects a change to another unwritable library.
                     ? { value: library.id, label: `${library.name} (not writable)`, disabled: library.id !== item.destinationLibraryId }
                     : { value: library.id, label: library.name })} />
-              {kind === "movie" ? <div className="manage-fields__wide"><MovieVersionSelect value={form.wantedVersionProfileIds} disabled={Boolean(working)}
+              {kind === "movie" ? <div className="manage-fields__wide"><MovieVersionSelect value={form.wantedVersionProfileIds} inputWrapperOrder={HELP_BELOW} disabled={Boolean(working)}
                 change={wantedVersionProfileIds => { setRemovalPending(false); setForm({ ...form, wantedVersionProfileIds }); }} /></div> : null}
             </div> : null}
             {removalPending && form ? <div className="manage-confirm" role="region" aria-label="Confirm version removal">
@@ -547,145 +502,30 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
             </div> : null}
           </section>
 
-          <div className="manage-savebar" data-dirty={dirty || undefined} role="group" aria-label="Save changes">
-            {formError ? <Text role="alert" size="sm" c="var(--tantalar-color-danger)">{formError}</Text>
-              : <Text size="sm" c="dimmed" aria-live="polite">{dirty ? "You have unsaved changes." : "All changes saved."}</Text>}
-            <Group gap="xs">
-              <Button type="button" variant="default" disabled={!dirty || Boolean(working)} onClick={() => { setForm(baseline); setFormError(""); setRemovalPending(false); }}>Discard</Button>
-              <Button type="button" onClick={() => void save()} loading={working === "save"} disabled={!dirty || Boolean(working) || (kind === "movie" && !form?.wantedVersionProfileIds.length)}>Save changes</Button>
-            </Group>
+          {view === "overview" ? saveBar : null}
+
           </div>
 
-          <section id="manage-files" className="manage-section" aria-labelledby="manage-files-heading">
-            <Title order={2} size="h3" id="manage-files-heading">Files</Title>
-            {files.length ? <div className="manage-files">
-              {files.map(file => {
-                const targets = moveTargets(file);
-                return <div key={file.fileId} id={`managed-file-${file.fileId}`} className="tantalar-managed-file" role="group" tabIndex={-1} aria-label={`File ${fileName(file.path)}`}>
-                  <span className="tantalar-file-tags"><QualityTag value={file.quality} /><CodecTag value={file.videoCodec} /><RemuxTag value={file.bluRayRemux} /></span>
-                  <span className="manage-files__name" title={file.path}>{fileName(file.path)}</span>
-                  <span className="manage-files__library">{libraryName(file.libraryId)}{kind === "series" ? ` · ${file.itemKey.split(":")[1] ?? ""}` : ""}</span>
-                  <VersionBadge {...file} />
-                  {targets.length ? <Button type="button" size="xs" variant="default" loading={working === "move-preview"} disabled={Boolean(working)}
-                    onClick={event => { setMatchError(""); void openMove({ fileId: file.fileId, path: file.path, versionId: targets[0]!.id }, event.currentTarget); }}>
-                    {isMoveRecovery(file) ? "Retry move" : "Move to version"}</Button> : null}
-                </div>;
-              })}
-            </div> : <Text size="sm" c="dimmed">No file yet. {item.monitored ? "Tantalar is looking for this title." : "This title is unmonitored. Search releases to choose one."}</Text>}
-            {qualities.includes("unknown") ? <Text size="sm" c="dimmed">Tantalar could not read the quality of a file from its name. It does not replace a file of unknown quality automatically.</Text> : null}
-
-            <Title order={3} size="h5" mt="md">Match a file from the library</Title>
-            {/* One column: the selectors share one width, and a long file name gets the full row. */}
-            <div className="manage-fields manage-match">
-              {kind === "movie" ? <NativeSelect label="File version" value={matchVersionId} onChange={event => { setMatchVersionId(event.currentTarget.value); setMatchFileId(""); setMatchError(""); }}
-                data={(item.wantedVersionProfileIds ?? ["default"]).map(value => ({ value, label: versionProfiles.data?.profiles.find(profile => profile.id === value)?.name ?? (value === "default" ? "Default" : "Unavailable version") }))} /> : null}
-              <TextInput label="Find a file" name="matchSearch" type="search" autoComplete="off" spellCheck={false} placeholder="Part of the file or folder name" value={matchSearch}
-                onChange={event => { setMatchSearch(event.currentTarget.value); setMatchFileId(""); setMatchEpisodeKey(""); setOtherEpisode(false); setMatchError(""); }}
-                inputWrapperOrder={["label", "input", "description", "error"]}
-                description={<span role="status">{matchSearching ? "Searching files…"
-                  : !matchFiles.data ? "" : matchTotal > matchFiles.data.items.length
-                    ? `The list shows the newest ${matchFiles.data.items.length.toLocaleString()} of ${plural(matchTotal, "file")}. ${matchQuery ? "Type more of the name to find an older file." : "Type a name to find an older file."}`
-                    : `${plural(matchTotal, matchQuery ? "matching file" : "file")}${matchQuery ? "" : " in this library"}`}</span>} />
-              <NativeSelect label="Catalog file" value={matchFileId} disabled={matchSearching} onChange={event => {
-                const fileId = event.currentTarget.value;
-                setMatchFileId(fileId);
-                setMatchError("");
-                // The episode number in the file name, such as S09E01, fills the episode. The person can change it.
-                if (kind === "series") {
-                  setMatchEpisodeKey(describeCatalogPath(matchFiles.data?.items.find(file => file.fileId === fileId)?.path ?? "").episode);
-                  setOtherEpisode(false);
-                }
-              }}
-                description={matchFileId ? <span className="manage-match__path">{matchFiles.data?.items.find(file => file.fileId === matchFileId)?.path}</span> : undefined}
-                inputWrapperOrder={["label", "input", "description", "error"]}
-                data={matchFiles.data?.items.length
-                  ? [{ value: "", label: "Choose a file" }, ...matchFiles.data.items.map(file => ({ value: file.fileId, label: `${fileName(file.path)} · ${file.quality}` }))]
-                  : [{ value: "", label: matchFiles.isLoading ? "Loading files…" : matchFiles.isError ? "Files could not be loaded" : matchQuery ? "No file has this text in its name" : "No catalog files in this library" }]} />
-              {kind === "series" ? <EpisodeChoice detail={detail.data} value={matchEpisodeKey} other={otherEpisode}
-                onChange={(value, other) => { setMatchEpisodeKey(value); setOtherEpisode(other); setMatchError(""); }} /> : null}
-            </div>
-            {kind === "series" ? <Text size="sm" c="dimmed">A number that the series does not list is saved as a local episode.</Text> : null}
-            {matchFiles.isError ? <Alert color="red" role="alert">{matchFiles.error.message}</Alert> : null}
-            {matchError ? <Text role="alert" size="sm" c="var(--tantalar-color-danger)">{matchError}</Text> : null}
-            <Group><Button type="button" variant="default" loading={working === "match"} disabled={!matchFileId || (kind === "series" && !EPISODE_KEY.test(matchEpisodeKey))} onClick={event => void matchFile(event.currentTarget)}>Match file</Button></Group>
-          </section>
-
-          {kind === "series" ? <section id="manage-episodes" className="manage-section" aria-labelledby="manage-episodes-heading">
-            <Title order={2} size="h3" id="manage-episodes-heading">Episodes</Title>
-            {episodePage.isError ? <Alert color="red" role="alert">{episodePage.error.message}</Alert> : null}
-            <DenseGrid<EpisodePresentation> testId="series-episodes-grid" ariaLabel="series episodes" data={episodePage.data?.items ?? []} total={episodePage.data?.total ?? 0}
-              onQueryChange={setEpisodeQuery} loading={episodePage.isFetching} defaultView="list"
-              emptyMessage="No episodes. Refresh metadata to get them."
-              artwork={episode => <MediaArtwork src={episode.artworkUrl} title={episode.title} variant="backdrop" />}
-              filters={[{ id: "season", label: "Season", options: (episodePage.data?.facets.season ?? []).map(value => ({ value, label: `Season ${value}` })) }]}
-              columns={[
-                { id: "title", header: "Title", accessorKey: "title", size: 240 },
-                { id: "episodeKey", header: "Episode", accessorKey: "episodeKey", size: 100, meta: { compact: true } },
-                { id: "airDate", header: "Air date", accessorKey: "airDate", size: 115 },
-                { id: "runtimeMinutes", header: "Runtime", accessorKey: "runtimeMinutes", size: 90, cell: ({ row }) => row.original.runtimeMinutes ? `${row.original.runtimeMinutes} min` : "Unknown" },
-                { id: "actions", header: "Actions", enableHiding: false, size: 160, cell: ({ row }) => <Button component="a" href={releasesHref(kind, id, row.original.episodeKey)} size="xs" variant="default">Search releases</Button> },
-              ]}
-            />
-          </section> : null}
-
-          <section id="manage-remove" className="manage-section manage-section--danger" aria-labelledby="manage-remove-heading">
-            <Title order={2} size="h3" id="manage-remove-heading">Remove from managed titles</Title>
-            <Text size="sm" c="dimmed">Tantalar stops searching for this title. Files on disk stay, and Media keeps playing them.</Text>
-            <Group><Button type="button" color="red" variant="outline" loading={working === "delete"} onClick={() => setDeletePending(true)}>Remove title</Button></Group>
-          </section>
+          {visited.has("files") ? <ManagedTitleFiles summary={summary} active={view === "files"} destinationLibraryId={form?.destinationLibraryId ?? item.destinationLibraryId}
+            working={working} setWorking={setWorking} onChanged={refreshAll} onNotice={setNotice} /> : null}
+          {visited.has("episodes") && kind === "series" ? <ManagedTitleEpisodes id={id} active={view === "episodes"} /> : null}
+          {/* Unsaved edits of the overview stay in reach beside a list. */}
+          {view !== "overview" && (dirty || formError) ? saveBar : null}
         </div>
       </div>
 
+      <LargeMonitoringDialog backlog={backlog} mode={form?.monitorMode ?? "all"} verb="Save" onCancel={() => setBacklog(null)}
+        onChoose={monitorMode => {
+          setBacklog(null);
+          if (form) setForm({ ...form, monitorMode });
+          void save(true, monitorMode);
+        }} />
+
       <ConfirmDialog opened={deletePending} title={`Remove ${item.title} from managed titles?`} confirmLabel="Remove title" busy={working === "delete"}
         onCancel={() => setDeletePending(false)} onConfirm={() => void remove()}>
-        Tantalar stops managing this title. Files on disk stay. Uploaded artwork is deleted.
+        <RemovalEffects count={1} />
       </ConfirmDialog>
 
-      <Modal returnFocus={false} onExitTransitionEnd={returnMoveFocus} opened={movePending !== null} onClose={() => { if (!working) setMovePending(null); }} title="Move file to version" centered>
-        {movePending ? <Stack gap="sm">
-          <Text size="sm">{isMoveRecovery(files.find(file => file.fileId === movePending.fileId) ?? {})
-            ? `Retry the move of ${fileName(movePending.path)} to ${versionProfiles.data?.profiles.find(profile => profile.id === movePending.versionId)?.name}?`
-            : `Move ${fileName(movePending.path)} from Default to ${versionProfiles.data?.profiles.find(profile => profile.id === movePending.versionId)?.name}?`}</Text>
-          <NativeSelect label="Target version" value={movePending.versionId} disabled={Boolean(working)}
-            onChange={event => void openMove({ ...movePending, versionId: event.currentTarget.value }, moveTrigger.current ?? event.currentTarget)}
-            data={moveTargets(files.find(file => file.fileId === movePending.fileId) ?? { libraryId: matchLibraryId ?? "" }).map(profile => ({ value: profile.id, label: profile.name }))} />
-          <Text size="sm">New file name: {fileName(movePending.destination)}</Text>
-          <Text size="sm">The file is renamed. If no Default file remains, Default becomes wanted again when monitored and still wanted.</Text>
-          {matchError ? <Text role="alert" size="sm" c="var(--tantalar-color-danger)">{matchError}</Text> : null}
-          <Group justify="flex-end">
-            <Button variant="default" disabled={Boolean(working)} onClick={() => setMovePending(null)}>Cancel</Button>
-            <Button loading={working === "move" || working === "move-preview"} onClick={() => void moveFile()}>Confirm move</Button>
-          </Group>
-        </Stack> : null}
-      </Modal>
     </div>
   );
-}
-
-const OTHER_EPISODE = "other";
-
-/**
- * The episode of a manual match: a listed episode, a listed special,
- * the next free special, or another number that the person types.
- */
-function EpisodeChoice({ detail, value, other, onChange }: {
-  detail: ManagedMediaDetail | undefined;
-  value: string;
-  other: boolean;
-  onChange: (value: string, other: boolean) => void;
-}) {
-  const episodes = detail?.item.episodes ?? [];
-  const listed = episodes.filter(episode => !/^S0+E/i.test(episode.episodeKey)).map(episode => ({ value: episode.episodeKey, label: `${episode.episodeKey} · ${episode.title}` }));
-  const specials = detail ? specialChoices(detail, true) : [];
-  const choices = [...specials, ...listed];
-  // A number from the file name that the series does not list shows as another number.
-  const typed = other || (value !== "" && !choices.some(choice => choice.value === value));
-  return <>
-    <NativeSelect label="Episode" value={typed ? OTHER_EPISODE : value}
-      onChange={event => event.currentTarget.value === OTHER_EPISODE ? onChange("", true) : onChange(event.currentTarget.value, false)}
-      data={[{ value: "", label: "Choose an episode" }, ...choices, { value: OTHER_EPISODE, label: "Another number…" }]} />
-    {typed ? <TextInput label="Episode number" placeholder="S01E01" value={value}
-      error={value && !EPISODE_KEY.test(value) ? "Use the form S01E01. For a special, use S00." : undefined}
-      onChange={event => onChange(event.currentTarget.value.trim().toUpperCase(), true)} /> : null}
-  </>;
 }

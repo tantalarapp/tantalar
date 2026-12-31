@@ -135,3 +135,29 @@ it("names the air date and the minimum availability of each wanted episode", asy
     [episodeKey, airDate, minimumAvailability])).toEqual([
     ["S01E01", "2026-12-10", "released"], ["S01E02", "2026-12-24", "released"], ["S01E03", "2026-12-31", "released"], ["S01E04", null, "released"]]);
 });
+
+it("counts only the monitored missing episodes that aired as a backlog", async () => {
+  const aired = (count: number, airDate = "2026-11-01") => Array.from({ length: count }, (_, i) => ({ season: 1, episode: i + 1, airDate }));
+  const backlog = async (minimum = 100) => (await series("backlog", { minimum }) as { series: Array<{ name: string; missing: number; monitorMode: string }> }).series
+    .map(({ name, missing, monitorMode }) => [name, missing, monitorMode]);
+  const add = async (name: string, more: object) => (await series("add-series", { name, provider: "tmdb", externalId: name, monitorMode: "all", ...more }) as { seriesId: string }).seriesId;
+
+  const daily = await add("Daily Show", { episodes: [...aired(100), { season: 2, episode: 1, airDate: "2026-12-20" }, { season: 2, episode: 2, airDate: "2026-12-21" }, { season: 2, episode: 3 }] });
+  await add("Longer Show", { episodes: aired(150) });
+  await add("Shorter Show", { episodes: aired(99) });
+  await add("Coming Show", { episodes: aired(150, "2027-02-01") });
+  await add("Quiet Show", { episodes: aired(150), monitorMode: "none" });
+  await add("Later Show", { episodes: aired(150), monitorMode: "future" });
+  // The episode of today counts. The one of tomorrow and the one without a date do not.
+  expect(await backlog()).toEqual([["Longer Show", 150, "all"], ["Daily Show", 101, "all"]]);
+
+  // It stays after a restart, and ends with new files or another choice.
+  await start();
+  expect(await backlog()).toHaveLength(2);
+  await series("mark-acquired", { seriesId: daily, episodeKey: "S01E01" });
+  expect(await backlog()).toHaveLength(2);
+  await series("mark-acquired", { seriesId: daily, episodeKey: "S01E02" });
+  expect((await backlog()).map(([name]) => name)).toEqual(["Longer Show"]);
+  await series("set-monitor-mode", { seriesId: daily, monitorMode: "future" });
+  expect((await backlog(1)).map(([name, missing]) => [name, missing])).toEqual([["Longer Show", 150], ["Shorter Show", 99], ["Daily Show", 1]]);
+});

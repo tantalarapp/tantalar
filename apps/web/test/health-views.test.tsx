@@ -528,7 +528,7 @@ describe("Control overview", () => {
     expect(document.getElementById(failed.getAttribute("aria-describedby")!)?.textContent).toBe("Music scan failed");
     fireEvent.click(failed);
     expect(navigate).toHaveBeenCalledWith("media", "libraries");
-    expect(screen.getByText("Needs attention", { selector: ".health-status" })).toBeTruthy();
+    expect(screen.getByText("Needs attention", { selector: ".tantalar-status" })).toBeTruthy();
   });
 
   it("shows a retry when the overview cannot load", async () => {
@@ -874,8 +874,8 @@ describe("Database storage in System health", () => {
     mount(<SystemHealthDashboard onNavigate={vi.fn()} />);
     await screen.findByTestId("system-health-dashboard");
     const diskWaitValue = screen.getByText("52%");
-    expect(diskWaitValue.className).not.toContain("health-status--blocked");
-    expect(diskWaitValue.className).not.toContain("health-status--degraded");
+    expect(diskWaitValue.closest(".tantalar-status")).toBeNull();
+    expect(diskWaitValue.dataset.tone).toBe("healthy");
     expect(within(screen.getByTestId("health-toolbar")).getByText("Healthy")).toBeTruthy();
   });
 

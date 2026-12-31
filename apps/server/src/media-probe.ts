@@ -5,7 +5,7 @@
  */
 import { execFile } from "node:child_process";
 import { basename } from "node:path";
-import { detectVideoCodec, hasVideoCodecLabel, type LibraryEntry, type VideoCodecName } from "@tantalar/contracts";
+import { detectFileVideoCodec, hasVideoCodecLabel, type FileVideoCodecName, type LibraryEntry, type VideoCodecName } from "@tantalar/contracts";
 
 export type ProbedMedia = Pick<LibraryEntry, "videoCodec" | "audioCodec" | "audioTracks" | "height" | "bitrateKbps" | "hdr" | "hdrKind" | "durationMs" | "width" | "videoPixelFormat">;
 
@@ -389,22 +389,23 @@ function primaryVideo(detail: MediaProbeDetail | undefined): MediaProbeStream | 
 
 /**
  * The video format of a library file. A measured format always wins over the file name, also when it is
- * one that Tantalar does not name here, such as AV1. The name counts only without a measurement.
+ * one that Tantalar does not name here, such as MPEG-2. The name counts only without a measurement.
  * `imported` is the format that the release name of the import states. It counts only when the file name states none.
  */
-export function fileVideoCodec(detail: MediaProbeDetail | undefined, path: string, imported?: VideoCodecName): VideoCodecName | undefined {
+export function fileVideoCodec(detail: MediaProbeDetail | undefined, path: string, imported?: VideoCodecName): FileVideoCodecName | undefined {
   const measured = new Set(detail?.streams.flatMap(stream => stream.type === "video" && stream.codec ? [stream.codec] : []));
   if (measured.size === 0) {
     const name = basename(path);
-    return imported && !hasVideoCodecLabel(name) ? imported : detectVideoCodec(name);
+    return imported && !hasVideoCodecLabel(name) ? imported : detectFileVideoCodec(name);
   }
   const primary = primaryVideo(detail);
   const codec = primary ? primary.codec : measured.size === 1 ? [...measured][0] : undefined;
-  return codec === "hevc" || codec === "h264" ? codec : undefined;
+  const named = servingVideoCodec(codec);
+  return named === "unknown" ? undefined : named;
 }
 
 /** `videoCodecs` for a row that stands for several files: each known format one time. Without a known format, nothing. */
-export function videoCodecsOf(codecs: Iterable<VideoCodecName | undefined>): { videoCodecs?: VideoCodecName[] } {
+export function videoCodecsOf(codecs: Iterable<FileVideoCodecName | undefined>): { videoCodecs?: FileVideoCodecName[] } {
   const known = [...new Set(codecs)].filter(codec => codec !== undefined).sort();
   return known.length ? { videoCodecs: known } : {};
 }

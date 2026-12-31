@@ -38,8 +38,8 @@
   outline-offset: -2px;
 }
 
-.tantalar-grid-row-action[data-selected] {
-  background: color-mix(in srgb, var(--tantalar-color-primary) 11%, transparent);
+.tantalar-grid-detail[data-activatable] {
+  cursor: pointer;
 }
 
 /* Toolbar: search fills the first row; sort, customize and layout stay one tap away beside it. */
@@ -88,10 +88,6 @@
 .tantalar-explorer__filter-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: calc(var(--tantalar-space-unit, 4px) * 3); padding-top: calc(var(--tantalar-space-unit, 4px) * 3); }
 .tantalar-explorer__filter-fields > * { min-width: 0; }
 .tantalar-explorer__labels { display: flex; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit) * 2); }
-.tantalar-metadata-tag, .tantalar-explorer__label-button { display: inline-flex; align-items: center; max-width: 100%; padding: var(--tantalar-space-unit, 4px) calc(var(--tantalar-space-unit, 4px) * 2); border: 1px solid var(--tantalar-color-border, #2d3039); border-radius: calc(var(--tantalar-radius-md, 8px) * .5); background: var(--tantalar-color-surface-raised, #1f222b); color: var(--tantalar-color-text, #f2f4ee); font: inherit; font-size: .85em; line-height: 1.2; text-align: start; text-decoration: none; overflow-wrap: anywhere; }
-.tantalar-explorer__label-button { cursor: pointer; }
-.tantalar-explorer__label-button:hover { border-color: var(--tantalar-color-primary, #c4f000); }
-.tantalar-explorer__label-button:focus-visible { outline: 2px solid var(--tantalar-color-primary); outline-offset: 3px; }
 .tantalar-explorer__items { display: grid; gap: calc(var(--tantalar-space-unit) * 3); }
 .tantalar-explorer[data-view="columns"] .tantalar-explorer__items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .tantalar-explorer[data-view="small"] .tantalar-explorer__items { grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); }
@@ -107,6 +103,8 @@
 .tantalar-explorer__basics > div { min-width: 0; max-width: 100%; }
 .tantalar-explorer__field { min-width: 0; overflow-wrap: anywhere; }
 .tantalar-explorer__field[data-primary] { font-weight: 600; }
+/* A tag beside its neighbours starts on their line, whatever the line height of the text. */
+.tantalar-explorer__field > div > .tantalar-metadata-tag, .tantalar-explorer__field > .tantalar-metadata-tag { vertical-align: top; }
 .tantalar-explorer__label { color: var(--tantalar-color-text-dimmed); font-size: 0.8em; }
 .tantalar-explorer__field[data-action] { margin-top: auto; }
 .tantalar-explorer__detail { flex: 0 0 auto; min-width: 0; }
@@ -119,8 +117,18 @@
 /* A labelled value takes its own line, with the values of one card in one column. */
 .tantalar-explorer__basics > [data-labelled] { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr); flex: 1 0 100%; align-items: baseline; justify-items: start; gap: calc(var(--tantalar-space-unit) * 2); }
 .tantalar-explorer__basics > [data-labelled] > .tantalar-explorer__label { font-size: 0.75rem; }
-.tantalar-explorer__basics .tantalar-explorer__label-button { color: inherit; text-decoration: none; }
-.tantalar-explorer__basics .tantalar-explorer__label-button:hover { border-color: var(--tantalar-color-primary, #c4f000); }
+/* The lines of one label: a line of file qualities never reads as a pair with the line of codecs below it. */
+.tantalar-explorer__group { display: grid; gap: calc(var(--tantalar-space-unit) * 2); min-width: 0; }
+/* In a narrow card the label goes above its values, so the tags get the full width. */
+.tantalar-explorer__basics:has(> [data-labelled]) { container-type: inline-size; }
+@container (max-width: 12rem) {
+  .tantalar-explorer__basics > [data-labelled] { grid-template-columns: minmax(0, 1fr); gap: var(--tantalar-space-unit); }
+}
+.tantalar-explorer__facts { display: flex; flex-wrap: wrap; color: var(--tantalar-color-text-dimmed); font-size: 0.875rem; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.tantalar-explorer__facts > span { display: inline-flex; }
+.tantalar-explorer__facts > :not(:last-child)::after { content: "·"; content: "·" / ""; margin-inline: calc(var(--tantalar-space-unit) * 1.5); }
+.tantalar-explorer__facts .tantalar-explorer__label-button { padding: 0; background: none; color: inherit; font-size: inherit; font-weight: inherit; line-height: inherit; }
+.tantalar-explorer__facts .tantalar-explorer__label-button:hover { background: none; color: var(--tantalar-color-text); text-decoration: underline; }
 .tantalar-explorer:is([data-view="columns"], [data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__fields { flex: 1; }
 .tantalar-explorer:is([data-view="columns"], [data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__field[data-primary] { font-size: 1.0625rem; line-height: 1.4; }
 /* Two title lines in every tile keep the tags and actions of one row on the same lines. */
@@ -160,6 +168,28 @@
   .tantalar-explorer[data-view="list"] .tantalar-explorer__fields { display: flex; align-items: stretch; }
 }
 
+/* Summary list: the title and one line of values beside a preview of the same height. */
+.tantalar-explorer[data-list="summary"] .tantalar-explorer__items { container-type: inline-size; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
+.tantalar-explorer[data-list="summary"] .tantalar-explorer__item { flex-wrap: wrap; align-items: center; }
+.tantalar-explorer[data-list="summary"] .tantalar-explorer__artwork { flex: 0 0 6rem; width: 6rem; }
+.tantalar-explorer[data-list="summary"] .tantalar-explorer__fields { display: contents; }
+.tantalar-explorer__summary { flex: 1 1 0; min-width: 0; display: grid; gap: var(--tantalar-space-unit, 4px); }
+.tantalar-explorer__summary-line { color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: 0.875rem; line-height: 1.4; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tantalar-explorer[data-list="summary"] .tantalar-explorer__field[data-action] { flex: 0 0 auto; margin-block: 0; }
+/* Narrow lists: the action takes its own row, so the title keeps the width. */
+@container (max-width: 30rem) {
+  .tantalar-explorer[data-list="summary"] .tantalar-explorer__field[data-action] { flex-basis: 100%; }
+  .tantalar-explorer[data-list="summary"] .tantalar-explorer__field[data-action] .mantine-Button-root { width: 100%; min-height: 2.5rem; }
+}
+@container (max-width: 20rem) {
+  .tantalar-explorer[data-list="summary"] .tantalar-explorer__item { padding-inline: 0.5rem; column-gap: 0.5rem; }
+  .tantalar-explorer[data-list="summary"] .tantalar-explorer__artwork { flex-basis: 5rem; width: 5rem; }
+  .tantalar-explorer[data-list="summary"] .tantalar-explorer__summary-line { font-size: 0.75rem; }
+}
+@media (pointer: coarse) {
+  .tantalar-explorer[data-list="summary"] .tantalar-explorer__field[data-action] .mantine-Button-root { min-height: 2.5rem; }
+}
+
 .tantalar-grid-table th,
 .tantalar-grid-table td {
   overflow: hidden;
@@ -172,19 +202,34 @@
 .tantalar-grid-table td[data-lead] { white-space: normal; overflow-wrap: anywhere; }
 .tantalar-grid-folded { display: flex; flex-wrap: wrap; gap: 2px calc(var(--tantalar-space-unit, 4px) * 4); margin: 0; font-size: 0.75rem; line-height: 1.5; }
 .tantalar-grid-folded + * { margin-top: calc(var(--tantalar-space-unit, 4px) * 2); }
-.tantalar-grid-folded > div { display: inline-flex; align-items: baseline; gap: var(--tantalar-space-unit, 4px); min-width: 0; }
+.tantalar-grid-folded > div { display: inline-flex; align-items: baseline; gap: var(--tantalar-space-unit, 4px); min-width: 0; max-width: 100%; }
 .tantalar-grid-folded dt { flex: 0 0 auto; color: var(--tantalar-color-text-dimmed, #a3a8b3); }
-.tantalar-grid-folded dd { min-width: 0; margin: 0; }
-.tantalar-grid-folded dd * { font-size: inherit; }
-/* The label names the value, so the tag box adds nothing here. */
-.tantalar-grid-folded .tantalar-metadata-tag { padding: 0; border: 0; background: none; line-height: inherit; }
+.tantalar-grid-folded dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.tantalar-grid-folded dd :not(.tantalar-metadata-tag, .tantalar-explorer__label-button) { font-size: inherit; }
 
-/* A row message belongs to the row above it: no line between them. */
-.tantalar-grid-table tr[data-has-detail] { border-bottom: 0; }
+/* A row has a fill (stripe or hover) and a tint (checked or selected). A sticky cell repeats both over its own base. */
+.tantalar-grid-table > tbody > tr {
+  --grid-row-fill: transparent;
+  --grid-row-tint: transparent;
+  background: linear-gradient(var(--grid-row-tint), var(--grid-row-tint)), var(--grid-row-fill);
+}
+.tantalar-grid-table > tbody > tr[data-stripe] { --grid-row-fill: var(--tantalar-row-stripe); }
+.tantalar-grid-table > tbody > tr[data-checked] { --grid-row-tint: color-mix(in srgb, var(--tantalar-color-primary) 8%, transparent); }
+.tantalar-grid-table > tbody > tr[data-selected] { --grid-row-tint: color-mix(in srgb, var(--tantalar-color-primary) 11%, transparent); }
+
+/* A row message belongs to the row above it: both have the same stripe, tint and hover. */
 .tantalar-grid-table .tantalar-grid-detail > td { white-space: normal; overflow: visible; }
 .tantalar-grid-table tr[data-has-detail] > td { padding-bottom: 0 !important; }
-.tantalar-grid-table tr[data-has-detail]:hover + .tantalar-grid-detail,
-.tantalar-grid-table tr[data-has-detail]:has(+ .tantalar-grid-detail:hover) { background: var(--table-highlight-on-hover-color, var(--table-hover-color)); }
+@media (hover: hover) {
+  .tantalar-grid-table > tbody > tr:hover,
+  .tantalar-grid-table > tbody > tr[data-has-detail]:hover + .tantalar-grid-detail,
+  .tantalar-grid-table > tbody > tr[data-has-detail]:has(+ .tantalar-grid-detail:hover) { --grid-row-fill: var(--tantalar-row-hover); }
+}
+@media (hover: none) {
+  .tantalar-grid-table > tbody > tr:active,
+  .tantalar-grid-table > tbody > tr[data-has-detail]:active + .tantalar-grid-detail,
+  .tantalar-grid-table > tbody > tr[data-has-detail]:has(+ .tantalar-grid-detail:active) { --grid-row-fill: var(--tantalar-row-hover); }
+}
 
 .tantalar-download-title,
 .tantalar-download-failure { white-space: normal; overflow-wrap: anywhere; }
@@ -222,10 +267,9 @@
 .tantalar-grid-table .tantalar-grid-select { width: 36px; vertical-align: middle; }
 .tantalar-grid-table .tantalar-grid-leading { width: 52px; vertical-align: middle; overflow: visible; text-align: center; }
 .tantalar-explorer[data-density="comfortable"] .tantalar-grid-table .tantalar-grid-leading { width: 60px; }
-.tantalar-grid-table tr[data-checked] > td { background: color-mix(in srgb, var(--tantalar-color-primary) 8%, transparent); }
 .tantalar-explorer__item[data-selectable] { position: relative; }
 .tantalar-explorer__item[data-checked] { border-color: color-mix(in srgb, var(--tantalar-color-primary) 60%, var(--tantalar-color-border)); background: color-mix(in srgb, var(--tantalar-color-primary) 8%, var(--tantalar-color-surface)); }
-/* Card checkbox sits on the artwork corner, on its own small surface so it reads on any poster. */
+/* The checkbox of a card without artwork sits in the card corner. */
 .tantalar-explorer__select {
   position: absolute;
   z-index: 1;
@@ -237,12 +281,44 @@
   border-radius: calc(var(--tantalar-radius-md, 8px) - 2px);
   background: color-mix(in srgb, var(--tantalar-color-surface, #171920) 88%, transparent);
 }
-.tantalar-explorer__artwork > .tantalar-explorer__select {
-  top: var(--tantalar-space-unit, 4px);
-  inset-inline-start: var(--tantalar-space-unit, 4px);
-}
 @media (pointer: coarse) {
   .tantalar-explorer__check { --checkbox-size: 1.5rem; }
   .tantalar-explorer__select { padding: 8px; }
   .tantalar-grid-table .tantalar-grid-select { width: 40px; }
+}
+/* On artwork the box has no surface of its own. A light edge inside a dark ring reads on bright and dark posters. */
+.tantalar-explorer__artwork > .tantalar-explorer__select {
+  --poster-check-ink: var(--tantalar-color-media-overlay, #10121a);
+  --poster-check-edge: var(--tantalar-color-media-text, #f2f4ee);
+  --poster-check-gap: 8px;
+  top: 0;
+  inset-inline-start: 0;
+  padding: var(--poster-check-gap);
+  border-radius: 0;
+  background: none;
+}
+.tantalar-explorer__artwork > .tantalar-explorer__select .mantine-Checkbox-input {
+  position: relative;
+  border: 1.5px solid var(--poster-check-edge);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--poster-check-ink) 72%, transparent);
+}
+/* The checkbox itself takes the clicks around its box, so Shift and a click still select a range. */
+.tantalar-explorer__artwork > .tantalar-explorer__select .mantine-Checkbox-input::before { content: ""; position: absolute; inset: calc(-1.5px - var(--poster-check-gap)); }
+.tantalar-explorer__artwork > .tantalar-explorer__select .mantine-Checkbox-input:not(:checked) { background-color: color-mix(in srgb, var(--poster-check-ink) 20%, transparent); }
+.tantalar-explorer__artwork > .tantalar-explorer__select .mantine-Checkbox-input:disabled { opacity: 0.6; }
+.tantalar-explorer__artwork > .tantalar-explorer__select .mantine-Checkbox-input:focus-visible {
+  outline: 2px solid var(--poster-check-edge);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px var(--poster-check-ink);
+}
+@media (any-pointer: coarse) {
+  .tantalar-explorer__artwork > .tantalar-explorer__select { --poster-check-gap: 10px; }
+  .tantalar-explorer__artwork > .tantalar-explorer__select .mantine-Checkbox-body { --checkbox-size: 1.5rem; }
+}
+/* With a mouse only, the box waits for the card, the keyboard or a selection. A device that also has touch always shows it. */
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .tantalar-explorer__artwork > .tantalar-explorer__select { opacity: 0; transition: opacity 120ms ease; }
+  .tantalar-explorer__item:hover .tantalar-explorer__select,
+  .tantalar-explorer__item:is(:focus-visible, :has(:focus-visible)) .tantalar-explorer__select,
+  .tantalar-explorer[data-selecting] .tantalar-explorer__select { opacity: 1; }
 }

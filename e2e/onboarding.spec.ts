@@ -66,7 +66,13 @@ test("guided setup: required steps first, optional steps skippable, resumable, a
   await expect(page.getByRole("button", { name: "Use Graphite theme" })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await heading(page, "How you watch");
-  await expect(page.getByRole("radio", { name: /^Another app/ })).toBeChecked();
+  const anotherApp = page.getByRole("radio", { name: /^Another app/ });
+  await expect(anotherApp).not.toBeChecked();
+  await expect(page.getByRole("radio", { name: /^Tantalar in this browser/ })).not.toBeChecked();
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+  await anotherApp.click();
+  await expect(anotherApp).toBeChecked();
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Continue", exact: true }).focus();
   await page.keyboard.press("Enter");
   await heading(page, "Libraries");

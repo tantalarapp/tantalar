@@ -4,7 +4,7 @@ import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AvailableUpdate, UpdateStatus } from "@tantalar/contracts";
 import { ProductVersion } from "../src/shell/ProductVersion";
-import { UpdateLine, UpdatesPage } from "../src/shell/UpdatesPage";
+import { UpdateNotice, UpdatesPage } from "../src/shell/UpdatesPage";
 import { interruptions, splitPoint } from "../src/shell/updates-model";
 import { matchingPages, matchingSettings } from "../src/shell/control-search";
 import { api } from "../src/api";
@@ -508,14 +508,15 @@ describe("the quiet signs outside the page", () => {
     expect(mock.updates).not.toHaveBeenCalled();
   });
 
-  it("adds one line to the Overview only when an update exists", async () => {
-    mount(<UpdateLine />);
+  it("adds the update action to the Overview heading only when an update exists", async () => {
+    mount(<UpdateNotice />);
     await waitFor(() => expect(mock.updates).toHaveBeenCalled());
-    expect(screen.queryByTestId("update-line")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
     cleanup();
     mock.updates.mockResolvedValue(status({ available: available() }));
-    mount(<UpdateLine />);
-    expect((await screen.findByTestId("update-line")).textContent).toBe("Tantalar 0.0.2 Alpha is available. See what changes");
+    mount(<UpdateNotice />);
+    const link = await screen.findByRole("link", { name: "Update available 0.0.2 Alpha Release notes" });
+    expect(link.getAttribute("href")).toBe("#/admin/system/updates");
   });
 
   it("is in the search of Control", () => {

@@ -8,13 +8,16 @@ import type { ServiceContainer } from "../container.js";
 import type { EventBus } from "../events.js";
 import { safeJobError, type JobResult } from "../scheduler.js";
 import { qualityLabels, qualityUpgradeReason, type QualitySettings } from "../quality-settings.js";
-import { activeWorkKeys, normalizeQualityProfile, FAILED_BEFORE_REASON, hasAutomaticIndexer, isLocalEpisode, WAITS_FOR_RETRY_REASON, searchManagedReleases, refreshManagedDispatchContext } from "./managed-search.js";
+import { activeWorkKeys, normalizeQualityProfile, FAILED_BEFORE_REASON, hasAutomaticIndexer, isLocalEpisode, DEFERRED_REASON, WAITS_FOR_RETRY_REASON, searchManagedReleases, refreshManagedDispatchContext } from "./managed-search.js";
 import { wantedVersionProfileIds, versionWorkKey } from "../version-profiles.js";
 import { GrabPipeline } from "./pipeline.js";
+import { SearchTurns } from "./search-turns.js";
 
 /** At most this many files get a search in one run, and the run looks at this many files to find them. */
 const SEARCHES = 20;
 const FILES = 1000;
+const TURNS = "upgrade-turns";
+const EPISODE = /^(.*):(S\d{2,3}E\d{2,4})$/;
 
 /** Bounded upgrade pass over installed, monitored media; completed downloads do not block future upgrades. */
 export async function runUpgradeSearch(db: Kysely<Db>, container: ServiceContainer, jobs: DownloadJobStore, decisions: ReleaseDecisionStore, bus: EventBus, quality: QualitySettings, runId: string): Promise<JobResult> {
@@ -22,21 +25,25 @@ export async function runUpgradeSearch(db: Kysely<Db>, container: ServiceContain
     return { state: "skipped", outcome: "No indexer allows automatic search.", counts: { searched: 0, grabbed: 0, skipped: 0, failed: 0 } };
   }
   const store = new PluginDocumentStore(db);
-  const cursor = (await store.get("dev.tantalar.core.jobs", "upgrade-cursor"))?.doc;
-  const base = db.selectFrom("media_catalog").selectAll().where("itemKey", "not like", "existing:%").orderBy("fileId");
-  let files = await (typeof cursor === "string" ? base.where("fileId", ">", cursor) : base).limit(FILES).execute();
-  if (!files.length && cursor) files = await base.limit(FILES).execute();
+  const all = await db.selectFrom("media_catalog").select(["fileId", "itemKey"]).where("itemKey", "not like", "existing:%").orderBy("fileId").execute();
+  const turns = await SearchTurns.open({ store, name: TURNS, items: all, key: file => file.fileId, cursor: "upgrade-cursor",
+    kind: file => EPISODE.test(file.itemKey) ? "series" : "movie", known: new Set(all.map(file => file.fileId)) });
   const active = await activeWorkKeys(jobs);
   const pipeline = new GrabPipeline({ bus, container, jobs });
   let searched = 0, grabbed = 0, skipped = 0, failed = 0, tried = 0;
   const reasons = new Set<string>();
-  const saveCursor = (fileId: string) => store.put("dev.tantalar.core.jobs", "upgrade-cursor", fileId);
+  const refusedIndexers = new Set<string>();
   const seen = new Set<string>();
-  let last: string | undefined;
-  for (const file of files) {
-    if (tried === SEARCHES) break;
-    last = file.fileId;
+  let looked = 0;
+  for (const entry of turns.items()) {
+    if (tried === SEARCHES || looked === FILES) break;
+    const episode = EPISODE.exec(entry.itemKey);
+    const kind = episode ? "series" : "movie";
+    looked++;
+    const file = await db.selectFrom("media_catalog").selectAll().where("fileId", "=", entry.fileId).executeTakeFirst();
+    if (!file) continue;
     const before = tried;
+    let deferred = false;
     const key = versionWorkKey(file.itemKey, file.versionId);
     try {
       if (seen.has(key) || active.has(key)) {
@@ -49,8 +56,6 @@ export async function runUpgradeSearch(db: Kysely<Db>, container: ServiceContain
       if (span && (span.episodeKeys.length > 1 || (parseFileEpisodes(basename(file.path))?.episodes.length ?? 1) > 1)) {
         skipped++; reasons.add("Upgrades of files with several episodes are not supported."); continue;
       }
-      const episode = /^(.*):(S\d{2,3}E\d{2,4})$/.exec(file.itemKey);
-      const kind = episode ? "series" : "movie";
       const id = episode?.[1] ?? file.itemKey;
       const record = await container.resolve(`dev.tantalar.capability.automation.${kind === "movie" ? "movies" : "series"}`).invoke(kind === "movie" ? "get-movie" : "get-series", kind === "movie" ? { movieId: id } : { seriesId: id }) as Record<string, unknown>;
       if (episode && isLocalEpisode(record, episode[2]!)) { skipped++; continue; }
@@ -66,8 +71,10 @@ export async function runUpgradeSearch(db: Kysely<Db>, container: ServiceContain
       tried++;
       // Read the media file only for an eligible item. A stat can wake a sleeping array disk.
       if (!(await stat(file.path)).isFile()) { skipped++; reasons.add("Installed file is unavailable. Rescan its library."); continue; }
-      const result = await searchManagedReleases(container, decisions, kind, id, "automatic", episode?.[2], bus, undefined, runId, quality, file.versionId, quality.versions, jobs);
-      searched++;
+      const result = await searchManagedReleases(container, decisions, kind, id, "automatic", episode?.[2], bus, undefined, runId, quality, file.versionId, quality.versions, jobs, false, refusedIndexers);
+      deferred = result.deferred;
+      if (deferred && !result.failures.length) { skipped++; reasons.add(DEFERRED_REASON); continue; }
+      if (!deferred) searched++;
       if (result.failures.length && !result.candidates.length && !result.failedBefore) { failed++; reasons.add("Indexer search failed. Check Acquisition → Indexers."); continue; }
       if (!result.context.availabilityMet) { skipped++; reasons.add("Availability threshold has not been reached."); continue; }
       const dispatch = await pipeline.decide({ itemKey: file.itemKey, versionId: file.versionId, candidates: result.candidates, profile: result.context.profile, blacklistedGuids: result.blacklistedGuids, mode: "automatic", correlationId: runId,
@@ -87,8 +94,14 @@ export async function runUpgradeSearch(db: Kysely<Db>, container: ServiceContain
       }
       reasons.add(safeJobError(error));
     }
-    finally { if (tried > before) await saveCursor(file.fileId); }
+    finally {
+      if (deferred) { tried = before; turns.deferred(entry); }
+      else {
+        turns.done(entry, tried > before);
+        if (tried > before) await turns.save();
+      }
+    }
   }
-  if (last) await saveCursor(last);
-  return { state: failed ? searched ? "partial" : "blocked" : files.length ? "succeeded" : "skipped", outcome: `${searched} searched, ${grabbed} upgrades grabbed, ${skipped} skipped, ${failed} failed.`, counts: { searched, grabbed, skipped, failed }, reasons: [...reasons] };
+  await turns.save();
+  return { state: failed ? searched ? "partial" : "blocked" : all.length ? "succeeded" : "skipped", outcome: `${searched} searched, ${grabbed} upgrades grabbed, ${skipped} skipped, ${failed} failed.`, counts: { searched, grabbed, skipped, failed }, reasons: [...reasons] };
 }

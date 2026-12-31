@@ -31,6 +31,9 @@ const apiMock = vi.hoisted(() => ({
   grabManagedRelease: vi.fn(),
   allowManagedRelease: vi.fn(),
   managedMediaDetail: vi.fn(),
+  managedMediaSummary: vi.fn(),
+  quality: vi.fn(),
+  managedFiles: vi.fn(),
   updateManagedMedia: vi.fn(),
   refreshManagedMedia: vi.fn(),
   managedEpisodes: vi.fn(),
@@ -126,6 +129,7 @@ function catalogFixture(counts: () => { all: number; unmatched: number }, items:
 }
 const rateCalls = () => apiMock.catalogPage.mock.calls.filter(([options]) => options?.pageSize === 1).length;
 import { ManagedTitlePage } from "../src/shell/ManagedTitlePage";
+import { episodesOf, filesOf, summaryOf } from "./managed-title-answers";
 
 beforeAll(() => {
   // The open list scrolls to its selected title. jsdom has no layout.
@@ -210,6 +214,10 @@ beforeEach(() => {
   apiMock.managedReleases.mockReset().mockResolvedValue({ item: { id: "movie-tmdb-9001", kind: "movie", title: "Fixture Movie", itemKey: "movie-tmdb-9001" }, releases: [], failures: [] });
   apiMock.grabManagedRelease.mockReset().mockResolvedValue({ download: { downloadId: "job-1", state: "downloading" } });
   apiMock.managedMediaDetail.mockReset().mockResolvedValue({ item: { id: "movie-tmdb-9001", kind: "movie", title: "Fixture Movie", monitored: true, episodes: [], manualFields: [] }, files: [] });
+  // The title page reads the same title in small answers.
+  apiMock.managedMediaSummary.mockReset().mockImplementation(async () => summaryOf(await apiMock.managedMediaDetail()));
+  apiMock.quality.mockReset().mockResolvedValue({ profiles: [] });
+  apiMock.managedFiles.mockReset().mockImplementation(async (_kind, _id, query) => filesOf(await apiMock.managedMediaDetail(), query));
   apiMock.updateManagedMedia.mockReset().mockResolvedValue({ updated: true });
   apiMock.refreshManagedMedia.mockReset().mockResolvedValue({ refreshed: true });
   apiMock.managedEpisodes.mockReset().mockResolvedValue({ items: [], total: 0, facets: { season: [] } });
@@ -1315,6 +1323,8 @@ describe("Control operation views", () => {
     ));
 
     expect(await screen.findByText("All changes saved.")).toBeTruthy();
+    expect(apiMock.catalogPage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Files" }));
     await screen.findByRole("option", { name: "Fixture Movie.mkv · 1080p" });
     fireEvent.change(await screen.findByLabelText("Catalog file"), { target: { value: "file-1" } });
     // One column, so both selectors have the same width. The full path wraps below the chosen file.
@@ -1391,7 +1401,7 @@ describe("Control operation views", () => {
     apiMock.catalogPage.mockImplementation(async ({ search }: { search?: string }) => search
       ? { items: search === "old film" ? [file(901, "Old Film")] : [], page: 1, pageSize: 200, total: search === "old film" ? 1 : 0, totalPages: 1 }
       : { items: Array.from({ length: 200 }, (_, n) => file(n)), page: 1, pageSize: 200, total: 1_240, totalPages: 7 });
-    mount(<ManagedTitlePage kind="movie" id={item.id} />);
+    mount(<ManagedTitlePage kind="movie" id={item.id} section="files" />);
     expect(await screen.findByText(/newest 200 of 1,240 files/)).toBeTruthy();
     const list = screen.getByLabelText("Catalog file") as HTMLSelectElement;
     fireEvent.change(list, { target: { value: "file-3" } });
@@ -1415,7 +1425,7 @@ describe("Control operation views", () => {
       if (search) throw new Error("The server does not answer.");
       return { items: [{ fileId: "file-1", libraryId: "movies", itemKey: "unmatched", path: "/media/movies/Film.mkv", quality: "1080p" }], page: 1, pageSize: 200, total: 1, totalPages: 1 };
     });
-    mount(<ManagedTitlePage kind="movie" id={item.id} />);
+    mount(<ManagedTitlePage kind="movie" id={item.id} section="files" />);
     fireEvent.change(await screen.findByLabelText("Find a file"), { target: { value: "film" } });
     expect(await screen.findByRole("option", { name: "Files could not be loaded" })).toBeTruthy();
     expect(screen.getByText("The server does not answer.")).toBeTruthy();
@@ -1508,7 +1518,7 @@ describe("Control operation views", () => {
     apiMock.managedMedia.mockResolvedValue({ items: [item] });
     apiMock.managedMediaDetail.mockResolvedValue({ item: { ...item, episodes: [] }, files: [file] });
     apiMock.catalogPage.mockResolvedValue({ items: [file], page: 1, total: 1, totalPages: 1, pageSize: 200 });
-    mount(<ManagedTitlePage kind="movie" id={item.id} />);
+    mount(<ManagedTitlePage kind="movie" id={item.id} section="files" />);
     fireEvent.click(await screen.findByRole("button", { name: "Move to version", exact: true }));
     let confirmation = await screen.findByRole("dialog", { name: "Move file to version" });
     expect(within(confirmation).getByText("Move Fixture Movie 2160p.mkv from Default to 4K HDR?")).toBeTruthy();
@@ -1550,7 +1560,7 @@ describe("Control operation views", () => {
     apiMock.managedMedia.mockResolvedValue({ items: [item] });
     apiMock.managedMediaDetail.mockResolvedValue({ item: { ...item, episodes: [] }, files: [file] });
     apiMock.catalogPage.mockResolvedValue({ items: [file], page: 1, total: 1, totalPages: 1, pageSize: 200 });
-    mount(<ManagedTitlePage kind="movie" id={item.id} />);
+    mount(<ManagedTitlePage kind="movie" id={item.id} section="files" />);
     fireEvent.click(await screen.findByRole("button", { name: "Retry move", exact: true }));
     const confirmation = await screen.findByRole("dialog", { name: "Move file to version" });
     expect(within(confirmation).getByText("Retry the move of Fixture Movie 2160p.mkv to 4K HDR?")).toBeTruthy();
@@ -1568,7 +1578,7 @@ describe("Control operation views", () => {
     apiMock.managedEpisodes.mockResolvedValue({ items: [episode], total: 1, facets: { season: ["1"] } });
     const review = { token: "a".repeat(64), changes: [{ label: "S01E01", before: "First steps", after: "Provider correction" }] };
     apiMock.refreshManagedMedia.mockRejectedValueOnce(Object.assign(new Error("Review required"), { review }));
-    mount(<ManagedTitlePage kind="series" id="series-journey" />);
+    mount(<ManagedTitlePage kind="series" id="series-journey" section="episodes" />);
     expect(await screen.findByRole("img", { name: "First steps backdrop" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Refresh metadata" }));
     const region = await screen.findByRole("region", { name: "Review metadata changes" });
@@ -1577,6 +1587,62 @@ describe("Control operation views", () => {
     fireEvent.click(within(region).getByRole("button", { name: "Apply reviewed changes" }));
     await waitFor(() => expect(apiMock.refreshManagedMedia).toHaveBeenLastCalledWith("series", "series-journey", review.token));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Review metadata changes" })).toBeNull());
+  });
+
+  it("removes a title from its header, keeps it after a failure and has no Remove section", async () => {
+    const item = { id: "movie-harbour", kind: "movie", title: "Harbour", monitored: true, qualityProfile: "hd" };
+    apiMock.managedMediaDetail.mockResolvedValue({ item: { ...item, episodes: [], manualFields: [] }, files: [] });
+    apiMock.deleteManagedMedia.mockRejectedValueOnce(new Error("The movie service is offline."))
+      // The first request can finish on the server after the page reported a failure.
+      .mockRejectedValueOnce(Object.assign(new Error("Managed item not found."), { status: 404 }));
+    window.history.replaceState(null, "", "#/admin/media/managed/movie/movie-harbour?section=details");
+    mount(<ManagedTitlePage kind="movie" id="movie-harbour" />);
+    const remove = await screen.findByRole("button", { name: "Remove title" });
+    expect(remove.previousElementSibling?.textContent).toBe("Refresh metadata");
+    expect(within(screen.getByRole("navigation", { name: "Title sections" })).queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Remove from managed titles" })).toBeNull();
+    for (const outcome of ["failed", "removed"]) {
+      fireEvent.click(screen.getByRole("button", { name: "Remove title" }));
+      const dialog = await screen.findByRole("dialog", { name: "Remove Harbour from managed titles?" });
+      expect(within(dialog).getByText(/Files in your libraries stay on disk/)).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Remove title" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      if (outcome === "failed") {
+        expect(await screen.findByText("The movie service is offline.")).toBeTruthy();
+        expect(window.location.hash).toBe("#/admin/media/managed/movie/movie-harbour?section=details");
+      }
+    }
+    expect(apiMock.deleteManagedMedia.mock.calls).toEqual([["movie", "movie-harbour"], ["movie", "movie-harbour"]]);
+    await waitFor(() => expect(window.location.hash).toBe("#/admin/media/managed"));
+  });
+
+  it("lists episodes with one line of values that screen readers can still name", async () => {
+    const item = { id: "series-journey", kind: "series" as const, title: "Journey", monitored: true };
+    const episodes = [
+      { episodeKey: "S00E01", title: "First steps", runtimeMinutes: 3, airDate: "2024-03-09", artworkUrl: "/still" },
+      { episodeKey: "S00E02", title: "Second steps", runtimeMinutes: 0 },
+    ];
+    apiMock.managedMedia.mockResolvedValue({ items: [item] });
+    apiMock.managedMediaDetail.mockResolvedValue({ item: { ...item, episodes, manualFields: [] }, files: [] });
+    apiMock.managedEpisodes.mockResolvedValue({ items: episodes, total: 2, facets: { season: ["0"] } });
+    mount(<ManagedTitlePage kind="series" id="series-journey" section="episodes" />);
+    const grid = await screen.findByTestId("series-episodes-grid");
+    const [first, second] = await within(grid).findAllByRole("listitem");
+    const date = new Date("2024-03-09T00:00:00Z").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+    const line = first!.querySelector(".tantalar-explorer__summary-line")!;
+    expect(line.textContent).toBe(`Episode: S00E01\u00a0· Air date: ${date}\u00a0· Runtime: 3 min`);
+    // A value that the episode does not have leaves no separator and no placeholder.
+    expect(second!.querySelector(".tantalar-explorer__summary-line")!.textContent).toBe("Episode: S00E02");
+    expect(within(second!).getByRole("img", { name: "Second steps backdrop unavailable" })).toBeTruthy();
+    expect(within(first!).getByRole("link", { name: "Search releases" }).getAttribute("href")).toContain("S00E01");
+    // With the title hidden, the next value leads the row in the same words.
+    fireEvent.click(within(grid).getByRole("button", { name: "Customize" }));
+    for (const name of [/^Title/, /^Episode/]) fireEvent.click(await screen.findByRole("menuitem", { name }));
+    expect(within(grid).getAllByRole("listitem")[0]!.querySelector("[data-primary]")!.textContent).toBe(date);
+    // The other layouts keep their own fields.
+    fireEvent.click(within(grid).getByRole("button", { name: "Details layout" }));
+    expect(within(grid).getByRole("columnheader", { name: /Air date/ })).toBeTruthy();
+    expect(within(grid).getByText("2024-03-09")).toBeTruthy();
   });
 
   it("opens the quick panel from the whole tile and by keyboard without taking over its actions", async () => {
@@ -1780,6 +1846,63 @@ describe("Control operation views", () => {
     await waitFor(() => expect(apiMock.deleteIndexer).toHaveBeenCalledWith("idx-1"));
   });
 
+  const limitedIndexer = {
+    id: "idx-1", name: "Example Indexer", protocol: "newznab" as const, baseUrl: "https://indexer.example", hasApiKey: true, priority: 7, enabled: true,
+    searchModes: { interactive: true, automatic: true }, categories: [5000], tags: ["films"],
+    limits: { maxSearchesPerWindow: 30, windowMs: 1_500, retentionDays: 30, automaticPerHour: 50, automaticPerDay: 0, spacingSeconds: 5, repeatHours: 12, recoveryMinutes: 90 },
+  };
+  const openLimits = async () => {
+    mount(<AcquisitionControl adminId="admin-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Show request limits" }));
+  };
+  const savedLimits = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Save indexer" }));
+    await waitFor(() => expect(apiMock.updateIndexer).toHaveBeenCalledTimes(1));
+    return apiMock.updateIndexer.mock.calls[0]![1];
+  };
+
+  it("saves each request limit of an indexer and keeps its other settings", async () => {
+    apiMock.indexers.mockResolvedValue({ indexers: [limitedIndexer] });
+    await openLimits();
+    const set = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    expect((screen.getByLabelText("Automatic requests per hour") as HTMLInputElement).value).toBe("50");
+    set("Automatic requests per hour", "0");
+    set("Automatic requests per day", "250");
+    set("Seconds between requests", "10");
+    set("Hours before a search repeats", "48");
+    expect(screen.getByText(/Its own waiting time always applies/)).toBeTruthy();
+    set("Minutes to pause after a refusal", "0");
+    expect(await savedLimits()).toMatchObject({
+      priority: 7, categories: [5000], tags: ["films"],
+      limits: { maxSearchesPerWindow: 30, windowMs: 1_500, retentionDays: 30, automaticPerHour: 0, automaticPerDay: 250, spacingSeconds: 10, repeatHours: 48, recoveryMinutes: 0 },
+    });
+  });
+
+  it("shows the initial request limits for an older indexer, and an empty field does not remove a limit", async () => {
+    const { maxSearchesPerWindow, windowMs, retentionDays } = limitedIndexer.limits;
+    apiMock.indexers.mockResolvedValue({ indexers: [{ ...limitedIndexer, limits: { maxSearchesPerWindow, windowMs, retentionDays } }] });
+    await openLimits();
+    expect(["Automatic requests per hour", "Automatic requests per day", "Seconds between requests", "Hours before a search repeats", "Minutes to pause after a refusal"]
+      .map((label) => (screen.getByLabelText(label) as HTMLInputElement).value)).toEqual(["20", "400", "3", "24", "60"]);
+    expect(screen.queryByText("Automatic requests")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Automatic requests per hour"), { target: { value: "" } });
+    expect((await savedLimits()).limits).toEqual({ maxSearchesPerWindow, windowMs, retentionDays, automaticPerHour: 20, automaticPerDay: 400, spacingSeconds: 3, repeatHours: 24, recoveryMinutes: 60 });
+  });
+
+  it("keeps the list and an open editor when a refresh fails", async () => {
+    apiMock.indexers.mockResolvedValueOnce({ indexers: [{ ...limitedIndexer, allowance: { remainingHour: 8, remainingDay: null, recoverAt: null, reason: null } }] }).mockRejectedValue(new Error("offline"));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    mount(<AcquisitionControl adminId="admin-1" />, client);
+    expect(await screen.findByText("8 of 50 left per hour")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: /Name/ }), { target: { value: "Half typed" } });
+    await client.refetchQueries({ queryKey: ["admin", "indexers"] });
+    await waitFor(() => expect(client.getQueryState(["admin", "indexers"])?.status).toBe("error"));
+    expect(await screen.findByText(/Could not refresh indexers/)).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: /Name/ }) as HTMLInputElement).value).toBe("Half typed");
+  });
+
   it("keeps a broken download renderer inside Acquisition", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     state.queueShouldThrow = true;
@@ -1794,7 +1917,7 @@ describe("Control operation views", () => {
   it("separates process health from functional downloader readiness", async () => {
     mount(<AcquisitionControl adminId="admin-1" activeSection="vpn" />);
     expect(await screen.findByRole("heading", { name: "VPN needs a Linux server" })).toBeTruthy();
-    expect(screen.getByText("Unavailable", { selector: ".tantalar-inline-state" })).toBeTruthy();
+    expect(screen.getByText("Unavailable", { selector: ".tantalar-status-pill" })).toBeTruthy();
     expect(screen.queryByText("Process running")).toBeNull();
     expect(screen.getByText(/Native macOS and Windows hosts are not supported/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
@@ -2433,7 +2556,7 @@ describe("Control operation views", () => {
     apiMock.plugins.mockResolvedValue(usenetPlugin("healthy"));
     mount(<AcquisitionControl adminId="admin-1" activeSection="usenet" />);
     expect(await screen.findByText("news.existing.test:563 · 2 connections · Password saved")).toBeTruthy();
-    expect(screen.getByText("Running", { selector: ".tantalar-inline-state" })).toBeTruthy();
+    expect(screen.getByText("Running", { selector: ".tantalar-status" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: /Usenet downloader/ })).toBeNull();
   });
 
@@ -2449,14 +2572,14 @@ describe("Control operation views", () => {
       expect(within(notice).getByRole("link", { name: "Open Plugins" }).getAttribute("href")).toBe("#/admin/extensions");
       expect(await screen.findByText("Existing")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Edit Existing" }).hasAttribute("disabled")).toBe(false);
-      expect(screen.getByText("Health check missed", { selector: ".tantalar-inline-state" })).toBeTruthy();
-      expect(screen.queryByText("Running", { selector: ".tantalar-inline-state" })).toBeNull();
+      expect(screen.getByText("Health check missed", { selector: ".tantalar-status" })).toBeTruthy();
+      expect(screen.queryByText("Running", { selector: ".tantalar-status" })).toBeNull();
       expect(screen.queryByRole("button", { name: /Add Usenet job/ })).toBeNull();
 
       apiMock.plugins.mockResolvedValue(usenetPlugin("healthy"));
       await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
       await waitFor(() => expect(screen.queryByRole("status", { name: "Usenet downloader missed a health check" })).toBeNull());
-      expect(screen.getByText("Running", { selector: ".tantalar-inline-state" })).toBeTruthy();
+      expect(screen.getByText("Running", { selector: ".tantalar-status" })).toBeTruthy();
       expect(screen.getByText("Existing")).toBeTruthy();
 
       // Healthy plugins are not polled.
@@ -2931,7 +3054,7 @@ describe("Matching page", () => {
     apiMock.managedMedia.mockResolvedValue({ items: [{ id: "movie-heat", kind: "movie", provider: "tmdb", externalId: "949", title: "Heat", monitored: true }] });
     apiMock.searchMedia.mockResolvedValue({ candidates: [{ kind: "movie", provider: "tmdb", externalId: "949", title: "Heat", year: 1995 }] });
     apiMock.fileIssues.mockResolvedValue({ items: [{ fileId: unmatchedMovie.fileId, source: "Heat.mkv", destination: "Heat.mkv", issues: ["duplicate"] }],
-      total: 1, counts: { duplicate: 1, name: 0, misplaced: 0 } });
+      total: 1, fixable: 0, counts: { duplicate: 1, name: 0, misplaced: 0 } });
     mount(<MatchingPage target={{ tab: "issues" }} onTargetChange={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Review the match of Heat.mkv" }));
     const dialog = await screen.findByRole("dialog", { name: "Match Heat (1995)" });
@@ -3235,7 +3358,7 @@ describe("Suspected duplicates in Matching", () => {
 
   it("opens the same comparison from File issues", async () => {
     apiMock.fileIssues.mockResolvedValue({ items: [{ fileId: "extra", source: "Heat (1995) WEBDL-1080p.mkv", destination: "Heat (1995) WEBDL-1080p.mkv", issues: ["duplicate"], duplicateGroup: "g1" }],
-      total: 1, counts: { duplicate: 1, name: 0, misplaced: 0 } });
+      total: 1, fixable: 0, counts: { duplicate: 1, name: 0, misplaced: 0 } });
     apiMock.previewDuplicateRemoval.mockResolvedValue(preview);
     apiMock.catalogItem.mockClear();
     mount(<MatchingPage target={{ tab: "issues" }} onTargetChange={vi.fn()} />);
@@ -3283,7 +3406,7 @@ describe("Suspected duplicates in Matching", () => {
 describe("Managed titles bulk actions", () => {
   const titles = [
     { id: "movie-heat", kind: "movie", title: "Heat", monitored: false, localFileCount: 1, qualityProfile: "uhd", destinationLibraryId: "movies" },
-    { id: "series-lost", kind: "series", title: "Lost", monitored: false, monitorMode: "none", localFileCount: 12, destinationLibraryId: "tv" },
+    { id: "series-lost", kind: "series", title: "Lost", monitored: false, monitorMode: "none", localFileCount: 12, episodeCount: 25, acquiredEpisodeCount: 12, destinationLibraryId: "tv" },
     { id: "movie-dune", kind: "movie", title: "Dune", monitored: true, localFileCount: 0 },
   ];
   const select = async (...names: string[]) => {
@@ -3350,6 +3473,46 @@ describe("Managed titles bulk actions", () => {
     mount(<ManagedTitlesControl />);
     const only = await select("Dune");
     expect((within(only).getByRole("button", { name: "Rename files" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("removes exactly the confirmed titles and says that files stay", async () => {
+    mount(<ManagedTitlesControl />);
+    const bar = await select("Heat", "Lost");
+    fireEvent.click(within(bar).getByRole("button", { name: "Remove" }));
+    let dialog = await screen.findByRole("dialog", { name: "Remove 2 titles from managed titles?" });
+    const listed = () => within(within(dialog).getByRole("list", { name: "Titles to remove" })).getAllByRole("listitem").map(row => row.textContent);
+    expect(listed()).toEqual(["HeatMovie", "LostSeries"]);
+    expect(within(dialog).getByText(/Files in your libraries stay on disk/).textContent).toMatch(/not in a library yet are cancelled and deleted/);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(apiMock.deleteManagedMedia).not.toHaveBeenCalled();
+    fireEvent.click(within(bar).getByRole("button", { name: "Remove" }));
+    dialog = await screen.findByRole("dialog", { name: "Remove 2 titles from managed titles?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove 2 titles" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(apiMock.deleteManagedMedia.mock.calls).toEqual([["movie", "movie-heat"], ["series", "series-lost"]]);
+    expect(await screen.findByText("Removed 2 titles. Files in your libraries stay on disk.")).toBeTruthy();
+  });
+
+  it("keeps the titles that were not removed in the dialog and tries only those again", async () => {
+    apiMock.deleteManagedMedia.mockImplementation(async (_kind: string, id: string) => {
+      if (id === "series-lost") throw new Error("The series service is offline.");
+    });
+    mount(<ManagedTitlesControl />);
+    const bar = await select("Heat", "Lost");
+    fireEvent.click(within(bar).getByRole("button", { name: "Remove" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove 2 titles" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove 1 title from managed titles?" });
+    expect(within(dialog).getByRole("alert").textContent).toBe("Removed 1 of 2 titles. Try again, or cancel to keep the rest.");
+    expect(within(dialog).getAllByRole("listitem").map(row => row.textContent)).toEqual(["LostSeriesThe series service is offline"]);
+    expect((screen.getByRole("checkbox", { name: "Select Lost", hidden: true }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("checkbox", { name: "Select Heat", hidden: true }) as HTMLInputElement).checked).toBe(false);
+    // The title is gone on the server by now. That counts as removed.
+    apiMock.deleteManagedMedia.mockReset().mockRejectedValue(Object.assign(new Error("Managed item not found."), { status: 404 }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove 1 title" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(apiMock.deleteManagedMedia.mock.calls).toEqual([["series", "series-lost"]]);
+    expect((screen.getByRole("checkbox", { name: "Select Lost" }) as HTMLInputElement).checked).toBe(false);
   });
 });
 
@@ -3452,20 +3615,23 @@ describe("Manual matches that save local episodes", () => {
     apiMock.libraries.mockResolvedValue({ libraries: [{ id: "tv", name: "TV", rootPath: "/media/TV_Shows", kind: "series", enabled: true, createdAt: "2026-08-26T00:00:00.000Z" }] });
     apiMock.managedMedia.mockResolvedValue({ items: [dexter] });
     apiMock.managedMediaDetail.mockResolvedValue({ item: { ...dexter, manualFields: [], episodes: [{ episodeKey: "S00E01", title: "Early Cuts" }, { episodeKey: "S08E12", title: "Remember the Monsters?" }] }, files: [{ fileId: "cuts", libraryId: "tv", itemKey: "series-dexter:S00E01", path: "/media/TV_Shows/Dexter/Early Cuts.mkv", quality: "1080p" }] });
+    apiMock.managedEpisodes.mockImplementation(async (_id, query) => episodesOf(await apiMock.managedMediaDetail(), query));
     apiMock.catalogPage.mockResolvedValue({ items: [{ fileId: "dexter-9", libraryId: "tv", itemKey: "existing:dexter-9", path: "/media/TV_Shows/Dexter/Season 9/Dexter - S09E01 - Cold Snap - WEBDL-1080p.mkv", quality: "1080p" }], page: 1, pageSize: 200, total: 1, totalPages: 1 });
-    mount(<ManagedTitlePage kind="series" id="series-dexter" />);
+    mount(<ManagedTitlePage kind="series" id="series-dexter" section="files" />);
     expect(await screen.findByText(/saved as a local episode/)).toBeTruthy();
     await screen.findByRole("option", { name: /Dexter - S09E01/ });
     fireEvent.change(screen.getByLabelText("Catalog file"), { target: { value: "dexter-9" } });
     // The file name gives the number, so the person does not need to type it.
-    expect((screen.getByRole("textbox", { name: "Episode number" }) as HTMLInputElement).value).toBe("S09E01");
+    expect((await screen.findByRole("textbox", { name: "Episode number" }) as HTMLInputElement).value).toBe("S09E01");
     fireEvent.click(screen.getByRole("button", { name: "Match file" }));
     await waitFor(() => expect(apiMock.matchManagedEpisode).toHaveBeenCalledWith("series-dexter", "dexter-9", "S09E01"));
     expect(apiMock.matchManagedMedia).not.toHaveBeenCalled();
     await waitFor(() => expect(apiMock.managedEpisodes.mock.calls.length).toBeGreaterThan(1));
     // The title page also allows a second file for an existing special.
-    const episode = screen.getByLabelText("Episode") as HTMLSelectElement;
+    const episode = screen.getByRole("textbox", { name: "Episode" }) as HTMLInputElement;
     expect(episode.value).toBe("");
-    expect([...episode.options].map(option => option.textContent)).toEqual(["Choose an episode", "S00E01 · Early Cuts", "S00E02 · New local special", "S08E12 · Remember the Monsters?", "Another number…"]);
+    fireEvent.click(episode);
+    await screen.findByRole("option", { name: "S00E01 · Early Cuts" });
+    expect(screen.getAllByRole("option").map(option => option.textContent).filter(text => /^S\d|number/.test(text ?? ""))).toEqual(["S00E01 · Early Cuts", "S08E12 · Remember the Monsters?", "S00E02 · New local special", "Another number…"]);
   });
 });

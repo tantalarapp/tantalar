@@ -42,13 +42,24 @@ test("system diagnostics and authenticated backup remain available", async ({ pa
 
 test("integrations creates an API key whose secret is shown once", async ({ page }) => {
   await page.goto("/#/admin/integrations/overview");
-  await page.getByTestId("apikey-name").fill(`e2e-key-${Date.now()}`);
+  await expect(page.getByTestId("create-apikey")).toHaveCount(0);
+  await page.getByRole("button", { name: "New API key", exact: true }).click();
+  await expect(page.getByLabel("events.read")).toBeChecked();
+  const name = `e2e-key-${Date.now()}`;
+  await page.getByTestId("apikey-name").fill(name);
   await page.getByTestId("create-apikey").click();
   const secret = page.getByTestId("apikey-secret-once");
   await expect(secret).toContainText("tantalar_");
-  await expect(secret).toContainText("will not be shown again");
+  await expect(secret).toContainText("Copy this key before you leave this tab. You cannot see it again.");
   await secret.getByRole("button", { name: "Done", exact: true }).click();
   await expect(secret).toHaveCount(0);
+  const revoke = page.getByRole("button", { name: `Revoke ${name}`, exact: true });
+  await revoke.click();
+  const dialog = page.getByRole("dialog", { name: `Revoke ${name}?` });
+  await dialog.getByRole("button", { name: "Revoke key" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(revoke).toHaveCount(0);
+  await expect(page.locator(".tantalar-keys")).toBeFocused();
 });
 
 test("Control remains usable at 320 pixels with compact navigation", async ({ page }) => {

@@ -5,12 +5,14 @@ import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api, type DownloadJob, type ManagedRelease } from "../src/api";
 import { QueueView } from "../src/admin/views";
-import { codecFilter, releaseCodec, titleCodecs } from "../src/components/CodecTag";
+import { CodecTag, codecFilter, releaseCodec, titleCodecs, versionDetail, videoPlan } from "../src/components/CodecTag";
+import { codecLabel, codecName } from "../src/state-label";
 import { namesCodec } from "../src/player/versions";
 import { DuplicateCompare } from "../src/shell/DuplicateCompare";
 import { ManagedTitlesControl } from "../src/shell/OperationsViews";
 import { MatchingPage } from "../src/shell/MatchingPage";
 import { ManagedTitlePage } from "../src/shell/ManagedTitlePage";
+import { filesOf, summaryOf } from "./managed-title-answers";
 import { ReleaseSearchPage } from "../src/shell/ReleaseSearchPage";
 
 const mount = (component: React.ReactNode) => render(<MantineProvider env="test"><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })}>{component}</QueryClientProvider></MantineProvider>);
@@ -36,6 +38,8 @@ beforeEach(() => {
   vi.spyOn(api, "managedMedia").mockResolvedValue({ items: [movie] });
   vi.spyOn(api, "managedMediaPage").mockResolvedValue({ items: [movie], total: 1, tags: [], facets: {} });
   vi.spyOn(api, "managedMediaDetail").mockResolvedValue({ item: { ...movie, episodes: [] }, files: [] });
+  vi.spyOn(api, "managedMediaSummary").mockImplementation(async (kind, id) => summaryOf(await api.managedMediaDetail(kind, id)));
+  vi.spyOn(api, "managedFiles").mockImplementation(async (kind, id, query) => filesOf(await api.managedMediaDetail(kind, id), query));
   vi.spyOn(api, "catalogPage").mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25, totalPages: 1 });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -54,6 +58,31 @@ describe("codec values", () => {
     expect(codecFilter(["hevc", "h264"])[0]?.options.map(option => option.label)).toEqual(["H.264 (AVC)", "HEVC (H.265)"]);
     expect(codecFilter(["unknown"])).toEqual([]);
     expect(codecFilter(undefined)).toEqual([]);
+  });
+
+  it("gives each spelling of a codec one name", () => {
+    for (const value of ["hevc", "HEVC", "h265", "H.265", "x265", "hvc1", "hev1"]) expect(codecLabel(value)).toBe("HEVC");
+    for (const value of ["h264", "H.264", "x264", "AVC", "avc1"]) expect(codecLabel(value)).toBe("H.264");
+    expect(["AV1", "av01", "vp09", "vp8"].map(codecLabel)).toEqual(["AV1", "AV1", "VP9", "VP8"]);
+    for (const value of ["unknown", "mpeg2video", "h264_nvenc", "constructor", "", undefined, null]) expect(codecName(value)).toBeUndefined();
+    expect(titleCodecs({ videoCodecs: ["x265", "hevc", "AVC"] })).toEqual(["AVC", "x265"]);
+    // A filter sends the value of the server, not the name on the screen.
+    expect(codecFilter(["x265"])[0]?.options).toEqual([{ value: "x265", label: "HEVC (H.265)" }]);
+  });
+
+  it("gives a codec the same colour key for each spelling and in a playback plan", () => {
+    const { container } = mount(<><CodecTag value="x265" /><CodecTag value="hevc" /><CodecTag value="unknown" />{videoPlan("hevc to H.264 (h264_nvenc)")}</>);
+    const tags = [...container.querySelectorAll("[data-codec]")];
+    expect(tags.map(tag => [tag.getAttribute("data-codec"), tag.textContent])).toEqual([["hevc", "HEVC"], ["hevc", "HEVC"], ["hevc", "HEVC"], ["h264", "H.264"]]);
+    expect(container.textContent).toContain("HEVC to H.264 (h264_nvenc)");
+  });
+
+  it("tags only the format in the detail of a version, not a folder with the name of a codec", () => {
+    const { container } = mount(<>{versionDetail("MKV · HEVC · HDR · x264")}</>);
+    expect(container.textContent).toContain("MKV · HEVC · HDR · x264");
+    expect(tagsIn(container)).toEqual(["HEVC"]);
+    cleanup();
+    expect(tagsIn(mount(<>{versionDetail("MKV · x265")}</>).container)).toEqual([]);
   });
 
   it("knows when the detail of a version names the codec already", () => {
@@ -88,8 +117,9 @@ describe("codec tags and filters", () => {
     vi.mocked(api.managedMediaPage).mockResolvedValue({ items: [{ ...movie, localFileCount: 2, fileQualities: ["1080p"], videoCodecs: ["h264", "hevc"] }], total: 1, tags: [], facets: { videoCodec: ["h264", "hevc"] } });
     const { unmount } = mount(<ManagedTitlesControl mode="managed" />);
     const grid = await screen.findByTestId("managed-titles-grid");
-    await within(grid).findByRole("button", { name: "Filter Codec: HEVC" });
+    expect((await within(grid).findByRole("button", { name: "Filter Codec: HEVC" })).getAttribute("data-codec")).toBe("hevc");
     await pickCodec(grid, "H.264 (AVC)");
+    expect(within(grid).getByRole("button", { name: "Remove Codec: H.264 filter" }).getAttribute("data-codec")).toBe("h264");
     await waitFor(() => expect(vi.mocked(api.managedMediaPage).mock.calls.at(-1)?.[0].filters).toEqual({ videoCodec: "h264" }));
     unmount();
     vi.mocked(api.managedMediaPage).mockResolvedValue({ items: [movie], total: 1, tags: [], facets: {} });
@@ -139,9 +169,9 @@ describe("codec tags and filters", () => {
       expect(within(copy).getAllByText("1080p").length).toBeGreaterThan(0);
       expect(tagsIn(copy)).toEqual([]);
       unmount();
-      mount(<ManagedTitlePage kind="movie" id={movie.id} />);
+      mount(<ManagedTitlePage kind="movie" id={movie.id} section="files" />);
       const page = (await screen.findByRole("heading", { name: "Fixture movie", level: 1 })).closest(".manage-page") as HTMLElement;
-      expect(within(page).getByText("Fixture.Movie.2026.1080p.x265-GRP.mkv")).toBeTruthy();
+      expect(await within(page).findByText("Fixture.Movie.2026.1080p.x265-GRP.mkv")).toBeTruthy();
       expect(tagsIn(page)).toEqual([]);
     });
 
@@ -151,6 +181,13 @@ describe("codec tags and filters", () => {
       const grid = await screen.findByTestId("local-files-grid");
       await within(grid).findByText(file.path);
       expect(within(grid).queryByRole("button", { name: /^Filter Codec/ })).toBeNull();
+    });
+
+    it("tags the codec of each file in a duplicate comparison", async () => {
+      vi.spyOn(api, "previewDuplicateRemoval").mockResolvedValue({ remove: { ...file, videoCodec: "h264", sizeBytes: 1 }, keep: { ...file, fileId: "f2", videoCodec: "hevc", sizeBytes: 2 }, reason: "item", token: "t" } as never);
+      const { container } = mount(<DuplicateCompare fileId="f1" onRecycled={() => {}} onCancel={() => {}} />);
+      await screen.findAllByRole("radio");
+      expect(tagsIn(container).sort()).toEqual(["H.264", "HEVC"]);
     });
 
     it("has no codec in a duplicate comparison", async () => {

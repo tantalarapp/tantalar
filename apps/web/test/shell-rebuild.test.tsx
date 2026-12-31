@@ -259,6 +259,8 @@ describe("Media and Control shell", () => {
     // Edit on a managed title opens its own page. The link keeps a section and survives a reload.
     expect(parseHash("#/admin/media/managed/movie/movie-tmdb%2F9001?section=artwork")).toEqual({ name: "admin", area: "media", child: "managed", manage: { kind: "movie", id: "movie-tmdb/9001", section: "artwork" } });
     expect(parseHash("#/admin/media/managed/series/series-1?section=nonsense")).toEqual({ name: "admin", area: "media", child: "managed", manage: { kind: "series", id: "series-1" } });
+    // Remove moved to the header. An old link to its section opens the top of the page.
+    expect(parseHash("#/admin/media/managed/series/series-1?section=remove")).toEqual({ name: "admin", area: "media", child: "managed", manage: { kind: "series", id: "series-1" } });
     expect(parseHash("#/admin/media/managed/movie/%E0%A4%A")).toEqual({ name: "admin", area: "media", child: "managed" });
     expect(hashFor({ name: "admin", area: "media", child: "managed", manage: { kind: "movie", id: "movie-tmdb/9001", section: "files" } })).toBe("/admin/media/managed/movie/movie-tmdb%2F9001?section=files");
     // Matching: tabs, the Files filter, one file's match pane and the Rename library survive a reload.

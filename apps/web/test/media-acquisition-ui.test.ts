@@ -61,6 +61,16 @@ describe("automatic search notices", () => {
     expect(describeAutoSearch("Elf", "movie", { attempts: [{ ...attempt, outcome: "indexers-failed" }], remaining: 0 }).severity).toBe("error");
   });
 
+  it("explains postponed episode searches without telling the user to retry", () => {
+    const result = describeAutoSearch("Show", "series", {
+      attempts: ["S01E01", "S01E02"].map(episodeKey => ({
+        ...attempt, episodeKey, outcome: "skipped", deferred: true, reason: "Indexers paused.",
+      })), remaining: 3,
+    });
+    expect(result.message).toContain("2 episodes waiting for the next indexer search. Indexers paused.");
+    expect(result.message).not.toContain("Run Auto search again");
+  });
+
   it("summarises a series search and the episodes left over", () => {
     const result = describeAutoSearch("Show", "series", {
       attempts: [

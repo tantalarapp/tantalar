@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useDebouncedValue, useMediaQuery } from "@mantine/hooks";
 import { IconMagnifyingglass, IconXmarkCircleFill } from "symbols-react";
 import { api, type CatalogItem, type ManagedMediaItem, type MediaSearchCandidate, type MetadataProviderStatus } from "../api";
+import { StatusIndicator } from "../components/StatusIndicator";
 import { initialExplorerQuery } from "../admin/DenseGrid";
 import { matchingPages, matchingSettings, revealSetting, type ControlDestination } from "./control-search";
 import "./global-search.css";
@@ -462,7 +463,9 @@ export function GlobalSearch({
           <span className="tantalar-global-search__title">{source.title}</span>
           {meta ? <span className="tantalar-global-search__meta">{meta}</span> : null}
         </span>
-        <span className="tantalar-global-search__status" data-status={option.status}>{STATUS_LABEL[option.status]}</span>
+        {option.status === "available"
+          ? <span className="tantalar-global-search__status">{STATUS_LABEL[option.status]}</span>
+          : <StatusIndicator tone={option.status === "in-library" ? "success" : "neutral"} className="tantalar-global-search__status">{STATUS_LABEL[option.status]}</StatusIndicator>}
       </li>
     );
   };

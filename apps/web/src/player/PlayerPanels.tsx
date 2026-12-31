@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Popover } from "@mantine/core";
 import { IconCaptionsBubble, IconCheckmark, IconChevronLeft, IconGearshape, IconInfoCircle, IconXmark } from "symbols-react";
 
@@ -6,11 +6,13 @@ export interface PlayerSetting {
   id: string;
   label: string;
   value: string;
+  /** Also the accessible name of the row, so it stays text. `valueContent` can show it with tags. */
   valueLabel: string;
+  valueContent?: ReactNode;
   /** Optional short explanation shown above the submenu options. */
   note?: string;
   /** `detail` is a second line, for example the format of a file. */
-  options: readonly { value: string; label: string; detail?: string }[];
+  options: readonly { value: string; label: ReactNode; detail?: ReactNode }[];
   disabled?: boolean;
   onSelect: (value: string) => void;
 }
@@ -95,7 +97,7 @@ export function PlayerSettingsMenu({ settings, autoplay, opened, onChange }: {
           onFocus={() => setCursor(index)} onClick={() => {
             if (!setting.disabled) { parentRow.current = index; setLevel(setting.id); setCursor(0); }
           }}>
-          <span>{setting.label}</span><span className="tantalar-player__menu-value">{setting.valueLabel}</span>
+          <span>{setting.label}</span><span className="tantalar-player__menu-value">{setting.valueContent ?? setting.valueLabel}</span>
         </button>)}
         {autoplay ? <button type="button" role="menuitemcheckbox" data-menu-item aria-checked={autoplay.checked}
           aria-label="Autoplay next" className="tantalar-player__menu-row"
@@ -196,8 +198,10 @@ export function SubtitleMenu({ value, options, disabled, onSelect, onOpenFile, o
   </Popover>;
 }
 
+export interface InfoRow { label: string; value: ReactNode }
+
 /** Live figures for the info panel. They refresh once a second while the panel is open. */
-function LiveStats({ read }: { read: () => readonly { label: string; value: string }[] }) {
+function LiveStats({ read }: { read: () => readonly InfoRow[] }) {
   const reader = useRef(read);
   useLayoutEffect(() => { reader.current = read; });
   const [rows, setRows] = useState(read);
@@ -218,9 +222,9 @@ const shortcuts = [
 export function PlayerInfo({ panel, onChange, rows, reason, stats }: {
   panel: "info" | "help" | null;
   onChange: (value: "info" | "help" | null) => void;
-  rows: readonly { label: string; value: string }[];
+  rows: readonly InfoRow[];
   reason: string;
-  stats?: () => readonly { label: string; value: string }[];
+  stats?: () => readonly InfoRow[];
 }) {
   const target = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);

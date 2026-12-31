@@ -25,6 +25,8 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
+import { describeAllowance, REQUEST_LIMITS, requestLimitsToSave, savedRequestLimits, type RequestLimitFields } from "./indexer-limits";
 import { api, type ApiError, type DestinationChoice, type IndexerRecord, type LibraryItem, type ManagedIdentity, type ManagedMediaItem, type ManagedMediaPolicy, type MediaSearchCandidate, type PlaybackPolicy, type SiteFileSummary, type SiteFileValues, type UsenetServerConfig, type UsenetServerWrite, type VpnStatus, type WantedLedgerItem } from "../api";
 import { MovieVersionSelect } from "../components/MovieVersionSelect";
 import { SegmentedSwitch } from "../components/SegmentedSwitch";
@@ -39,18 +41,20 @@ import { MediaArtwork, MovieDetails, mediaLabelColumns, mediaLabelFilters } from
 import { ErrorBoundary } from "./ErrorBoundary";
 import { MatchSummaryLink } from "./LocalCatalogFiles";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
-import { CodecTag, codecColumn, codecFilter, titleCodecs } from "../components/CodecTag";
+import { CodecTag, codecColumn, codecFilter, titleCodecs, videoPlan } from "../components/CodecTag";
 import { RemuxTag, remuxColumn, remuxFilter } from "../components/RemuxTag";
 import { QualityTag } from "../components/QualityTag";
 import { DiscoverShelves, type AddedSuggestion } from "./DiscoverShelves";
 import { DiscoverResult, libraryStatus } from "./DiscoverResult";
 import { useAutoSearch } from "./auto-search";
-import { managedState, managedTitleHref, releasesHref } from "./ManagedTitlePage";
+import { managedState, managedTitleHref, releasesHref, RemovalEffects } from "./ManagedTitlePage";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { type Backlog, BACKLOG_EFFECT, backlogSentence, canHaveLargeBacklog, FUTURE_EFFECT, largeBacklog, LargeMonitoringDialog, wantsPastEpisodes } from "./large-monitoring";
 import { Disclosure } from "../components/Disclosure";
 import { IssuePanel } from "./IssuePanel";
 import { PaneFooter, SidePane } from "../components/SidePane";
 import { ProviderEmpty } from "../components/ProviderEmpty";
+import { StatusIndicator } from "../components/StatusIndicator";
 import { VpnFilePreview, VpnSavedProfilePreview } from "./VpnProfilePreview";
 import { IconCheckmarkCircle, IconXmarkCircle } from "symbols-react";
 import "./operations.css";
@@ -88,6 +92,7 @@ interface IndexerForm {
   readonly maxSearchesPerWindow: number;
   readonly windowSeconds: number;
   readonly retentionDays: number;
+  readonly requestLimits: RequestLimitFields;
   /** The text of a new site file. Empty keeps the saved one. */
   readonly siteFile: string;
   readonly siteValues: SiteFileValues;
@@ -113,6 +118,7 @@ const NEW_INDEXER: IndexerForm = {
   maxSearchesPerWindow: 0,
   windowSeconds: 60,
   retentionDays: 0,
+  requestLimits: savedRequestLimits(),
   siteFile: "",
   siteValues: {},
 };
@@ -159,7 +165,10 @@ function SiteFileFields({ site, form, onForm, onFile, reading, error }: {
 }
 
 export function IndexersPanel() {
-  const query = useQuery({ queryKey: ["admin", "indexers"], queryFn: api.indexers, retry: false });
+  // What is left of the limits changes while the page is open.
+  const query = useQuery({ queryKey: ["admin", "indexers"], queryFn: api.indexers, retry: false, refetchInterval: 30_000 });
+  // The table folds wide columns under the row. A phone has no room for the rest, so there it scrolls sideways.
+  const wide = useMediaQuery("(min-width: 48em)", false, { getInitialValueInEffect: false });
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<IndexerRecord | null>(null);
   const [form, setForm] = useState<IndexerForm>(NEW_INDEXER);
@@ -229,6 +238,7 @@ export function IndexersPanel() {
       maxSearchesPerWindow: indexer.limits.maxSearchesPerWindow,
       windowSeconds: Math.round(indexer.limits.windowMs / 1_000),
       retentionDays: indexer.limits.retentionDays,
+      requestLimits: savedRequestLimits(indexer.limits),
       siteFile: "",
       siteValues: indexer.site?.values ?? {},
     });
@@ -258,8 +268,10 @@ export function IndexersPanel() {
         tags: form.tags.split(",").map((value) => value.trim()).filter(Boolean),
         limits: {
           maxSearchesPerWindow: form.maxSearchesPerWindow,
-          windowMs: form.windowSeconds * 1_000,
+          // The form shows whole seconds. A saved window that nobody changed keeps its exact value.
+          windowMs: editing && form.windowSeconds === Math.round(editing.limits.windowMs / 1_000) ? editing.limits.windowMs : form.windowSeconds * 1_000,
           retentionDays: form.protocol === "newznab" ? form.retentionDays : 0,
+          ...requestLimitsToSave(form.requestLimits),
         },
       };
       if (editing) await api.updateIndexer(editing.id, input);
@@ -311,11 +323,13 @@ export function IndexersPanel() {
   };
 
   if (query.isPending) return <LoadState label="Loading indexers…" />;
-  if (query.isError) return <ErrorState message={(query.error as Error).message} retry={() => void query.refetch()} />;
+  // One failed refresh must not remove the list and an open editor.
+  if (query.isError && !query.data) return <ErrorState message={(query.error as Error).message} retry={() => void query.refetch()} />;
 
   const indexers = query.data.indexers ?? [];
   return (
     <Stack gap="md" data-testid="indexers-setup">
+      {query.isError ? <Text role="status" size="sm">Could not refresh indexers. Request counts and pause times may be out of date.</Text> : null}
       {indexers.length > 0 ? (
         <Group justify="space-between" align="center">
           <Text size="sm" c="dimmed">{indexers.length} {indexers.length === 1 ? "indexer" : "indexers"}</Text>
@@ -355,6 +369,25 @@ export function IndexersPanel() {
             <Switch label="Enabled" checked={form.enabled} onChange={(event) => setForm({ ...form, enabled: event.currentTarget.checked })} />
             <Switch label="Interactive search" checked={form.interactiveSearch} onChange={(event) => setForm({ ...form, interactiveSearch: event.currentTarget.checked })} />
             <Switch label="Automatic search" checked={form.automaticSearch} onChange={(event) => setForm({ ...form, automaticSearch: event.currentTarget.checked })} />
+
+            <Disclosure label="Request limits" className="tantalar-indexer-advanced">
+              <Stack gap="sm">
+                <Text size="sm">Your own searches ignore the hourly limit, the daily limit and the repeat wait.</Text>
+                {REQUEST_LIMITS.map(({ key, label, description, initial, min }) => (
+                  <NumberInput
+                    key={key}
+                    label={label}
+                    description={description}
+                    placeholder={String(initial)}
+                    min={min}
+                    allowDecimal={false}
+                    allowNegative={false}
+                    value={form.requestLimits[key]}
+                    onChange={(value) => setForm({ ...form, requestLimits: { ...form.requestLimits, [key]: value === "" ? "" : Number(value) } })}
+                  />
+                ))}
+              </Stack>
+            </Disclosure>
 
             <Disclosure label="Advanced settings" className="tantalar-indexer-advanced">
               <Stack gap="sm">
@@ -443,9 +476,14 @@ export function IndexersPanel() {
         filters={[{ id: "protocol", label: "Protocols", options: [{ value: "newznab", label: "Usenet" }, { value: "torznab", label: "Torrent" }, { value: "site", label: "Site file" }] }]}
         columns={[
           { id: "name", header: "Name", accessorKey: "name", size: 240 },
-          { id: "protocol", header: "Protocol", accessorKey: "protocol", size: 170, cell: ({ row }) => PROTOCOL_LABELS[row.original.protocol] },
-          { id: "baseUrl", header: "Address", accessorKey: "baseUrl", size: 300 },
+          { id: "protocol", header: "Protocol", accessorKey: "protocol", size: 170, ...(wide ? { meta: { fold: 3 } } : {}), cell: ({ row }) => PROTOCOL_LABELS[row.original.protocol] },
+          { id: "baseUrl", header: "Address", accessorKey: "baseUrl", size: 300, ...(wide ? { meta: { fold: 2 } } : {}) },
           { id: "priority", header: "Priority", accessorKey: "priority", size: 85, meta: { dataType: "number" } },
+          ...(indexers.some((indexer) => indexer.allowance) ? [{
+            id: "allowance", header: "Automatic requests", size: 330, meta: { rawCell: true, ...(wide ? { fold: 1 } : {}) },
+            accessorFn: (indexer: IndexerRecord) => describeAllowance(indexer)?.text,
+            cell: ({ row }: { row: { original: IndexerRecord } }) => { const state = describeAllowance(row.original); return state ? <span className="tantalar-indexer-allowance" data-tone={state.tone}>{state.text}</span> : null; },
+          }] : []),
           { id: "actions", header: "Actions", enableHiding: false, size: 280, cell: ({ row }) => { const indexer = row.original; return (                <Group gap="sm">
                   <Button
                     variant="default"
@@ -785,9 +823,9 @@ function UsenetSettingsPanel({ degraded = false }: { readonly degraded?: boolean
         <div className="tantalar-settings-panel__head">
           <h2 id="usenet-servers-heading">News servers</h2>
           <Group gap="sm">
-            <Text component="span" className="tantalar-inline-state" data-tone={query.data.ready ? "success" : "warning"}>
+            <StatusIndicator tone={query.data.ready ? "success" : "warning"}>
               {query.data.ready ? "Ready" : "Needs setup"}
-            </Text>
+            </StatusIndicator>
             {current.length > 0 ? <Button variant="default" size="compact-sm" disabled={busy || stale} onClick={() => openEditor()}>Add server</Button> : null}
           </Group>
         </div>
@@ -827,7 +865,7 @@ function UsenetSettingsPanel({ degraded = false }: { readonly degraded?: boolean
       <section className="tantalar-settings-panel" aria-labelledby="usenet-downloader-heading">
         <div className="tantalar-settings-panel__head">
           <h2 id="usenet-downloader-heading">Downloader</h2>
-          <Text component="span" className="tantalar-inline-state" data-tone={degraded ? "warning" : "success"}>{degraded ? "Health check missed" : "Running"}</Text>
+          <StatusIndicator tone={degraded ? "warning" : "success"}>{degraded ? "Health check missed" : "Running"}</StatusIndicator>
         </div>
         <dl className="tantalar-settings-rows">
           <div className="tantalar-settings-row">
@@ -1104,16 +1142,15 @@ function VpnStatusPanel() {
     <Paper withBorder p="md" radius="md" className="tantalar-vpn" aria-labelledby="tantalar-vpn-heading">
       <Group justify="space-between" align="center" wrap="wrap" gap="xs">
         <Title order={4} id="tantalar-vpn-heading">{heading}</Title>
-        <Text
-          component="span"
+        <span
           role="status"
           aria-live="polite"
           aria-atomic="true"
-          className="tantalar-inline-state tantalar-status-pill"
+          className="tantalar-metadata-tag tantalar-status-pill"
           data-tone={state.tone}
         >
           {state.label}
-        </Text>
+        </span>
       </Group>
 
       {phase === "unsupported" ? (
@@ -1310,9 +1347,9 @@ function TorrentStatusPanel() {
             {status.engine} · {plural(status.activeJobs, "active job")}
           </Text>
         </div>
-        <Text component="span" className="tantalar-inline-state" data-tone={status.ready ? "success" : "warning"}>
+        <StatusIndicator tone={status.ready ? "success" : "warning"}>
           {status.ready ? "Ready" : "Needs setup"}
-        </Text>
+        </StatusIndicator>
       </Group>
 
       <div className="tantalar-torrent-toggle">
@@ -1663,13 +1700,27 @@ function MediaManagementPanel({
   const [monitorBusy, setMonitorBusy] = useState(false);
   // Series monitoring is a mode. A series that starts monitoring needs one; "all" is the default of a new series.
   const [seriesMode, setSeriesMode] = useState<"all" | "future" | "missing">("all");
+  const seriesModeRef = useRef<HTMLSelectElement>(null);
+  // The list has no air dates, so the confirmation reads the episodes of each series that can have a large backlog.
+  const countedSeries = monitorBatch?.monitor && wantsPastEpisodes(seriesMode) ? monitorBatch.items.filter(canHaveLargeBacklog) : [];
+  const batchBacklogs = useQuery({
+    queryKey: ["admin", "media", "backlogs", countedSeries.map(item => item.id)],
+    queryFn: async ({ signal }) => (await Promise.all(countedSeries.map(item => api.managedMediaDetail(item.kind, item.id, signal)
+      .then(detail => largeBacklog(detail), (): Backlog => ({ title: item.title, count: null }))))).filter(backlog => backlog !== undefined),
+    enabled: countedSeries.length > 0,
+    // The browser can report no internet connection while the server on the home network answers.
+    networkMode: "always",
+    retry: false,
+  });
+  const countingBacklogs = countedSeries.length > 0 && (batchBacklogs.isPending || batchBacklogs.isFetching);
+  const largeSeries = countedSeries.length > 0 && !countingBacklogs ? batchBacklogs.data ?? [] : [];
   const [rename, setRename] = useState<{ readonly titles: readonly ManagedMediaItem[]; readonly excluded: readonly ManagedMediaItem[] } | null>(null);
   const pickedItems = (managed.data?.items ?? []).filter(item => picked.has(titleKey(item)));
   // The rename preview needs at least one file of each title. A known zero leaves the batch.
   const renameable = pickedItems.filter(item => item.localFileCount !== 0);
   const withoutFiles = pickedItems.length - renameable.length;
   const runMonitor = async () => {
-    if (!monitorBatch || monitorBusy) return;
+    if (!monitorBatch || monitorBusy || countingBacklogs) return;
     const { monitor, items } = monitorBatch;
     setMonitorBusy(true);
     setNotice(null);
@@ -1685,8 +1736,44 @@ function MediaManagementPanel({
     setMonitorBusy(false);
     void queryClient.invalidateQueries({ queryKey: ["admin", "media", "managed"] });
   };
+  // The titles that the person confirms. A title that could not be removed stays here with its reason.
+  const [removeBatch, setRemoveBatch] = useState<readonly RemovalRow[]>([]);
+  // Separate from the batch, so the dialog keeps its titles while it closes.
+  const [removeOpen, setRemoveOpen] = useState(false);
+  const [removeBusy, setRemoveBusy] = useState(false);
+  const [removeError, setRemoveError] = useState("");
+  const runRemove = async () => {
+    if (!removeOpen || removeBusy) return;
+    setRemoveBusy(true);
+    setRemoveError("");
+    setNotice(null);
+    const result = await runBulk(removeBatch.map(row => row.item), async item => {
+      try {
+        await api.deleteManagedMedia(item.kind, item.id);
+      } catch (error) {
+        // The title is already gone, for example after a request that timed out.
+        if ((error as ApiError)?.status !== 404) throw error;
+      }
+    });
+    const { message, severity } = bulkSummary("Removed", "title", result, item => item.title, "Files in your libraries stay on disk.");
+    setNotice(message, severity);
+    setPicked(new Set(result.failed.map(({ item }) => titleKey(item))));
+    setQuick(open => open && result.done.some(item => titleKey(item) === titleKey(open)) ? null : open);
+    // An open rename preview can hold a title that is gone now.
+    if (result.done.length) setRename(null);
+    // Failed titles stay in the dialog, so the person can try exactly those again.
+    if (result.failed.length) {
+      setRemoveBatch(result.failed.map(({ item, message: reason }) => ({ item, reason })));
+      setRemoveError(`Removed ${result.done.length} of ${plural(removeBatch.length, "title")}. Try again, or cancel to keep the rest.`);
+    } else setRemoveOpen(false);
+    setRemoveBusy(false);
+    void queryClient.invalidateQueries({ queryKey: ["admin", "media", "managed"] });
+  };
+  const bulkBusy = monitorBusy || removeBusy;
   const [destinationChoice, setDestinationChoice] = useState<DestinationChoice>({ libraries: [] });
   const destinations = destinationChoice.libraries;
+  // An add that waits for the answer to the warning about past episodes.
+  const [pendingAdd, setPendingAdd] = useState<"none" | "manual" | "auto" | null>(null);
   const openAdd = async (candidate: MediaSearchCandidate, intent: "add" | "auto" = "add") => {
     setOpening({ key: `${candidate.kind}:${candidate.provider}:${candidate.externalId}`, intent });
     setNotice(null);
@@ -1698,6 +1785,7 @@ function MediaManagementPanel({
       return;
     } finally { setOpening(null); }
     setDestinationChoice(choice);
+    setPendingAdd(null);
     setSelected(candidate);
     setPaneIntent(intent);
     setPolicy({
@@ -1725,15 +1813,22 @@ function MediaManagementPanel({
   }, [mode, releaseTarget, onReleaseTargetOpened]);
 
   const policyMonitored = selected?.kind === "series" ? policy.monitorMode !== "none" : policy.monitored;
-  const add = async (next: "none" | "manual" | "auto" = "none") => {
-    if (!selected) return;
+  const add = async (next: "none" | "manual" | "auto" = "none", confirmedMode?: ManagedMediaPolicy["monitorMode"]) => {
+    if (!selected || saving) return;
     const candidate = selected;
     const key = `${candidate.kind}:${candidate.provider}:${candidate.externalId}`;
     if (next === "auto" && (interactiveOnly || !policyMonitored)) return;
+    // Search results have no episode count, so each series that starts with its past episodes asks first.
+    if (candidate.kind === "series" && !interactiveOnly && !confirmedMode && wantsPastEpisodes(policy.monitorMode)) {
+      setPendingAdd(next);
+      return;
+    }
+    const chosen = confirmedMode ? { ...policy, monitorMode: confirmedMode } : policy;
+    setPolicy(chosen);
     setSaving(key);
     setNotice(null);
     try {
-      const result = await api.addManagedMedia(candidate, interactiveOnly ? { ...policy, monitored: false, monitorMode: "none" } : policy);
+      const result = await api.addManagedMedia(candidate, interactiveOnly ? { ...chosen, monitored: false, monitorMode: "none" } : chosen);
       if (result.created) {
         setAddedTitles(previous => ({
           ...previous,
@@ -1804,6 +1899,19 @@ function MediaManagementPanel({
         window.history.replaceState(window.history.state, "", `#/admin/media/discover?${new URLSearchParams({ q: query, ...(kind === "all" ? {} : { type: kind }) })}`);
       }
     }
+  };
+
+  const managedActions = (item: ManagedMediaItem, card = false) => {
+    const auto = item.monitored && item.acquisitionState !== "available"
+      ? <Button variant="default" size="xs" loading={autoSearch.isRunning(item)} onClick={() => void autoSearch.run(item)}>Auto search</Button>
+      : null;
+    // Only some titles have Auto search. On a card it goes first, so the last lines are the same on every card.
+    return <div className="tantalar-managed-actions" data-card={card || undefined}>
+      {card ? auto : null}
+      <Button variant="default" size="xs" onClick={() => openReleases(item)}>Search releases</Button>
+      {card ? null : auto}
+      <Button component="a" href={managedTitleHref(item.kind, item.id)} variant="default" size="xs" aria-label={`Edit ${item.title}`}>Edit</Button>
+    </div>;
   };
 
   const identityOf = (candidate: MediaSearchCandidate): ManagedIdentity | undefined => identities.data?.items
@@ -1914,18 +2022,20 @@ function MediaManagementPanel({
             selected: picked,
             onChange: setPicked,
             rowLabel: item => item.title,
-            busy: monitorBusy || monitorBatch !== null,
+            busy: bulkBusy || monitorBatch !== null || removeOpen,
             actions: <>
               <BulkButton label="Monitor" count={pickedItems.filter(item => !item.monitored).length} total={pickedItems.length}
-                busy={monitorBusy && monitorBatch?.monitor === true} disabled={monitorBusy}
+                busy={monitorBusy && monitorBatch?.monitor === true} disabled={bulkBusy}
                 onClick={() => setMonitorBatch({ monitor: true, items: pickedItems.filter(item => !item.monitored) })} />
               <BulkButton label="Unmonitor" count={pickedItems.filter(item => item.monitored).length} total={pickedItems.length}
-                busy={monitorBusy && monitorBatch?.monitor === false} disabled={monitorBusy}
+                busy={monitorBusy && monitorBatch?.monitor === false} disabled={bulkBusy}
                 onClick={() => setMonitorBatch({ monitor: false, items: pickedItems.filter(item => item.monitored) })} />
-              <Button size="compact-sm" variant="default" disabled={monitorBusy || renameable.length === 0}
+              <Button size="compact-sm" variant="default" disabled={bulkBusy || renameable.length === 0}
                 onClick={() => setRename({ titles: renameable, excluded: pickedItems.filter(item => item.localFileCount === 0) })}>
                 {renameable.length === pickedItems.length || renameable.length === 0 ? "Rename files" : `Rename files ${renameable.length} of ${pickedItems.length}`}
               </Button>
+              <Button size="compact-sm" variant="default" className="managed-remove" loading={removeBusy} disabled={bulkBusy}
+                onClick={() => { setRemoveError(""); setRemoveBatch(pickedItems.map(item => ({ item }))); setRemoveOpen(true); }}>Remove</Button>
               {withoutFiles ? <Text span size="xs" c="dimmed" className="tantalar-managed-bulk__note">{plural(withoutFiles, "title")} without local files</Text> : null}
             </>,
           }}
@@ -1943,33 +2053,27 @@ function MediaManagementPanel({
           columns={[
             { id: "title", header: "Title", accessorKey: "title", size: 280 },
             { id: "kind", header: "Type", accessorKey: "kind", size: 90 },
-            ...mediaLabelColumns<ManagedMediaItem>().filter(column => column.id !== "qualityProfile"),
-            { id: "acquisitionState", header: "State", accessorFn: item => item.acquisitionState ?? (item.monitored ? "wanted" : "unmonitored"), size: 115, meta: { compact: true } },
+            ...mediaLabelColumns<ManagedMediaItem>().filter(column => column.id !== "qualityProfile").map(column => column.id === "year" ? { ...column, meta: { ...column.meta, compactText: true } } : column),
+            { id: "acquisitionState", header: "State", accessorFn: item => item.acquisitionState ?? (item.monitored ? "wanted" : "unmonitored"), size: 115, meta: { compact: true, compactText: true, compactCell: managedState } },
             { id: "fileQualities", header: "File quality", accessorFn: item => item.fileQualities?.join(", ") || (item.localFileCount ? "unknown" : "none"), size: 130, meta: { compact: true, compactLabel: "Files" },
               cell: ({ row }) => row.original.fileQualities?.length || row.original.localFileCount
-                ? <Group gap={6} wrap="wrap">{(row.original.fileQualities?.length ? row.original.fileQualities : ["unknown"]).map(quality => <QualityTag key={quality} value={quality} />)}</Group>
+                ? <span className="tantalar-file-tags">{(row.original.fileQualities?.length ? row.original.fileQualities : ["unknown"]).map(quality => <QualityTag key={quality} value={quality} />)}</span>
                 : <Text span size="sm" c="dimmed">No file</Text> },
-            codecColumn<ManagedMediaItem>(titleCodecs),
-            ...remuxColumn<ManagedMediaItem>(managed.data?.facets?.bluRayRemux?.includes("true")),
+            ...[codecColumn<ManagedMediaItem>(titleCodecs), ...remuxColumn<ManagedMediaItem>(managed.data?.facets?.bluRayRemux?.includes("true"))]
+              .map(column => ({ ...column, meta: { ...column.meta, compactLabel: "Files" } })),
             // The profile is a target. It says nothing about the file on disk, so it gets its own label after the file quality.
             { id: "qualityProfile", header: "Target", accessorFn: item => item.qualityProfile, size: 110, meta: { compact: true, compactLabel: "Target", rawCell: true },
               cell: ({ row }) => row.original.qualityProfile ? <QualityTag value={row.original.qualityProfile} role="target" labelled /> : "—" },
             { id: "localFileCount", header: "Local files", accessorFn: item => item.localFileCount ?? 0, size: 95, meta: { dataType: "number" } },
             { id: "tags", header: "Tags", accessorFn: item => item.tags?.join(", ") ?? "", size: 140 },
-            { id: "actions", header: "Actions", enableHiding: false, size: 300, cell: ({ row }) => <Group gap="xs" className="tantalar-managed-actions">
-              <Button variant="default" size="xs" onClick={() => openReleases(row.original)}>Search releases</Button>
-              {row.original.monitored && row.original.acquisitionState !== "available"
-                ? <Button variant="default" size="xs" loading={autoSearch.isRunning(row.original)} onClick={() => void autoSearch.run(row.original)}>Auto search</Button>
-                : null}
-              <Button component="a" href={managedTitleHref(row.original.kind, row.original.id)} variant="default" size="xs" aria-label={`Edit ${row.original.title}`}>Edit</Button>
-            </Group> },
+            { id: "actions", header: "Actions", enableHiding: false, size: 300, cell: ({ row }) => managedActions(row.original), meta: { compactCell: item => managedActions(item, true) } },
           ]}
         />
       </Box> : null}
 
       <SidePane
         opened={selected !== null}
-        onClose={() => setSelected(null)}
+        onClose={() => { setPendingAdd(null); setSelected(null); }}
         title={selected ? (paneIntent === "details" ? selected.title : `Add ${selected.title}`) : "Add title"}
         closeDisabled={saving !== null}
         closeLabel={paneIntent === "details" ? "Close details" : "Close add title"}
@@ -2091,6 +2195,14 @@ function MediaManagementPanel({
         ) : null}
       </SidePane>
 
+      <LargeMonitoringDialog backlog={selected?.kind === "series" && pendingAdd ? { title: selected.title, count: null } : null} mode={policy.monitorMode} verb="Add"
+        onCancel={() => setPendingAdd(null)}
+        onChoose={mode => {
+          const next = pendingAdd ?? "none";
+          setPendingAdd(null);
+          void add(next, mode);
+        }} />
+
       <SidePane
         opened={quick !== null}
         onClose={() => setQuick(null)}
@@ -2131,9 +2243,10 @@ function MediaManagementPanel({
       <ConfirmDialog
         opened={monitorBatch !== null}
         title={monitorBatch?.monitor ? `Monitor ${plural(monitorBatch.items.length, "title")}` : `Unmonitor ${plural(monitorBatch?.items.length ?? 0, "title")}`}
-        confirmLabel={monitorBatch?.monitor ? "Monitor" : "Unmonitor"}
+        confirmLabel={!monitorBatch?.monitor ? "Unmonitor" : largeSeries.length ? `Monitor ${seriesMode === "missing" ? "missing" : "all"} episodes` : "Monitor"}
         destructive={false}
         busy={monitorBusy}
+        confirmDisabled={countingBacklogs}
         onConfirm={() => void runMonitor()}
         onCancel={() => setMonitorBatch(null)}
       >
@@ -2142,9 +2255,16 @@ function MediaManagementPanel({
             {monitorBatch.monitor ? "Start monitoring" : "Stop monitoring"} {nameRows(monitorBatch.items.map(item => `“${item.title}”`))}?
           </Text>
           {monitorBatch.monitor && monitorBatch.items.some(item => item.kind === "series") ? <NativeSelect
-            label="Series episodes to monitor" disabled={monitorBusy}
+            ref={seriesModeRef} label="Series episodes to monitor" disabled={monitorBusy}
             value={seriesMode} onChange={event => setSeriesMode(event.currentTarget.value as typeof seriesMode)}
             data={[{ value: "all", label: "All episodes" }, { value: "future", label: "Future episodes" }, { value: "missing", label: "Missing episodes" }]} /> : null}
+          {countingBacklogs ? <Text size="sm" role="status">Counting past episodes…</Text> : null}
+          {largeSeries.length ? <Alert color="yellow" role="alert" data-testid="large-monitoring">
+            <Stack gap="sm" align="flex-start">
+              <Text size="sm" style={{ overflowWrap: "anywhere" }}>{backlogSentence(largeSeries)} {BACKLOG_EFFECT} {FUTURE_EFFECT}</Text>
+              <Button size="sm" variant="default" disabled={monitorBusy} onClick={() => { setSeriesMode("future"); seriesModeRef.current?.focus(); }}>Use future episodes</Button>
+            </Stack>
+          </Alert> : null}
           <Text size="sm" c="dimmed">
             {monitorBatch.monitor
               ? "No search starts now. Scheduled searches include these titles from their next run."
@@ -2153,6 +2273,25 @@ function MediaManagementPanel({
             {!monitorBatch.monitor && monitorBatch.items.some(item => item.kind === "series") ? " Series change to Monitor: None." : ""}
           </Text>
         </Stack> : null}
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        opened={removeOpen}
+        title={`Remove ${plural(removeBatch.length, "title")} from managed titles?`}
+        confirmLabel={`Remove ${plural(removeBatch.length, "title")}`}
+        busy={removeBusy}
+        error={removeError || undefined}
+        onConfirm={() => void runRemove()}
+        onCancel={() => setRemoveOpen(false)}
+      >
+        <ul className="tantalar-removal-list" aria-label="Titles to remove" tabIndex={removeBatch.length > 5 ? 0 : undefined}>
+          {removeBatch.map(({ item, reason }) => <li key={titleKey(item)}>
+            <span>{item.title}</span>
+            <span className="tantalar-removal-list__facts">{[item.kind === "movie" ? "Movie" : "Series", item.year].filter(Boolean).join(" · ")}</span>
+            {reason ? <span className="tantalar-removal-list__reason">{reason}</span> : null}
+          </li>)}
+        </ul>
+        <RemovalEffects count={removeBatch.length} />
       </ConfirmDialog>
 
       <SidePane opened={rename !== null} onClose={() => setRename(null)} size="lg"
@@ -2168,6 +2307,8 @@ function MediaManagementPanel({
     </Stack>
   );
 }
+
+interface RemovalRow { readonly item: ManagedMediaItem; readonly reason?: string }
 
 const titleKey = (item: Pick<ManagedMediaItem, "kind" | "id">) => `${item.kind}:${item.id}`;
 
@@ -2234,7 +2375,7 @@ const METADATA_MODES = {
 const METADATA_STATES = {
   ready: { label: "Connected", tone: "success" },
   "rate-limited": { label: "Rate limited", tone: "warning" },
-  unavailable: { label: "Unavailable", tone: "error" },
+  unavailable: { label: "Unavailable", tone: "danger" },
 } as const;
 
 function languageName(locale: string): string {
@@ -2279,7 +2420,7 @@ export function MetadataControl() {
       <section className="tantalar-settings-panel" aria-labelledby="metadata-provider-heading">
         <div className="tantalar-settings-panel__head">
           <h2 id="metadata-provider-heading">TMDB</h2>
-          {state ? <Text component="span" className="tantalar-inline-state" data-tone={state.tone} data-testid="metadata-state">{state.label}</Text> : null}
+          {state ? <StatusIndicator tone={state.tone} data-testid="metadata-state">{state.label}</StatusIndicator> : null}
         </div>
         {status.isLoading ? <div className="tantalar-settings-panel__body"><LoadState label="Loading metadata status" /></div> : null}
         {status.isError ? <div className="tantalar-settings-panel__body"><ErrorState message={(status.error as Error).message} retry={() => void status.refetch()} /></div> : null}
@@ -2564,7 +2705,7 @@ export function PlaybackControl({ onOpenTrace }: { readonly onOpenTrace?: () => 
       <div className="playback-toolbar">
         <Group gap="xs" align="baseline"><Title order={2}>{active.length} active {active.length === 1 ? "session" : "sessions"}</Title><Text component="span" size="sm" c="dimmed">{active.filter((session) => session.workerAlive).length} transcoding</Text></Group>
         <Group gap="xs">
-          {snapshot.probe.available ? null : <Text component="span" className="tantalar-inline-state" data-tone="error">FFmpeg check failed</Text>}
+          {snapshot.probe.available ? null : <StatusIndicator tone="danger">FFmpeg check failed</StatusIndicator>}
           <Button variant="default" size="compact-sm" onClick={() => void query.refetch()}>Refresh</Button>
         </Group>
       </div>
@@ -2648,7 +2789,7 @@ export function PlaybackControl({ onOpenTrace }: { readonly onOpenTrace?: () => 
           <dl className="playback-preview" aria-live="polite">
             <div><dt>Decision</dt><dd>{preview.mode === "direct" ? "Direct play" : "HLS transcode"}</dd></div>
             <div><dt>Reason</dt><dd>{preview.reason}</dd></div>
-            <div><dt>Video</dt><dd>{preview.video}</dd></div>
+            <div><dt>Video</dt><dd>{videoPlan(preview.video)}</dd></div>
             <div><dt>Audio</dt><dd>{preview.audio}</dd></div>
             <div><dt>Applied ceiling</dt><dd className="playback-number">{preview.maxBitrateKbps.toLocaleString()} kbps</dd></div>
           </dl>
@@ -2709,7 +2850,7 @@ export function AutomationControl() {
               {providers.map((plugin) => (
                 <Group key={plugin.manifest.id} justify="space-between">
                   <Text>{AUTOMATION_NAMES[plugin.manifest.id] ?? plugin.manifest.id}</Text>
-                  <Text component="span" className="tantalar-inline-state" data-tone={plugin.state === "healthy" || plugin.state === "running" ? "success" : "warning"}>{plugin.state}</Text>
+                  <StatusIndicator tone={plugin.state === "healthy" || plugin.state === "running" ? "success" : "warning"}>{plugin.state}</StatusIndicator>
                 </Group>
               ))}
             </Stack>
@@ -2717,7 +2858,7 @@ export function AutomationControl() {
         </Paper>
         <Paper withBorder p="lg" radius="md">
           <Title order={3}>Scheduled work</Title>
-          <Text component="p" className="tantalar-inline-state" data-tone="neutral" mt="sm">Not configurable</Text>
+          <Text component="div" mt="sm"><StatusIndicator tone="neutral">Not configurable</StatusIndicator></Text>
           <Text c="dimmed" mt="sm">The runtime scheduler runs internally, but this alpha has no API for viewing or editing schedules.</Text>
         </Paper>
       </SimpleGrid>

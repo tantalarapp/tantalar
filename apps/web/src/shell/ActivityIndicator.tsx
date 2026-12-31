@@ -21,6 +21,7 @@ import { CollectionUserContext } from "../admin/DenseGrid";
 import { useNoticeFeed, type FeedEntry, type NoticeFeed } from "../notifications";
 import { useRematchStage, useCatalogRematch } from "./catalog-rematch";
 import { matchingHref } from "./control-routes";
+import { useIndexerHealth } from "./indexer-health";
 import {
   UPDATES_HREF,
   UPDATES_KEY,
@@ -469,9 +470,9 @@ function ActivityPopover({ count, links, notificationsHref, running, error, empt
 }
 
 /** Open work for one Control destination: running now, failed and still unresolved, and warnings. */
-export interface NavCounts { readonly running: number; readonly failed: number; readonly warnings: number; /** The issue that the badge opens: the most urgent one that is not acknowledged. */ readonly issue?: string }
+export interface NavCounts { readonly running: number; readonly failed: number; readonly warnings: number; /** The issue that the badge opens: the most urgent one that is not acknowledged. */ readonly issue?: string; /** A newer version is ready and no update runs. */ readonly update?: boolean }
 /** Open work for each Control destination. Absent or all 0 means idle. */
-export interface NavActivity { readonly playback?: NavCounts; readonly downloads: NavCounts; readonly scans: NavCounts; readonly matching?: number; readonly jobs: NavCounts; readonly updates?: NavCounts }
+export interface NavActivity { readonly playback?: NavCounts; readonly downloads: NavCounts; readonly scans: NavCounts; readonly matching?: number; readonly jobs: NavCounts; readonly updates?: NavCounts; /** Paused indexers. */ readonly indexers?: NavCounts; /** One warning for all large series backlogs, as Overview lists them in one task. */ readonly backlogs?: NavCounts }
 
 const NAV_JOBS_POLL_MS = 30_000;
 const NO_ATTENTION = { failed: 0, warnings: 0 };
@@ -493,8 +494,8 @@ function useControlPlayback(playbackPage: boolean, poll = false, fast = false) {
 /**
  * Open work for the Control navigation. Running work comes from the header
  * indicator's cache: those observers never fetch, so the header owns that
- * polling. Job failures and warnings are the one request the navigation
- * adds: a count from the server every 30 s.
+ * polling. The navigation adds the job failures and warnings, the paused
+ * indexers and the large series backlogs.
  */
 export function useNavActivity(playbackPage = false): NavActivity {
   const playback = useControlPlayback(playbackPage);
@@ -505,6 +506,7 @@ export function useNavActivity(playbackPage = false): NavActivity {
   const updates = useQuery({ queryKey: UPDATES_KEY, queryFn: () => api.updates(), enabled: false });
   // Jobs pages invalidate ["jobs"], so a retry or a run there refreshes these counts too.
   const attention = useQuery({ queryKey: ["jobs", "attention"], queryFn: () => api.jobAttention(), refetchInterval: NAV_JOBS_POLL_MS, retry: false });
+  const search = useIndexerHealth({ poll: true });
   const summary = summarizeActivity(runs.data?.runs ?? [], queue.data?.jobs ?? [], queue.data?.total);
   // The server lists open issues before acknowledged ones and failures before warnings.
   const first = (issues: readonly OpenIssue[] = []) => {
@@ -522,7 +524,9 @@ export function useNavActivity(playbackPage = false): NavActivity {
     matching: matches.length + Number(rematch.data?.state === "running"),
     scans: { ...first(attention.data?.issues?.filter(item => item.libraryId)), running: summary.jobs.filter(job => job.libraryId).length, ...(attention.data?.scans ?? NO_ATTENTION) },
     jobs: { ...first(attention.data?.issues), running: summary.jobs.length, ...(attention.data?.jobs ?? NO_ATTENTION) },
-    updates: { running: Number(Boolean(updates.data?.progress)), failed: 0, warnings: 0 },
+    updates: { running: Number(Boolean(updates.data?.progress)), failed: 0, warnings: 0, update: Boolean(updates.data?.available && !updates.data.progress) },
+    indexers: { running: 0, failed: 0, warnings: search.paused.length },
+    backlogs: { running: 0, failed: 0, warnings: Number(search.backlogs.length > 0) },
   };
 }
 

@@ -12,7 +12,13 @@ Open Control → Integrations → MCP. Create a read-only key; Tantalar automati
 
 The protocol test verifies Tantalar's connection from its server runtime. It does not prove that a remote desktop client can reach the endpoint. Loopback means the server or container itself. For a remote client, select **Show remote access setup**, route the MCP endpoint through a trusted HTTPS reverse proxy, preserve the `x-tantalar-key` header, and set the client endpoint to that HTTPS URL. Enable the required non-loopback bind only behind that proxy. Retry the protocol test after changing server settings, then test from the actual client.
 
-If a client does not support custom HTTP headers, this generic configuration cannot authenticate it. Use a compatible client or a separately configured bridge; the administration UI does not install bridges. Keep read-only permissions unless a supported operation requires write access. **Show server diagnostics** and **Show server settings** are above the setup steps. **Show existing keys** is in step 1.
+If a client does not support custom HTTP headers, this generic configuration cannot authenticate it. Use a compatible client or a separately configured bridge; the administration UI does not install bridges. Keep read-only permissions unless a supported operation requires write access. **Show server diagnostics** and **Show server settings** are above the setup steps.
+
+Step 1 lists the saved keys first, with their status, permissions and expiry. The same list is on the **API and webhooks** page.
+
+- **Test** checks the MCP endpoint with a key value that you paste. The test fails if the value belongs to a different key. Tantalar stores only a hash, so it cannot test a saved key without its value.
+- **Rotate** creates a second key with the same name, permissions and expiry. Its value shows only until you close the panel or leave the page. The original key works until you confirm that the replacement is installed and select **Revoke original key**. If you close the panel first, both keys stay active.
+- **Revoke** asks for confirmation. The next request with the key fails. A WebSocket event feed that is already open stays connected until it closes. The key record and the audit history stay.
 
 ## 1. Identity and boundary
 

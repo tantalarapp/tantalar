@@ -10,6 +10,7 @@ import { CatalogPage } from "../src/pages/ProductPages";
 import { remuxVersion } from "../src/player/versions";
 import { DuplicateCompare } from "../src/shell/DuplicateCompare";
 import { ManagedTitlePage } from "../src/shell/ManagedTitlePage";
+import { filesOf, summaryOf } from "./managed-title-answers";
 import { MatchingPage } from "../src/shell/MatchingPage";
 import { ManagedTitlesControl } from "../src/shell/OperationsViews";
 import { ReleaseSearchPage } from "../src/shell/ReleaseSearchPage";
@@ -44,6 +45,8 @@ beforeEach(() => {
   vi.spyOn(api, "managedMedia").mockResolvedValue({ items: [movie] });
   vi.spyOn(api, "managedMediaPage").mockResolvedValue({ items: [movie], total: 1, tags: [], facets: {} });
   vi.spyOn(api, "managedMediaDetail").mockResolvedValue({ item: { ...movie, episodes: [] }, files: [] });
+  vi.spyOn(api, "managedMediaSummary").mockImplementation(async (kind, id) => summaryOf(await api.managedMediaDetail(kind, id)));
+  vi.spyOn(api, "managedFiles").mockImplementation(async (kind, id, query) => filesOf(await api.managedMediaDetail(kind, id), query));
   vi.spyOn(api, "catalogPage").mockResolvedValue(catalog([]));
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -107,10 +110,10 @@ describe("Blu-ray Remux tags and filters", () => {
 
   it("tags the title page and only the file with the label", async () => {
     vi.mocked(api.managedMediaDetail).mockResolvedValue({ item: { ...movie, episodes: [] }, files: [file("labelled", { bluRayRemux: true }), file("REMUX in the name only")] });
-    mount(<ManagedTitlePage kind="movie" id={movie.id} />);
+    mount(<ManagedTitlePage kind="movie" id={movie.id} section="files" />);
     expect(remuxTags(await screen.findByLabelText("Status and quality"))).toBe(1);
-    expect(remuxTags(screen.getByRole("group", { name: "File labelled.mkv" }))).toBe(1);
-    expect(remuxTags(screen.getByRole("group", { name: "File REMUX in the name only.mkv" }))).toBe(0);
+    expect(remuxTags((await screen.findByRole("group", { name: "File labelled.mkv" })).closest("tr")!)).toBe(1);
+    expect(remuxTags(screen.getByRole("group", { name: "File REMUX in the name only.mkv" }).closest("tr")!)).toBe(0);
   });
 
   it("asks the server for library files with a remux", async () => {

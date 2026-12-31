@@ -1,4 +1,4 @@
-/* Open issues behind a sidebar badge. The mark is the badge's own cell, so the two read as one thing. */
+/* Open issues behind a sidebar badge. Each row starts with the status mark that the other pages use. */
 .tantalar-issues {
   --issue-unit: var(--tantalar-space-unit, 4px);
   display: grid;
@@ -14,7 +14,7 @@
 
 .tantalar-issue {
   display: grid;
-  grid-template-columns: 6px minmax(0, 1fr) auto;
+  grid-template-columns: 1rem minmax(0, 1fr) auto;
   gap: calc(var(--issue-unit) * 2) calc(var(--issue-unit) * 3);
   padding: calc(var(--issue-unit) * 3) calc(var(--issue-unit) * 2);
   border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
@@ -22,8 +22,7 @@
 .tantalar-issue[data-current] { background: var(--tantalar-color-surface-raised, #1f222b); }
 .tantalar-issue:focus { outline: none; }
 .tantalar-issues__list > .tantalar-issue:focus-visible { outline: 2px solid var(--tantalar-color-primary, #c4f000); outline-offset: -2px; border-radius: 0; }
-.tantalar-issue__mark { width: 6px; height: 6px; margin-top: 7px; border-radius: 1px; background: var(--tantalar-color-danger, #ff6f6a); }
-.tantalar-issue[data-kind="warning"] .tantalar-issue__mark { background: var(--tantalar-color-warning, #ffb547); }
+.tantalar-issue > .tantalar-status__mark { margin-top: 2px; }
 .tantalar-issue__body { display: grid; gap: var(--issue-unit); min-width: 0; max-width: 75ch; overflow-wrap: anywhere; }
 .tantalar-issue__title { font-size: 0.875rem; font-weight: 600; line-height: 1.4; }
 .tantalar-issue__scope { font-weight: 400; }
@@ -39,7 +38,7 @@
 .tantalar-issues__status:empty { position: absolute; }
 
 @media (max-width: 47.99em) {
-  .tantalar-issue { grid-template-columns: 6px minmax(0, 1fr); padding-inline: calc(var(--issue-unit) * 2); }
+  .tantalar-issue { grid-template-columns: 1rem minmax(0, 1fr); padding-inline: calc(var(--issue-unit) * 2); }
   .tantalar-issue__actions { grid-column: 2; justify-content: flex-start; gap: calc(var(--issue-unit) * 2); }
   .tantalar-issues .mantine-Button-root { min-height: 44px; }
 }

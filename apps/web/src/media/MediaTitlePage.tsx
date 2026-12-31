@@ -9,7 +9,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ActionIcon, Button, Menu } from "@mantine/core";
 import { IconChevronDown, IconChevronLeft, IconHeart, IconHeartFill, IconPlayFill } from "symbols-react";
 import { api, type LibraryItem, type RelatedItem } from "../api";
-import { CodecTag, distinctCodecs, titleCodecs } from "../components/CodecTag";
+import { CodecTag, distinctCodecs, titleCodecs, versionDetail } from "../components/CodecTag";
 import { RemuxTag } from "../components/RemuxTag";
 import { MediaArtwork, movieSummary } from "../components/MovieMetadata";
 import { VersionBadge } from "../components/VersionBadge";
@@ -94,9 +94,9 @@ function PictureTags({ item }: { item: LibraryItem }) {
   const { data } = useVersions(item);
   const codecs = distinctCodecs([...titleCodecs(item), ...data?.versions.map((version) => version.videoCodec) ?? []]);
   return <>
-    {codecs.map((codec) => <Fragment key={codec}> <CodecTag quiet value={codec} /></Fragment>)}
-    {item.bluRayRemux || data?.versions.some(remuxVersion) ? <> <RemuxTag quiet value /></> : null}
-    {data?.versions.some((version) => version.hdr) ? <> <span className="tantalar-hdr-tag">HDR</span></> : null}
+    {codecs.map((codec) => <Fragment key={codec}> <CodecTag value={codec} /></Fragment>)}
+    {item.bluRayRemux || data?.versions.some(remuxVersion) ? <> <RemuxTag value /></> : null}
+    {data?.versions.some((version) => version.hdr) ? <> <span className="tantalar-metadata-tag">HDR</span></> : null}
   </>;
 }
 
@@ -117,8 +117,8 @@ function VersionsMenu({ item }: { item: LibraryItem }) {
         {data.versions.map((version) => (
           <Menu.Item key={version.id} component="a" href={`#/watch/${encodeURIComponent(item.fileId)}?version=${encodeURIComponent(version.id)}`}
             leftSection={<IconPlayFill width={14} height={14} fill="currentColor" aria-hidden="true" />}>
-            {version.profileName} · {version.quality}{codecLabel(version.videoCodec) && !namesCodec(version) ? <> <CodecTag quiet value={version.videoCodec} /></> : null}{remuxVersion(version) ? <> <RemuxTag quiet value /></> : null}{version.hdr && !version.detail ? <> <span className="tantalar-hdr-tag">HDR</span></> : null}
-            {version.detail ? <> <span className="tantalar-title__version-detail">{version.detail}</span></> : null}
+            {version.profileName} · {version.quality}{codecLabel(version.videoCodec) && !namesCodec(version) ? <> <CodecTag value={version.videoCodec} /></> : null}{remuxVersion(version) ? <> <RemuxTag value /></> : null}{version.hdr && !version.detail ? <> <span className="tantalar-metadata-tag">HDR</span></> : null}
+            {version.detail ? <> <span className="tantalar-title__version-detail">{versionDetail(version.detail)}</span></> : null}
           </Menu.Item>
         ))}
       </Menu.Dropdown>

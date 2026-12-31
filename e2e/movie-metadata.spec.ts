@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { fillSafely, signIn } from "./helpers";
+import { serveTitleLists } from "./managed-title";
 import { BUILT_IN_THEMES } from "../apps/web/src/theme/tokens";
 
 test("movie cards, details and playback retain metadata across widths and themes", async ({ page }) => {
@@ -77,6 +78,7 @@ test("Control uses the same movie facts in discovery and managed details", async
   };
   await page.route(url => url.pathname === "/api/v1/acquisition/managed", (route) => route.fulfill({ json: { items: [item], total: 1, tags: [], facets: {} } }));
   await page.route("**/api/v1/acquisition/managed/movie/movie-1", (route) => route.fulfill({ json: { item, files: [] } }));
+  await serveTitleLists(page, () => ({ item: { ...item, episodes: [] }, files: [] }));
   await page.route("**/api/v1/acquisition/search?**", (route) => route.fulfill({ json: { candidates: [item] } }));
   await signIn(page);
   await page.goto("/#/admin/media/discover");

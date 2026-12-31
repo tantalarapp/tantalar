@@ -165,7 +165,7 @@ describe("Media title page", () => {
     const entries = await screen.findAllByRole("menuitem");
     expect(entries.map(entry => [entry.textContent, parseHash(entry.getAttribute("href")!)])).toEqual([
       ["Default · 1080p MKV · HEVC", { name: "player", fileId: "f-fast", versionId: "f-fast" }],
-      ["Default · 1080p MP4 · H264", { name: "player", fileId: "f-fast", versionId: "f-copy" }],
+      ["Default · 1080p MP4 · H.264", { name: "player", fileId: "f-fast", versionId: "f-copy" }],
     ]);
   });
 
@@ -176,7 +176,7 @@ describe("Media title page", () => {
     ] });
     render(ui(<MediaTitlePage fileId="f-fast" onWatch={() => {}} onBack={() => {}} />));
     fireEvent.click(await screen.findByRole("button", { name: "Versions of 2 Fast 2 Furious" }));
-    expect((await screen.findAllByRole("menuitem")).map(entry => entry.textContent)).toEqual(["4K · 2160p HEVC", "Default · 1080p MP4 · H264"]);
+    expect((await screen.findAllByRole("menuitem")).map(entry => entry.textContent)).toEqual(["4K · 2160p HEVC", "Default · 1080p MP4 · H.264"]);
     expect([...document.querySelectorAll(".tantalar-title__meta [data-kind=codec]")].map(tag => tag.textContent)).toEqual(["H.264", "HEVC"]);
   });
 

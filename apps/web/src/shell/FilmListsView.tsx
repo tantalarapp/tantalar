@@ -88,6 +88,7 @@ const TRAKT_CHART_OPTIONS: Array<{ value: TraktChartKind; label: string }> = [
   { value: "boxoffice", label: "Box office" },
 ];
 
+const MODE_TONES = { auto: "primary", review: "warning" } as const;
 const SOURCE_KIND_LABELS: Record<FilmListSourceKind, string> = {
   imdb: "IMDb list",
   trakt: "Trakt",
@@ -471,11 +472,11 @@ export function FilmListsView() {
                       {c.year ? <span className="tantalar-film-lists__year">{c.year}</span> : null}
                     </div>
                     <div className="tantalar-film-lists__tags">
-                      <span className="tantalar-film-lists__tag">{item.listName}</span>
-                      {c.rating !== null ? <span className="tantalar-film-lists__tag">{c.rating.toFixed(1)}/10</span> : null}
-                      {c.votes !== null ? <span className="tantalar-film-lists__tag">{c.votes.toLocaleString()} votes</span> : null}
-                      {c.runtimeMinutes !== null ? <span className="tantalar-film-lists__tag">{c.runtimeMinutes} min</span> : null}
-                      {c.imdbId ? <span className="tantalar-film-lists__tag">{c.imdbId}</span> : null}
+                      <span className="tantalar-metadata-tag">{item.listName}</span>
+                      {c.rating !== null ? <span className="tantalar-metadata-tag">{c.rating.toFixed(1)}/10</span> : null}
+                      {c.votes !== null ? <span className="tantalar-metadata-tag">{c.votes.toLocaleString()} votes</span> : null}
+                      {c.runtimeMinutes !== null ? <span className="tantalar-metadata-tag">{c.runtimeMinutes} min</span> : null}
+                      {c.imdbId ? <span className="tantalar-metadata-tag">{c.imdbId}</span> : null}
                     </div>
                   </div>
                   <div className="tantalar-film-lists__actions">
@@ -531,11 +532,11 @@ export function FilmListsView() {
                   <div className="tantalar-film-lists__row-top">
                     <div className="tantalar-film-lists__row-title">
                       <h3 className="tantalar-film-lists__name">{config.name}</h3>
-                      <span className="tantalar-film-lists__tag">{SOURCE_KIND_LABELS[config.source.kind]}</span>
-                      <span className="tantalar-film-lists__tag" data-tone={config.mode}>
+                      <span className="tantalar-metadata-tag">{SOURCE_KIND_LABELS[config.source.kind]}</span>
+                      <span className="tantalar-metadata-tag" data-tone={MODE_TONES[config.mode]}>
                         {config.mode === "auto" ? "Add automatically" : "Hold for review"}
                       </span>
-                      {!config.enabled ? <span className="tantalar-film-lists__tag">Paused</span> : null}
+                      {!config.enabled ? <span className="tantalar-metadata-tag">Paused</span> : null}
                     </div>
                     <Switch
                       aria-label={`Enable ${config.name}`}
@@ -610,15 +611,15 @@ export function FilmListsView() {
                   <div className="tantalar-film-lists__row-title">
                     <span className="tantalar-film-lists__name">{name}</span>
                     {run.status === "error" ? (
-                      <span className="tantalar-film-lists__tag" data-tone="error">Failed</span>
+                      <span className="tantalar-metadata-tag" data-tone="error">Failed</span>
                     ) : run.addedCount > 0 ? (
-                      <span className="tantalar-film-lists__tag" data-tone="auto">{run.addedCount} added</span>
+                      <span className="tantalar-metadata-tag" data-tone="primary">{run.addedCount} added</span>
                     ) : run.queuedCount > 0 ? (
-                      <span className="tantalar-film-lists__tag" data-tone="review">{run.queuedCount} held</span>
+                      <span className="tantalar-metadata-tag" data-tone="warning">{run.queuedCount} held</span>
                     ) : (
-                      <span className="tantalar-film-lists__tag">No new matches</span>
+                      <span className="tantalar-metadata-tag">No new matches</span>
                     )}
-                    {run.cappedCount > 0 ? <span className="tantalar-film-lists__tag">{run.cappedCount} capped</span> : null}
+                    {run.cappedCount > 0 ? <span className="tantalar-metadata-tag">{run.cappedCount} capped</span> : null}
                   </div>
                   <div className="tantalar-film-lists__meta">
                     <span>{run.fetchedCount} checked</span>
@@ -853,17 +854,17 @@ export function FilmListsView() {
                 <span className="tantalar-film-lists__panel-count">{preview.totalFetched} checked</span>
               </div>
               <div className="tantalar-film-lists__tags">
-                <span className="tantalar-film-lists__tag" data-tone={draft.mode}>
+                <span className="tantalar-metadata-tag" data-tone={MODE_TONES[draft.mode]}>
                   {preview.matched.length} will match
                 </span>
                 {preview.filtered.length > 0 ? (
-                  <span className="tantalar-film-lists__tag">{preview.filtered.length} filtered out</span>
+                  <span className="tantalar-metadata-tag">{preview.filtered.length} filtered out</span>
                 ) : null}
                 {alreadyCount > 0 ? (
-                  <span className="tantalar-film-lists__tag">{alreadyCount} already in library or managed</span>
+                  <span className="tantalar-metadata-tag">{alreadyCount} already in library or managed</span>
                 ) : null}
                 {preview.capped.length > 0 ? (
-                  <span className="tantalar-film-lists__tag">{preview.capped.length} capped</span>
+                  <span className="tantalar-metadata-tag">{preview.capped.length} capped</span>
                 ) : null}
               </div>
 

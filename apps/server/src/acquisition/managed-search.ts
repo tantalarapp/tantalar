@@ -17,6 +17,8 @@ import type { ServiceContainer } from "../container.js";
 import type { EventBus } from "../events.js";
 import { compareReleases, queueBlockKey, releaseFingerprint, releaseSourceRef, toCandidate } from "./comparer.js";
 import { GrabPipeline } from "./pipeline.js";
+import { markTurn, SearchTurns } from "./search-turns.js";
+import { CONFIGURED_INDEXERS } from "../indexer-settings.js";
 import { isReleaseFault } from "../download-manager.js";
 import type { QualitySettings } from "../quality-settings.js";
 import { type VersionProfiles, wantedVersionProfileIds, versionWorkKey } from "../version-profiles.js";
@@ -34,6 +36,8 @@ export function normalizeQualityProfile(value: unknown): QualityProfile {
     ? {
         name: profile.name.slice(0, 80),
         preferredQualities: profile.preferredQualities.filter((quality): quality is string => typeof quality === "string").slice(0, 20),
+        ...(profile.videoCodecOverride === "none" || profile.videoCodecOverride === "hevc" || profile.videoCodecOverride === "h264"
+          ? { videoCodecOverride: profile.videoCodecOverride } : {}),
         ...(Array.isArray(profile.preferredLanguages)
           ? { preferredLanguages: profile.preferredLanguages.filter((language): language is string => typeof language === "string").slice(0, 20) }
           : {}),
@@ -141,6 +145,7 @@ export async function managedReleaseContext(
     }
     const version = versions ? await versions.get(versionId) : null;
     if (versionId !== "default" && !version) throw Object.assign(new Error("Unknown version profile."), { statusCode: 400 });
+    const titleProfile = normalizeQualityProfile(movie.profile);
     const title = String(movie.title ?? "").slice(0, 300);
     if (!title) throw new Error("Managed movie not found.");
     const year = typeof movie.year === "number" ? Math.trunc(movie.year) : 0;
@@ -153,7 +158,9 @@ export async function managedReleaseContext(
       year,
       query: title,
       categories: [1000],
-      profile: version?.qualityProfile ?? normalizeQualityProfile(movie.profile),
+      profile: version?.qualityProfile
+        ? { ...version.qualityProfile, ...(titleProfile.videoCodecOverride ? { videoCodecOverride: titleProfile.videoCodecOverride } : {}) }
+        : titleProfile,
       availabilityMet: availabilityMet(movie.minimumAvailability, await movieAvailableAt(container, movie)),
     };
   }
@@ -279,6 +286,9 @@ function matchesEpisode(release: string, names: readonly string[], year: number 
   }));
 }
 
+/** The indexers sent no request now, because of a limit, a pause, or a recent search for the same item. */
+export const DEFERRED_REASON = "The indexers are paused or at their search limit, or they searched for this title a short time ago. Tantalar searches again later.";
+
 export async function searchManagedReleases(
   container: ServiceContainer,
   decisions: ReleaseDecisionStore,
@@ -293,6 +303,9 @@ export async function searchManagedReleases(
   versionId = "default",
   versions = qualitySettings?.versions,
   jobs?: DownloadJobStore,
+  /** A person started this automatic search. */
+  manual = false,
+  refusedIndexers?: Set<string>,
 ) {
   const context = await managedReleaseContext(container, kind, id, episodeKey, versionId, versions);
   if (qualitySettings) {
@@ -309,12 +322,15 @@ export async function searchManagedReleases(
   const providers = container.providers("dev.tantalar.capability.indexer");
   if (providers.length === 0) throw new Error("No indexer provider is mounted.");
   const correlationId = parentRunId ?? uuidv7();
+  const repeatKey = versionWorkKey(context.itemKey, versionId);
   const settled = await Promise.allSettled(providers.map((provider) => provider.invoke("search", {
     mode,
     query: query?.trim() || releaseQuery(context.query),
     categories: context.categories,
     limit: 50,
     correlationId,
+    ...(provider.pluginId === CONFIGURED_INDEXERS && refusedIndexers ? { refusedIndexers } : {}),
+    ...(mode === "automatic" ? { repeatKey, ...(manual ? { manual: true } : {}) } : {}),
     ...("season" in context && context.season !== undefined ? { season: context.season } : {}),
     ...("episode" in context && context.episode !== undefined ? { episode: context.episode } : {}),
   })));
@@ -326,18 +342,23 @@ export async function searchManagedReleases(
   let failedBefore = 0;
   const byGuid = new Map<string, CandidateRelease>();
   const foreignCountryGuids = new Set<string>();
-  const failures: Array<{ indexerId: string; reason: string }> = [];
+  const failures: Array<{ indexerId: string; reason: string; message?: string }> = [];
+  const deferredBy: string[] = [];
+  const answeredIndexers = new Set<string>();
   for (const [index, result] of settled.entries()) {
     const provider = providers[index]!;
     if (result.status === "rejected") {
       failures.push({ indexerId: provider.pluginId, reason: "unavailable" });
       continue;
     }
-    const releases = (result.value as { releases?: unknown[] } | null)?.releases;
+    const answer = result.value as { releases?: unknown[]; deferred?: unknown } | null;
+    if (answer?.deferred === true) deferredBy.push(provider.pluginId);
+    const releases = answer?.releases;
     if (!Array.isArray(releases)) continue;
     for (const release of releases) {
       try {
         const validated = validateIndexedRelease(release);
+        if (provider.pluginId === CONFIGURED_INDEXERS) answeredIndexers.add(validated.indexerId);
         if (!manualOverride && context.year !== undefined && !matchesMovie(validated.title, context.title, context.year)) continue;
         if (!manualOverride && "seriesNames" in context && context.season !== undefined && context.episode !== undefined) {
           if (!matchesEpisode(validated.title, context.seriesNames, context.seriesYear, context.season, context.episode,
@@ -356,6 +377,11 @@ export async function searchManagedReleases(
     }
   }
   const candidates = [...byGuid.values()];
+  // A deferred search has no answer yet, so it says nothing about the releases of this item.
+  const deferred = deferredBy.length > 0 && !candidates.length && !failedBefore;
+  if (deferred && mode === "interactive") {
+    failures.push(...deferredBy.map(indexerId => ({ indexerId, reason: "rate_limited", message: "The indexers are paused or at their search limit. Search again later" })));
+  }
   const blocks = await decisions.activeBlocks(context.itemKey);
   const blacklistedGuids = blocks.map(block => block.guid);
   const siblingSourceRefs = await jobs?.siblingSourceRefs(context.itemKey, versionId);
@@ -409,7 +435,13 @@ export async function searchManagedReleases(
         assessments: unavailableAssessments,
         events: compared.events,
       };
-  if (bus) {
+  if (mode === "automatic" && answeredIndexers.size && !verdict.winnerGuid && context.availabilityMet) {
+    // Only delays the next automatic request for this item. The search result stays valid without it.
+    await providers.find(provider => provider.pluginId === CONFIGURED_INDEXERS)!
+      .invoke("unsuccessful", { repeatKey, indexerIds: [...answeredIndexers] })
+      .catch((error: unknown) => console.warn("The delay before the next search was not recorded", { itemKey: context.itemKey, error }));
+  }
+  if (bus && !deferred) {
     const candidateByGuid = new Map(candidates.map((candidate) => [candidate.release.guid, candidate]));
     await bus.publish({
       type: EventTypes.ReleaseDecisionRecorded,
@@ -442,7 +474,7 @@ export async function searchManagedReleases(
       },
     });
   }
-  return { context, candidates, verdict, failures, failedBefore, blocks, blacklistedGuids, correlationId };
+  return { context, candidates, verdict, failures, deferred, failedBefore, blocks, blacklistedGuids, correlationId };
 }
 
 type WantedOutcome =
@@ -456,11 +488,14 @@ export interface WantedAttempt {
   readonly outcome: WantedOutcome;
   /** True after the indexer search returned an answer. */
   readonly searched: boolean;
+  /** True when the indexers deferred the search. The item keeps its turn. */
+  readonly deferred?: true;
   readonly release?: { readonly title: string; readonly quality: string; readonly videoCodec?: VideoCodecName; readonly bluRayRemux?: true };
   readonly reason?: string;
 }
 
 interface WantedDeps {
+  readonly refusedIndexers: Set<string>;
   readonly container: ServiceContainer;
   readonly decisions: ReleaseDecisionStore;
   readonly jobs: DownloadJobStore;
@@ -468,6 +503,7 @@ interface WantedDeps {
   readonly pipeline: GrabPipeline;
   readonly qualitySettings?: QualitySettings;
   readonly parentRunId?: string;
+  readonly manual?: boolean;
 }
 
 export const FAILED_BEFORE_REASON = "Each suitable release failed before. Retry or remove the failed download in Downloads, or choose a release yourself.";
@@ -495,9 +531,17 @@ async function acquireWanted(task: ManagedWantedItem, deps: WantedDeps, activeKe
   const { container, decisions, jobs, bus, pipeline, qualitySettings } = deps;
   let searched = false;
   try {
+    // An item that cannot be downloaded yet must not use a request of the indexers.
+    if (task.waits || (task.kind === "movie" && task.availableAt === undefined
+      && !(await managedReleaseContext(container, "movie", task.id, undefined, task.versionId, qualitySettings?.versions)).availabilityMet)) {
+      return { ...base, outcome: "not-available-yet", searched };
+    }
     const result = await searchManagedReleases(container, decisions, task.kind, task.id, "automatic", task.episodeKey, bus, undefined,
-      deps.parentRunId, qualitySettings, task.versionId, qualitySettings?.versions, jobs);
-    if (result.failures.length && !result.candidates.length && !result.failedBefore) return { ...base, outcome: "indexers-failed", searched };
+      deps.parentRunId, qualitySettings, task.versionId, qualitySettings?.versions, jobs, deps.manual, deps.refusedIndexers);
+    if (result.failures.length && !result.candidates.length && !result.failedBefore) {
+      return { ...base, outcome: "indexers-failed", searched, ...(result.deferred ? { deferred: true as const } : {}) };
+    }
+    if (result.deferred) return { ...base, outcome: "skipped", searched, deferred: true, reason: DEFERRED_REASON };
     searched = true;
     if (!result.context.availabilityMet) {
       const candidate = result.candidates[0];
@@ -592,17 +636,18 @@ async function acquireWanted(task: ManagedWantedItem, deps: WantedDeps, activeKe
 /** False without an indexer, and when each configured indexer has automatic search turned off. */
 export async function hasAutomaticIndexer(container: ServiceContainer): Promise<boolean> {
   const providers = container.providers("dev.tantalar.capability.indexer");
-  return providers.length > 1 || (providers.length === 1 && (providers[0]!.pluginId !== "dev.tantalar.core.configured-indexers"
+  return providers.length > 1 || (providers.length === 1 && (providers[0]!.pluginId !== CONFIGURED_INDEXERS
     || (await providers[0]!.invoke("status", {}) as { automatic?: boolean }).automatic !== false));
 }
 
 /** Releases of a new title usually appear in the first days, so each run searches these titles first. */
 const NEW_TITLE_MS = 7 * 86_400_000;
-const CURSORS = "dev.tantalar.core.jobs";
+const TURNS = "wanted-turns";
 
 /**
  * One run of the scheduled search. Titles that cannot be downloaded now take no place in the run.
  * New titles get at most half of the places while others wait, and both groups take turns.
+ * A search that the indexers defer uses no place, and its title keeps its turn.
  */
 export async function runAutomaticAcquisition(
   container: ServiceContainer,
@@ -623,31 +668,35 @@ export async function runAutomaticAcquisition(
     const age = Date.now() - Date.parse(task.availableAt ?? "");
     return age >= 0 && age < NEW_TITLE_MS;
   };
-  const turn = async (list: ManagedWantedItem[], cursorKey: string, count: number) => {
-    const cursor = (await progress?.get(CURSORS, cursorKey))?.doc;
-    const start = typeof cursor === "string" ? Math.max(0, list.findIndex(task => key(task).localeCompare(cursor) > 0)) : 0;
-    return list.slice(start, start + count);
-  };
+  const known = new Set(tasks.map(key));
   const size = Math.max(1, Math.min(100, limit));
   const others = ready.filter(task => !isNew(task));
-  const newest = await turn(ready.filter(isNew), "wanted-new-cursor", Math.max(Math.floor(size / 2), size - others.length));
-  const older = await turn(others, "wanted-cursor", size - newest.length);
-  const batch = [...newest, ...older];
-  const deps: WantedDeps = { container, decisions, jobs, bus, pipeline: new GrabPipeline({ bus, container, jobs }), qualitySettings, parentRunId };
+  const deps: WantedDeps = { refusedIndexers: new Set(), container, decisions, jobs, bus, pipeline: new GrabPipeline({ bus, container, jobs }), qualitySettings, parentRunId };
+  let places = 0;
   let searched = 0;
   let grabbed = 0;
   let failed = 0;
-  let skipped = Math.max(0, tasks.length - batch.length);
-  for (const task of batch) {
-    const attempt = await acquireWanted(task, deps, activeKeys);
-    if (attempt.searched) searched++;
-    if (attempt.outcome === "grabbed") grabbed++;
-    else if (attempt.outcome === "indexers-failed" || attempt.outcome === "failed") failed++;
-    else if (attempt.outcome !== "no-release" && attempt.outcome !== "refused") skipped++;
-  }
-  if (newest.length) await progress?.put(CURSORS, "wanted-new-cursor", key(newest.at(-1)!));
-  if (older.length) await progress?.put(CURSORS, "wanted-cursor", key(older.at(-1)!));
-  return { eligible: tasks.length, searched, grabbed, skipped, failed };
+  let deferred = 0;
+  let answered = 0;
+  const run = async (items: readonly ManagedWantedItem[], end: number, cursor?: string) => {
+    if (places >= end) return;
+    const turns = await SearchTurns.open({ store: progress, name: TURNS, items, key, kind: task => task.kind, known, cursor });
+    for (const task of turns.items()) {
+      const attempt = await acquireWanted(task, deps, activeKeys);
+      if (attempt.outcome === "indexers-failed" || attempt.outcome === "failed") failed++;
+      if (attempt.deferred) { deferred++; turns.deferred(task); continue; }
+      places++;
+      if (attempt.searched) searched++;
+      if (attempt.outcome === "grabbed") grabbed++;
+      else if (attempt.outcome === "no-release" || attempt.outcome === "refused") answered++;
+      turns.done(task, attempt.searched);
+      await turns.save();
+      if (places >= end) return;
+    }
+  };
+  await run(ready.filter(isNew), Math.max(Math.floor(size / 2), size - others.length));
+  await run(others, size, "wanted-cursor");
+  return { eligible: tasks.length, searched, grabbed, skipped: tasks.length - grabbed - answered - failed, failed, deferred };
 }
 
 /** Upper bound for one request, so a large series cannot start an unbounded run. */
@@ -669,6 +718,7 @@ export async function autoSearchManaged(
   kind: "movie" | "series",
   id: string,
   filter: { readonly episodeKey?: string; readonly versionId?: string } = {},
+  options: { readonly manual?: boolean; readonly progress?: PluginDocumentStore; readonly refusedIndexers?: Set<string> } = {},
 ): Promise<{ refused?: AutoSearchRefusal; attempts: WantedAttempt[]; remaining: number }> {
   const record = await container.resolve(`dev.tantalar.capability.automation.${kind === "movie" ? "movies" : "series"}`)
     .invoke(kind === "movie" ? "get-movie" : "get-series", kind === "movie" ? { movieId: id } : { seriesId: id }) as Record<string, unknown>;
@@ -681,8 +731,13 @@ export async function autoSearchManaged(
   if (!await hasAutomaticIndexer(container)) return { refused: "no-indexer", attempts: [], remaining: 0 };
   const batch = tasks.slice(0, AUTO_SEARCH_ITEM_LIMIT);
   const activeKeys = await activeWorkKeys(jobs);
-  const deps: WantedDeps = { container, decisions, jobs, bus, pipeline: new GrabPipeline({ bus, container, jobs }), qualitySettings };
+  const deps: WantedDeps = { refusedIndexers: options.refusedIndexers ?? new Set(), container, decisions, jobs, bus, pipeline: new GrabPipeline({ bus, container, jobs }), qualitySettings, manual: options.manual };
   const attempts: WantedAttempt[] = [];
-  for (const task of batch) attempts.push(await acquireWanted(task, deps, activeKeys, true));
+  for (const task of batch) {
+    const attempt = await acquireWanted(task, deps, activeKeys, true);
+    attempts.push(attempt);
+    // The scheduled search continues with other titles.
+    if (attempt.searched) await markTurn(options.progress, TURNS, versionWorkKey(task.itemKey, task.versionId));
+  }
   return { attempts, remaining: tasks.length - batch.length };
 }

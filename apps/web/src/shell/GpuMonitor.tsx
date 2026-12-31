@@ -1,18 +1,19 @@
 import { Group, Text, Title } from "@mantine/core";
 import type { PlaybackAdminSnapshot, PlaybackGpu } from "../api";
+import { StatusIndicator, type StatusTone } from "../components/StatusIndicator";
 
 const encoderNames: Record<string, string> = {
   h264_nvenc: "NVENC", h264_qsv: "Quick Sync", h264_vaapi: "VAAPI", h264_videotoolbox: "VideoToolbox",
 };
 
-function gpuStatus({ gpu, policy, probe, sessions }: PlaybackAdminSnapshot) {
+function gpuStatus({ gpu, policy, probe, sessions }: PlaybackAdminSnapshot): { text: string; tone: StatusTone } {
   const running = new Set(sessions.flatMap(session =>
     session.workerAlive && session.videoEncoder && encoderNames[session.videoEncoder] ? [encoderNames[session.videoEncoder]] : []));
-  if (running.size) return { text: `${[...running].join(", ")} active`, available: true };
-  if (policy.hardwareAcceleration === "software") return { text: "Software only" };
-  if (!probe.available) return { text: "FFmpeg unavailable" };
-  if (gpu?.hardwareEncoder) return { text: `${encoderNames[gpu.hardwareEncoder] ?? gpu.hardwareEncoder} ready`, available: true };
-  return { text: "No verified GPU encoder" };
+  if (running.size) return { text: `${[...running].join(", ")} active`, tone: "success" };
+  if (policy.hardwareAcceleration === "software") return { text: "Software only", tone: "neutral" };
+  if (!probe.available) return { text: "FFmpeg unavailable", tone: "danger" };
+  if (gpu?.hardwareEncoder) return { text: `${encoderNames[gpu.hardwareEncoder] ?? gpu.hardwareEncoder} ready`, tone: "success" };
+  return { text: "No verified GPU encoder", tone: "neutral" };
 }
 
 const percent = (value: number | null) => value === null ? "Unavailable" : `${value}%`;
@@ -51,7 +52,7 @@ export function GpuMonitor({ snapshot }: { snapshot: PlaybackAdminSnapshot }) {
   return <section className="playback-section gpu-monitor" aria-labelledby="gpu-heading">
     <Group gap="sm" align="center">
       <Title order={3} id="gpu-heading">GPU acceleration</Title>
-      <span className="gpu-status" data-available={Boolean(status.available)}>{status.text}</span>
+      <StatusIndicator tone={status.tone}>{status.text}</StatusIndicator>
     </Group>
     {devices.length === 0 && <Text mt="xs" size="sm" c="dimmed">GPU readings unavailable. Device monitoring requires access to nvidia-smi.</Text>}
     {devices.map(device => {

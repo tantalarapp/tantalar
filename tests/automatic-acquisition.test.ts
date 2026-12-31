@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Kysely } from "kysely";
 import { DownloadJobStore, ReleaseDecisionStore, migrate, openDatabase, type Db } from "@tantalar/db";
+import { QualitySettings, defaultQualityConfiguration } from "../apps/server/src/quality-settings.js";
 import { IndexerSettingsService } from "../apps/server/src/indexer-settings.js";
 import { ServiceContainer } from "../apps/server/src/container.js";
 import { EventBus } from "../apps/server/src/events.js";
@@ -13,11 +14,41 @@ describe("automatic managed acquisition", () => {
   let db: Kysely<Db> | null = null;
   afterEach(async () => db?.destroy());
 
+  it("ranks series by profile and title codec for manual and automatic searches", async () => {
+    db = await openDatabase({ dialect: "sqlite", sqlitePath: ":memory:" });
+    await migrate(db);
+    const quality = new QualitySettings(db);
+    const settings = defaultQualityConfiguration();
+    settings.profiles[1] = { ...settings.profiles[1]!, preferredVideoCodec: "hevc" };
+    await quality.save(settings);
+    const container = new ServiceContainer();
+    const episode = { episodeKey: "S01E01", query: "Harbour Desk S01E01", runtimeMinutes: 45 };
+    let videoCodecOverride: string | undefined;
+    container.register({ pluginId: "series", capability: "dev.tantalar.capability.automation.series",
+      invoke: async operation => operation === "wanted" ? { wanted: [{ seriesId: "show", ...episode }] }
+        : { name: "Harbour Desk", minimumAvailability: "announced", episodes: [episode],
+            profile: { name: "hd", preferredQualities: ["1080p"], videoCodecOverride } } });
+    container.register({ pluginId: "indexer", capability: "dev.tantalar.capability.indexer", invoke: async () => ({
+      releases: ["AVC", "x265"].map(codec => ({ guid: codec, title: `Harbour Desk S01E01 1080p ${codec}`,
+        kind: "nzb", downloadUrl: `https://fixture.invalid/${codec}.nzb`, sizeBytes: 1000000000,
+        publishedAt: "2026-01-01T00:00:00Z", categories: [5000], indexerId: "indexer" })),
+    }) });
+    for (const [override, expected] of [[undefined, "x265"], ["none", "AVC"], ["h264", "AVC"], ["hevc", "x265"]] as const) {
+      videoCodecOverride = override;
+      for (const mode of ["automatic", "interactive"] as const) {
+        const result = await searchManagedReleases(container, new ReleaseDecisionStore(db), "series", "show", mode,
+          "S01E01", undefined, undefined, undefined, quality);
+        expect(result.verdict.winnerGuid, JSON.stringify(result.verdict)).toBe(expected);
+        expect(result.verdict.assessments?.filter(row => row.accepted)).toHaveLength(2);
+      }
+    }
+  });
+
   it("searches the movie title and checks identity before ranking releases", async () => {
     db = await openDatabase({ dialect: "sqlite", sqlitePath: ":memory:" });
     await migrate(db);
     const service = new IndexerSettingsService(db);
-    await service.add({ name: "Fixture", protocol: "newznab", baseUrl: "https://fixture.invalid", apiKey: "fixture" });
+    await service.add({ limits: { spacingSeconds: 0 }, name: "Fixture", protocol: "newznab", baseUrl: "https://fixture.invalid", apiKey: "fixture" });
     const requests: URLSearchParams[] = [];
     let movieTitle = "The Odyssey";
     const titles = [
@@ -82,7 +113,7 @@ describe("automatic managed acquisition", () => {
     db = await openDatabase({ dialect: "sqlite", sqlitePath: ":memory:" });
     await migrate(db);
     const service = new IndexerSettingsService(db);
-    await service.add({ name: "Fixture", protocol: "newznab", baseUrl: "https://fixture.invalid", apiKey: "fixture" });
+    await service.add({ limits: { spacingSeconds: 0 }, name: "Fixture", protocol: "newznab", baseUrl: "https://fixture.invalid", apiKey: "fixture" });
     const container = new ServiceContainer();
     const episode = { episodeKey: "S01E02", query: `${name} S01E02` };
     container.register({ pluginId: "movies", capability: "dev.tantalar.capability.automation.movies",

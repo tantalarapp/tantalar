@@ -10,7 +10,7 @@ import { parseEpisodeItemKey } from "@tantalar/contracts";
 import { plural } from "../admin/bulk-actions";
 import { api, type ManagedMediaDetail, type ManagedMediaItem, type ManagedRelease, type ManagedReleaseSearch } from "../api";
 import { MediaArtwork, MovieDetails, movieSummary } from "../components/MovieMetadata";
-import { CodecTag, codecColumn, codecFilter, distinctCodecs, releaseCodec } from "../components/CodecTag";
+import { CodecTag, codecColumn, codecFilter, distinctCodecs, factLine, releaseCodec } from "../components/CodecTag";
 import { codecLabel } from "../state-label";
 import { QualityTag, qualityText, qualityTier } from "../components/QualityTag";
 import { mediaSource, RemuxTag } from "../components/RemuxTag";
@@ -129,12 +129,13 @@ function OverrideDialog({ release, installed, busy, error, onConfirm, onCancel }
   // The server knows more cinema tags than the source label does.
   const cinema = source === "CAM" || release.reasons.some(reason => reason.code === "cinema_recording_not_allowed");
   const quality = qualityText(release.quality);
+  const codec = releaseCodec(release);
   return <ConfirmDialog opened title="Download this rejected release?" confirmLabel="Download anyway" destructive={false}
     busy={busy} error={error} onConfirm={onConfirm} onCancel={onCancel}>
     <div className="release-override">
       <div>
         <p className="release-override__name" translate="no">{release.title}</p>
-        <p className="release-override__facts">{[quality === "Unknown" ? "Unknown quality" : quality, codecLabel(releaseCodec(release)), source, release.kind === "nzb" ? "Usenet" : "Torrent", releaseSize(release)].filter(Boolean).join(" · ")}</p>
+        <p className="release-override__facts">{factLine([quality === "Unknown" ? "Unknown quality" : quality, codecLabel(codec) ? <CodecTag value={codec} /> : null, source, release.kind === "nzb" ? "Usenet" : "Torrent", releaseSize(release)])}</p>
       </div>
       <div>
         <p>Rejected for:</p>

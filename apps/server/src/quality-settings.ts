@@ -50,8 +50,15 @@ export class QualitySettings {
   async installed(itemKey: string, versionId = "default") {
     return this.db.selectFrom("media_catalog").selectAll().where("itemKey", "=", itemKey).where("versionId", "=", versionId).orderBy("updatedAt", "desc").executeTakeFirst();
   }
+  private async stored() {
+    return (await this.store.get("dev.tantalar.core.quality", "settings"))?.doc as
+      (QualityConfiguration & { legacyVersionCodec?: VideoCodecName }) | undefined;
+  }
   async read(): Promise<QualityConfiguration> {
-    return (await this.store.get("dev.tantalar.core.quality", "settings"))?.doc as QualityConfiguration ?? defaultQualityConfiguration();
+    const { legacyVersionCodec: _legacy, ...settings } = await this.stored() ?? { ...defaultQualityConfiguration(), legacyVersionCodec: undefined };
+    // Older clients saved one preference. Materialize it for editing before the first profile save.
+    const codec = settings.preferredVideoCodec;
+    return codec ? { ...settings, profiles: settings.profiles.map(profile => ({ preferredVideoCodec: codec, ...profile })) } : settings;
   }
   async save(value: QualityConfiguration): Promise<void> {
     if (new Set(value.profiles.map(p => p.name)).size !== 3) {
@@ -63,15 +70,20 @@ export class QualitySettings {
         throw Object.assign(new Error("Size values must satisfy minimum ≤ preferred ≤ maximum."), { statusCode: 400 });
       }
     }
-    await this.store.put("dev.tantalar.core.quality", "settings", value);
+    const old = await this.stored();
+    // Named versions are independent copies. Keep the old value for copies that predate profile preferences.
+    const legacyVersionCodec = value.preferredVideoCodec ?? old?.preferredVideoCodec ?? old?.legacyVersionCodec;
+    await this.store.put("dev.tantalar.core.quality", "settings", { ...value, ...(legacyVersionCodec ? { legacyVersionCodec } : {}) });
   }
   async effective(profile: QualityProfile, kind: "movie" | "series", runtimeMinutes?: number, inheritGlobalProfile = true): Promise<QualityProfile> {
     const settings = await this.read();
     const configured = inheritGlobalProfile && settings.profiles.find(p => p.name === profile.name);
+    const { preferredVideoCodec, videoCodecOverride, ...effective } = { ...profile, ...configured };
+    const codec = videoCodecOverride ?? preferredVideoCodec;
     return {
-      ...profile, ...configured, sizeDefinitions: settings.sizes[kind],
+      ...effective, sizeDefinitions: settings.sizes[kind],
       ...(settings.remuxSizes ? { remuxSizeDefinitions: settings.remuxSizes[kind] } : {}),
-      ...(settings.preferredVideoCodec ? { preferredVideoCodec: settings.preferredVideoCodec } : {}),
+      ...(codec && codec !== "none" ? { preferredVideoCodec: codec } : {}),
       ...(runtimeMinutes && runtimeMinutes > 0 ? { runtimeMinutes } : {}),
     };
   }

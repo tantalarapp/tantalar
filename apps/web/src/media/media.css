@@ -386,13 +386,6 @@ html:root[data-surface="media"][data-mantine-color-scheme] {
 .tantalar-media-explorer .tantalar-dense-grid__toolbar .mantine-Button-root[data-variant="default"]:not(.tantalar-segmented-group__item) { border-color: var(--tantalar-media-hairline); font-weight: 500; }
 .tantalar-media-explorer .tantalar-explorer__layouts { width: fit-content; max-width: 100%; }
 .tantalar-media-explorer .tantalar-explorer__filter-panel { border: 0; border-radius: calc(var(--tantalar-radius-md, 8px) * 1.75); box-shadow: inset 0 0 0 1px var(--tantalar-media-hairline); background: color-mix(in srgb, var(--tantalar-color-surface, #171920) var(--media-glass-fill), transparent); }
-.tantalar-media-explorer .tantalar-metadata-tag,
-.tantalar-media-explorer .tantalar-explorer__label-button {
-  padding: calc(var(--tantalar-space-unit, 4px) * 0.5) calc(var(--tantalar-space-unit, 4px) * 2); border: 0; border-radius: calc(var(--tantalar-radius-md, 8px) * 0.75); font-size: calc(var(--tantalar-font-size-base, 15px) * 12 / 15); font-weight: 500;
-  background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 7%, transparent); color: var(--tantalar-color-text-dimmed, #a3a8b3);
-  transition: background-color 150ms ease, color 150ms ease;
-}
-.tantalar-media-explorer .tantalar-explorer__label-button:hover { background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 12%, transparent); color: var(--tantalar-color-text, #f2f4ee); }
 .tantalar-media-explorer .tantalar-explorer__basics { gap: calc(var(--tantalar-space-unit, 4px) * 1.5); }
 /* On a phone, two cards share the width: year, quality and codec still fit on one line. */
 @media (max-width: 35.99em) { .tantalar-media-explorer .tantalar-explorer__basics { gap: var(--tantalar-space-unit, 4px); } }
@@ -414,15 +407,15 @@ html:root[data-surface="media"][data-mantine-color-scheme] {
   .tantalar-media-explorer .tantalar-explorer__item:hover .tantalar-explorer__artwork .tantalar-movie-artwork img { filter: brightness(1.06); }
 }
 
-/* Row views: one glass panel with hairline rows. */
+/* Row views: one glass panel with striped rows. */
 .tantalar-media-explorer .tantalar-explorer[data-view="list"] .tantalar-explorer__items {
   gap: 0; overflow: hidden; border-radius: calc(var(--tantalar-radius-md, 8px) * 1.75); box-shadow: inset 0 0 0 1px var(--tantalar-media-hairline);
   background: color-mix(in srgb, var(--tantalar-color-surface, #171920) var(--media-glass-fill), transparent);
 }
 .tantalar-media-explorer .tantalar-explorer[data-view="list"] .tantalar-explorer__item {
-  align-items: center; padding: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 4); border: 0; border-bottom: 1px solid var(--tantalar-media-hairline); border-radius: 0; background: transparent;
+  align-items: center; padding: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 4); border: 0; border-radius: 0; background: transparent;
 }
-.tantalar-media-explorer .tantalar-explorer[data-view="list"] .tantalar-explorer__item:last-child { border-bottom: 0; }
+.tantalar-media-explorer .tantalar-explorer[data-view="list"] .tantalar-explorer__item[data-stripe] { background: var(--tantalar-row-stripe); }
 .tantalar-media-explorer .tantalar-explorer[data-view="list"] .tantalar-explorer__artwork { flex-basis: 3.25rem; }
 .tantalar-media-explorer .tantalar-explorer[data-view="list"] .tantalar-movie-artwork { border-radius: calc(var(--tantalar-radius-md, 8px) * 0.75); }
 .tantalar-media-explorer .tantalar-explorer[data-view="list"] .tantalar-explorer__label { font-size: calc(var(--tantalar-font-size-base, 15px) * 12 / 15); }
@@ -434,7 +427,6 @@ html:root[data-surface="media"][data-mantine-color-scheme] {
   border-radius: calc(var(--tantalar-radius-md, 8px) * 1.75); box-shadow: inset 0 0 0 1px var(--tantalar-media-hairline);
   background: color-mix(in srgb, var(--tantalar-color-surface, #171920) var(--media-glass-fill), transparent);
 }
-.tantalar-media-explorer .tantalar-grid-table { --table-border-color: var(--tantalar-media-hairline); }
 .tantalar-media-explorer .tantalar-grid-table thead th { color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: calc(var(--tantalar-font-size-base, 15px) * 13 / 15); font-weight: 500; }
 .tantalar-media-explorer .tantalar-grid-table .tantalar-movie-artwork { border-radius: calc(var(--tantalar-radius-md, 8px) * 0.5); }
 

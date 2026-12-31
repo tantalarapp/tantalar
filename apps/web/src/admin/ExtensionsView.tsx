@@ -9,6 +9,7 @@ import { DenseGrid } from "./DenseGrid";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { RowActions, type RowMenuAction } from "../components/RowActions";
 import { SidePane } from "../components/SidePane";
+import { StatusIndicator, type StatusTone } from "../components/StatusIndicator";
 import "./extensions.css";
 import "../shell/settings-panels.css";
 
@@ -61,15 +62,13 @@ function pluginDisplayName(id: string): string {
 /** Lets a long ID wrap after a dot instead of inside a word. */
 const breakAtDots = (id: string) => id.split(".").map((part, index) => <Fragment key={index}>{index ? <>.<wbr /></> : null}{part}</Fragment>);
 
-type Tone = "success" | "warning" | "error" | "neutral";
-
-/** Plain health words; the dot colour repeats the word and never replaces it. */
-function pluginHealth(plugin: ExtensionPlugin): { label: string; tone: Tone } {
+/** Plain health words; the mark repeats the word and never replaces it. */
+function pluginHealth(plugin: ExtensionPlugin): { label: string; tone: StatusTone } {
   if (plugin.installed && !plugin.installed.enabled) return { label: "Disabled", tone: "neutral" };
   const state = plugin.state.toLowerCase();
   const label = state ? `${state.charAt(0).toUpperCase()}${state.slice(1)}` : "Unknown";
   if (state === "healthy") return { label, tone: "success" };
-  if (state === "failed" || state === "crashed") return { label, tone: "error" };
+  if (state === "failed" || state === "crashed") return { label, tone: "danger" };
   if (state === "degraded" || state === "starting" || state === "restarting") return { label, tone: "warning" };
   return { label, tone: "neutral" };
 }
@@ -147,7 +146,7 @@ function PluginDetails({ plugin, onClose, onRestart, restarting, error }: { plug
           <span className="tantalar-settings-mono">{plugin.manifest.id}</span>
           <CopyButton value={plugin.manifest.id}>{({ copied, copy }) => <Button variant="default" size="compact-xs" w="fit-content" onClick={copy}>{copied ? "Copied" : "Copy ID"}</Button>}</CopyButton>
         </dd></div>
-        <div className="tantalar-settings-row"><dt>Health</dt><dd><Text component="span" className="tantalar-inline-state" data-tone={health.tone}>{health.label}</Text></dd></div>
+        <div className="tantalar-settings-row"><dt>Health</dt><dd><StatusIndicator tone={health.tone}>{health.label}</StatusIndicator></dd></div>
         {note ? <div className="tantalar-settings-row" data-testid="plugin-health-note"><dt>Why</dt><dd>
           <span>{note.cause}</span>
           <p className="tantalar-settings-help">{note.next}</p>
@@ -284,7 +283,7 @@ export function PluginsView() {
         { id: "health", header: "Health", accessorFn: p => pluginHealth(p).label, size: 140, meta: { compact: true, fold: 4 },
           cell: ({ row: { original: p } }) => {
             const health = pluginHealth(p); const note = pluginHealthNote(p);
-            return <span className="tantalar-extension-health"><Text component="span" className="tantalar-inline-state" data-tone={health.tone}>{health.label}</Text>{note ? <span className="tantalar-extension-health-note">{note.summary}</span> : null}</span>;
+            return <span className="tantalar-extension-health"><StatusIndicator tone={health.tone}>{health.label}</StatusIndicator>{note ? <span className="tantalar-extension-health-note">{note.summary}</span> : null}</span>;
           } },
         { id: "version", header: "Version", accessorFn: p => p.installed?.version ?? p.manifest.version, size: 84, meta: { compact: true, fold: 2 },
           cell: ({ row: { original: p } }) => <span className="tantalar-settings-mono">{p.installed?.version ?? p.manifest.version}</span> },

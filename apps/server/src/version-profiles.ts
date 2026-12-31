@@ -1,6 +1,6 @@
 import { access, constants, stat } from "node:fs/promises";
 import { Type, type Static } from "@sinclair/typebox";
-import { uuidv7, sanitizeMediaName, type VersionProfile } from "@tantalar/contracts";
+import { uuidv7, sanitizeMediaName, type VersionProfile, type VideoCodecName } from "@tantalar/contracts";
 import { PluginDocumentStore, type Db } from "@tantalar/db";
 import type { Kysely } from "kysely";
 import { QualityProfileBody, validateQualityProfile } from "./quality-profile.js";
@@ -16,6 +16,7 @@ export const VersionProfileBody = Type.Object({
 export type VersionProfileInput = Static<typeof VersionProfileBody>;
 
 const owner = "dev.tantalar.core.version-profiles";
+const qualityOwner = "dev.tantalar.core.quality";
 const libraryDefaultsOwner = "dev.tantalar.core.library-defaults";
 
 /** Default library ID for each media type. `null`: no default. */
@@ -138,7 +139,11 @@ export class VersionProfiles {
   }
 
   async list(): Promise<VersionProfile[]> {
-    const rows = await this.db.selectFrom("plugin_documents").selectAll().where("pluginId", "in", [owner, presetsOwner]).orderBy("docKey").execute();
+    const rows = await this.db.selectFrom("plugin_documents").selectAll().where("pluginId", "in", [owner, presetsOwner, qualityOwner]).orderBy("docKey").execute();
+    const settingsDoc = rows.find(row => row.pluginId === qualityOwner && row.docKey === "settings")?.doc;
+    const settings = (typeof settingsDoc === "string" ? JSON.parse(settingsDoc) : settingsDoc) as
+      { preferredVideoCodec?: VideoCodecName; legacyVersionCodec?: VideoCodecName } | undefined;
+    const codec = settings?.preferredVideoCodec ?? settings?.legacyVersionCodec;
     const stored = rows.filter(row => row.pluginId === owner && row.docKey !== "default").map(row =>
       (typeof row.doc === "string" ? JSON.parse(row.doc) : row.doc) as VersionProfile);
     const removedDoc = rows.find(row => row.pluginId === presetsOwner && row.docKey === "removed")?.doc;
@@ -147,15 +152,25 @@ export class VersionProfiles {
     // A stored profile wins over a preset with the same ID or name.
     const presets = presetProfiles.flatMap(preset => stored.find(profile => profile.id === preset.id)
       ?? (removed.includes(preset.id) || names.has(fileNameKey(preset.name)) ? [] : preset));
-    return [defaultProfile, ...presets, ...stored.filter(profile => !presetProfiles.some(preset => preset.id === profile.id))];
+    const profiles: (VersionProfile & { codecConfigured?: boolean })[] = [
+      defaultProfile, ...presets, ...stored.filter(profile => !presetProfiles.some(preset => preset.id === profile.id)),
+    ];
+    return profiles.map(({ codecConfigured, ...profile }) => {
+      if (!codec || codecConfigured || !profile.qualityProfile || profile.qualityProfile.preferredVideoCodec) return profile;
+      return { ...profile, qualityProfile: { ...profile.qualityProfile, preferredVideoCodec: codec } };
+    });
   }
   private async removedPresets(): Promise<string[]> {
     return ((await this.documents.get(presetsOwner, "removed"))?.doc as string[] | undefined) ?? [];
   }
   async get(id: string): Promise<VersionProfile> {
     if (id === "default") return defaultProfile;
-    const profile = (await this.documents.get(owner, id))?.doc as VersionProfile | undefined
-      ?? (presetProfiles.some(preset => preset.id === id) ? (await this.list()).find(preset => preset.id === id) : undefined);
+    const stored = (await this.documents.get(owner, id))?.doc as (VersionProfile & { codecConfigured?: boolean }) | undefined;
+    if (stored?.codecConfigured) {
+      const { codecConfigured: _flag, ...profile } = stored;
+      return profile;
+    }
+    const profile = (await this.list()).find(item => item.id === id);
     if (!profile) throw error("Version profile not found.", 404);
     return profile;
   }
@@ -197,7 +212,7 @@ export class VersionProfiles {
       throw error("Another version profile has the same file name. Choose a different name.", 409);
     }
     const profile: VersionProfile = { ...input, name, id };
-    await this.documents.put(owner, id, profile);
+    await this.documents.put(owner, id, { ...profile, codecConfigured: true });
     return profile;
   }
   async delete(id: string, inUseCount: number): Promise<void> {

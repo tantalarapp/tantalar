@@ -7,7 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Group, Loader, Progress, Stack, Text } from "@mantine/core";
 import { api, type CatalogItem, type CatalogRematchStatus, type ManagedMatchSummary } from "../api";
 import { SegmentedSwitch } from "../components/SegmentedSwitch";
-import { codecColumn, codecFilter } from "../components/CodecTag";
+import { CodecTag, codecColumn, codecFilter } from "../components/CodecTag";
 import { remuxColumn, remuxFilter } from "../components/RemuxTag";
 import { codecLabel, REMUX_LABEL } from "../state-label";
 import { VersionBadge } from "../components/VersionBadge";
@@ -186,7 +186,7 @@ function FileName({ file }: { file: CatalogItem }) {
       <span>{parts.title}{parts.year && !parts.episode ? ` (${parts.year})` : ""}</span>
       {parts.episode ? <span className="local-file-name__episode">{parts.episode}</span> : null}
       <VersionBadge {...file} />
-      {file.duplicateGroup ? <span className="local-file-name__duplicate">Suspected duplicate</span> : null}
+      {file.duplicateGroup ? <span className="tantalar-metadata-tag" data-tone="warning">Suspected duplicate</span> : null}
     </span>
     {/* The full path stays in the page for copy and screen readers. A narrow table cuts it with an ellipsis. */}
     <span className="local-file-name__path" title={file.path} translate="no">{file.path}</span>
@@ -289,7 +289,7 @@ export function MatchFile({ file, initialSingle, onClose, onMatched }: { file: C
     <dl className="tantalar-series-scope" aria-label="File">
       <div><dt>File</dt><dd translate="no">{parts.fileName}</dd></div>
       <div><dt>Folder</dt><dd translate="no">{parts.folder || "/"}</dd></div>
-      <div><dt>Status</dt><dd>{unmatchedFile(file) ? "Unmatched" : "Matched"}{file.quality && file.quality !== "unknown" ? `, ${file.quality}` : ""}{codec ? `, ${codec}` : ""}{file.bluRayRemux ? `, ${REMUX_LABEL}` : ""}</dd></div>
+      <div><dt>Status</dt><dd>{unmatchedFile(file) ? "Unmatched" : "Matched"}{file.quality && file.quality !== "unknown" ? `, ${file.quality}` : ""}{codec ? <>, <CodecTag value={file.videoCodec} /></> : null}{file.bluRayRemux ? `, ${REMUX_LABEL}` : ""}</dd></div>
     </dl>
     {mode === "pending" ? <Group gap="sm" justify="space-between" wrap="wrap">
       <Text size="sm" c="dimmed" role="status">Looking for other unmatched episodes of this show…</Text>

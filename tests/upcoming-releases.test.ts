@@ -123,3 +123,22 @@ describe("upcoming releases", () => {
     expect(await response.json()).toEqual({ error: "Upcoming releases are not available now." });
   });
 });
+
+describe("the backlog of missing episodes", () => {
+  const read = async (headers: Record<string, string>) => fetch(`${address}/api/v1/acquisition/backlog`, { headers });
+
+  it("names each large backlog to an administrator only", async () => {
+    const episodes = Array.from({ length: 120 }, (_, i) => ({ season: 1, episode: i + 1, airDate: day(-200 + i) }));
+    const { seriesId } = await kernel.container.resolve(SERIES).invoke("add-series", { name: "Daily Show", monitored: true, episodes }) as { seriesId: string };
+    const response = await read(admin);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ series: [{ seriesId, name: "Daily Show", missing: 120, monitorMode: "all" }] });
+    expect((await read(viewer)).status).toBe(403);
+    expect((await read({})).status).toBe(401);
+  });
+
+  it("answers with an error when the series cannot be read", async () => {
+    vi.spyOn(kernel.container.resolve(SERIES), "invoke").mockRejectedValue(new Error("plugin stopped"));
+    expect((await read(admin)).status).toBe(503);
+  });
+});

@@ -1009,7 +1009,9 @@ export interface QualityProfile {
   readonly preferProperRepack?: boolean;
   readonly upgradeAllowed?: boolean;
   readonly cutoff?: string;
-  /** Global tie-breaker for otherwise comparable releases. */
+  /** The managed title can override the profile or explicitly remove its preference. */
+  readonly videoCodecOverride?: VideoCodecName | "none";
+  /** Tie-breaker for otherwise comparable releases. */
   readonly preferredVideoCodec?: VideoCodecName;
   /** Require explicit Blu-ray remux evidence in the release name. */
   readonly remuxOnly?: boolean;
@@ -1097,6 +1099,8 @@ export function parseQualityLabel(title: string): string {
 
 /** The video formats that Tantalar names. x265 and x264 are encoders of these formats, not formats of their own. */
 export type VideoCodecName = "hevc" | "h264";
+/** The video formats that Tantalar names for a file. A release or a preference has only those of `VideoCodecName`. */
+export type FileVideoCodecName = VideoCodecName | "av1" | "vp9" | "vp8";
 
 // Audio channels can come directly before, as in 5.1x264. A number of bits can follow directly, as in HEVC10.
 const HEVC_NAME = /(?:(?<![\p{L}\p{N}])|(?<=\d\.\d))(?:hevc|h[ ._-]?265|x[ ._-]?265|hvc1|hev1)(?:(?:8|10|12)(?:bits?)?)?(?![\p{L}\p{N}])/iu;
@@ -1118,9 +1122,25 @@ export function hasAvcOrHevcLabel(name: string): boolean {
   return HEVC_NAME.test(name) || H264_NAME.test(name);
 }
 
-/** Any explicit video format prevents a fallback to an older release name. */
+const FILE_CODEC_NAMES: ReadonlyArray<readonly [FileVideoCodecName, RegExp]> = [
+  ["hevc", HEVC_NAME],
+  ["h264", H264_NAME],
+  ["av1", /(?:(?<![\p{L}\p{N}])|(?<=\d\.\d))av0?1(?![\p{L}\p{N}])/iu],
+  ["vp9", /(?:(?<![\p{L}\p{N}])|(?<=\d\.\d))vp0?9(?![\p{L}\p{N}])/iu],
+  ["vp8", /(?:(?<![\p{L}\p{N}])|(?<=\d\.\d))vp0?8(?![\p{L}\p{N}])/iu],
+];
+/** Formats that Tantalar does not name for a file either. */
+const UNNAMED_CODEC_NAME = /(?<![\p{L}\p{N}])(?:vc[ ._-]?1|h[ ._-]?26[36]|vvc|x[ ._-]?266|mpeg[ ._-]?2|xvid|divx)(?![\p{L}\p{N}])/iu;
+
+/** The video format that a library file name states, only to show it. Use `detectVideoCodec` for a release. More than one format gives undefined. */
+export function detectFileVideoCodec(name: string): FileVideoCodecName | undefined {
+  const named = FILE_CODEC_NAMES.filter(([, pattern]) => pattern.test(name));
+  return named.length === 1 && !UNNAMED_CODEC_NAME.test(name) ? named[0]![0] : undefined;
+}
+
+/** Any explicit video format in a file name prevents a fallback to an older release name. */
 export function hasVideoCodecLabel(name: string): boolean {
-  return hasAvcOrHevcLabel(name) || OTHER_CODEC_NAME.test(name);
+  return UNNAMED_CODEC_NAME.test(name) || FILE_CODEC_NAMES.some(([, pattern]) => pattern.test(name));
 }
 
 /** A source label, not a measurement. Neither a codec nor a resolution proves disc origin. */
@@ -1646,7 +1666,7 @@ export interface PlaybackVersion {
   /** The file has an HDR picture. */
   readonly hdr?: boolean;
   /** Measured in the file, or else from its name or the release name of its import. Absent for another format and when it is not known. */
-  readonly videoCodec?: VideoCodecName;
+  readonly videoCodec?: FileVideoCodecName;
   /** The release or the file name says Blu-ray remux. Absent when nothing says so. */
   readonly bluRayRemux?: boolean;
   readonly directPlay: boolean;

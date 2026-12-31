@@ -3,8 +3,9 @@
   text-wrap: pretty;
 }
 
-.tantalar-version-table {
-  --table-border-color: var(--tantalar-color-border, #2d3039);
+/* A striped last row follows the round corners of the panel. */
+.tantalar-settings-panel:has(> .tantalar-version-table) {
+  overflow: hidden;
 }
 
 .tantalar-version-table :is(th, td) {

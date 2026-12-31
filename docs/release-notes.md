@@ -5,6 +5,17 @@ Control → System → Updates shows these notes to people who have an older ver
 - One section for each version, newest first. `pnpm version:set` gives the section "Unreleased" its version.
 - One list in each section: "Changes". At most 6 points, only what a person notices. Each point is one short line of plain text and starts with its topic and a colon.
 
+## 0.1.1-alpha.20261231.1675 · 0.1.1 alpha.20261231.1675
+
+### Changes
+
+- Indexers: Set request limits for each indexer and see when searches can resume.
+- Quality: Choose a preferred video format for each profile or title.
+- Managed titles: Open large series faster, filter files by format and remove several titles together.
+- Matching: Review fixes across every page of file issues and rename eligible files in one job.
+- Integrations: See connections first and replace keys before you revoke the originals.
+- Control: Find updates in Overview and the menu, and read status icons, tags and striped tables more easily.
+
 ## 0.1.0-alpha.20261231.1562 · 0.1.0 alpha.20261231.1562
 
 ### Changes

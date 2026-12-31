@@ -43,12 +43,10 @@ import {
 import { IconSquareAndArrowUp, IconTrayAndArrowDown } from "symbols-react";
 import {
   api,
-  type ApiKeyRecord,
   type McpConfiguration,
   type McpConnectionTestResult,
   type McpStatus,
 } from "../api";
-import { formatShortDate } from "../date";
 import { ReplaceThemeDialog, usesCustomTheme } from "../theme/ColourModeSwitch";
 import { useTheme } from "../theme/engine";
 import {
@@ -70,7 +68,11 @@ import { ConfigurationBackup } from "../components/ConfigurationBackup";
 import { SupportBundle } from "../components/SupportBundle";
 import { GlassPreferenceControl } from "../media/glass";
 import { Disclosure } from "../components/Disclosure";
+import { ApiKeyManager, type ApiKeyTestOutcome } from "../components/ApiKeyManager";
+import { SecretOnce } from "../components/SecretOnce";
+import { StatusIndicator } from "../components/StatusIndicator";
 import { ThemePalettePreview } from "../theme/ThemePalettePreview";
+import { IntegrationsSection } from "./IntegrationsOverview";
 import "./appearance.css";
 
 function AdminOnly({ isAdmin, children }: { isAdmin: boolean; children: React.ReactNode }) {
@@ -658,9 +660,9 @@ export function AppearanceSettings({
                     </Group>
                   </div>
                   <div className="tantalar-preview-statuses" aria-label="Preview statuses">
-                    <span data-tone="success">Healthy</span>
-                    <span data-tone="warning">Attention</span>
-                    <span data-tone="danger">Failed</span>
+                    <StatusIndicator tone="success">Healthy</StatusIndicator>
+                    <StatusIndicator tone="warning">Attention</StatusIndicator>
+                    <StatusIndicator tone="danger">Failed</StatusIndicator>
                   </div>
                 </main>
               </div>
@@ -1082,25 +1084,8 @@ function UsersSection() {
   );
 }
 
-// ---- Integrations: API keys, webhooks, MCP ------------------------------------
+// ---- Integrations: MCP setup --------------------------------------------------
 
-const READ_KEY_SCOPES = [
-  "events.read",
-  "operations.read",
-  "config.read",
-  "plugins.read",
-  "library.read",
-  "acquisition.read",
-  "queue.read",
-  "serving.read",
-] as const;
-const WRITE_KEY_SCOPES = [
-  "library.write",
-  "acquisition.write",
-  "queue.write",
-  "serving.write",
-  "plugins.invoke",
-] as const;
 const MCP_DEFAULT_READ_SCOPES = ["events.read", "operations.read", "config.read"] as const;
 const MCP_READ_SCOPES = [
   "events.read",
@@ -1127,249 +1112,6 @@ function updateScopeGroup(
   return [...current.filter((scope) => !group.includes(scope)), ...nextGroup];
 }
 
-function ApiKeyRows({
-  keys,
-  onRevoke,
-}: {
-  readonly keys: readonly ApiKeyRecord[];
-  readonly onRevoke: (id: string) => void;
-}) {
-  if (keys.length === 0) return <Text size="sm" c="dimmed">No API keys.</Text>;
-  return keys.map((key) => (
-    <Group key={key.id} justify="space-between" wrap="wrap">
-      <Text size="sm">
-        {key.name} · {key.scopes.join(", ") || "no scopes"}
-        {key.revokedAt ? " · revoked" : key.expiresAt ? ` · expires ${formatShortDate(key.expiresAt)}` : ""}
-      </Text>
-      {!key.revokedAt ? (
-        <Button
-          size="compact-xs"
-          variant="light"
-          color="red"
-          data-testid={`revoke-key-${key.name}`}
-          onClick={() => onRevoke(key.id)}
-        >
-          Revoke
-        </Button>
-      ) : null}
-    </Group>
-  ));
-}
-
-function SecretOnce({
-  secret,
-  onCopied,
-  onCopyError,
-  onDone,
-}: {
-  readonly secret: string;
-  readonly onCopied: () => void;
-  readonly onCopyError: (error: Error) => void;
-  readonly onDone: () => void;
-}) {
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(secret);
-      onCopied();
-    } catch (error) {
-      onCopyError(error as Error);
-    }
-  };
-  return (
-    <Alert role="alert" title="Copy this key now — it will not be shown again" color="yellow" data-testid="apikey-secret-once">
-      <Text size="sm" ff="monospace" style={{ wordBreak: "break-all" }}>{secret}</Text>
-      <Group gap="xs" mt="xs">
-        <Button size="compact-xs" variant="default" onClick={() => void copy()}>Copy key</Button>
-        <Button size="compact-xs" variant="default" onClick={onDone}>Done</Button>
-      </Group>
-    </Alert>
-  );
-}
-
-export function IntegrationsSection({
-  isAdmin,
-  onOpenMcp,
-}: {
-  readonly isAdmin: boolean;
-  readonly onOpenMcp?: () => void;
-}) {
-  const qc = useQueryClient();
-  const keys = useQuery({ queryKey: ["settings", "api-keys"], queryFn: () => api.apiKeys(), retry: false, enabled: isAdmin });
-  const hooks = useQuery({ queryKey: ["settings", "webhooks"], queryFn: () => api.webhooks(), retry: false, enabled: isAdmin });
-  const mcp = useQuery({ queryKey: ["settings", "mcp"], queryFn: () => api.mcpStatus(), retry: false, enabled: isAdmin });
-  const [keyName, setKeyName] = useState("");
-  const [keyExpiry, setKeyExpiry] = useState("");
-  const [scopes, setScopes] = useState<readonly string[]>(["events.read"]);
-  const [secretOnce, setSecretOnce] = useState<string | null>(null);
-  const [hookUrl, setHookUrl] = useState("");
-  const [hookEnvVar, setHookEnvVar] = useState("");
-  const [note, setNote, noteSeverity, noteRevision] = useActionFeedback();
-
-  if (!isAdmin) return <AdminOnly isAdmin={false}>{null}</AdminOnly>;
-
-  const createKey = async () => {
-    setNote(null);
-    try {
-      const res = await api.createApiKey(keyName.trim(), scopes, keyExpiry ? new Date(keyExpiry).toISOString() : null);
-      // The plaintext secret is shown ONCE and never stored client-side.
-      setSecretOnce(res.secret);
-      setKeyName("");
-      setKeyExpiry("");
-      void qc.invalidateQueries({ queryKey: ["settings", "api-keys"] });
-    } catch (err) {
-      setNote((err as Error).message, "error");
-    }
-  };
-
-  const createHook = async () => {
-    setNote(null);
-    try {
-      await api.createWebhook(hookUrl.trim(), ["dev.tantalar.event."], hookEnvVar.trim());
-      setNote("Webhook destination saved.");
-      setHookUrl("");
-      setHookEnvVar("");
-      void qc.invalidateQueries({ queryKey: ["settings", "webhooks"] });
-    } catch (err) {
-      setNote((err as Error).message, "error");
-    }
-  };
-
-  return (
-    <Stack gap="md" data-testid="settings-integrations">
-      <Stack gap="xs" data-testid="apikeys-block">
-        <Title order={5}>API keys</Title>
-        <Text size="sm" c="var(--tantalar-color-text-dimmed)">
-          Keys authenticate other tools against the Tantalar API. The secret value appears once at creation — write it down then.
-        </Text>
-        {keys.isPending ? <div aria-busy="true">Loading keys…</div> : null}
-        {keys.isError ? <Alert role="alert" color="red">{(keys.error as Error).message}</Alert> : null}
-        {keys.data ? (
-          <ApiKeyRows
-            keys={keys.data.keys}
-            onRevoke={(id) => void api.revokeApiKey(id).then(() => qc.invalidateQueries({ queryKey: ["settings", "api-keys"] }))}
-          />
-        ) : null}
-        <Group align="flex-end" wrap="wrap">
-          <TextInput label="Key name" aria-label="API key name" data-testid="apikey-name" value={keyName} onChange={(e) => setKeyName(e.currentTarget.value)} />
-          <TextInput
-            label="Expires (optional)"
-            aria-label="API key expiry date"
-            placeholder="2027-12-31"
-            value={keyExpiry}
-            onChange={(e) => setKeyExpiry(e.currentTarget.value)}
-            style={{ width: 160 }}
-          />
-        </Group>
-        <Stack gap="xs" maw={720}>
-          <Checkbox.Group
-            label="Read scopes"
-            value={scopes.filter((scope) => (READ_KEY_SCOPES as readonly string[]).includes(scope))}
-            onChange={(next) => setScopes((current) => updateScopeGroup(current, READ_KEY_SCOPES, next))}
-          >
-            <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs" mt="xs">
-              {READ_KEY_SCOPES.map((scope) => <Checkbox key={scope} value={scope} label={scope} />)}
-            </SimpleGrid>
-          </Checkbox.Group>
-          <Checkbox.Group
-            label="Write scopes"
-            value={scopes.filter((scope) => (WRITE_KEY_SCOPES as readonly string[]).includes(scope))}
-            onChange={(next) => setScopes((current) => updateScopeGroup(current, WRITE_KEY_SCOPES, next))}
-          >
-            <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs" mt="xs">
-              {WRITE_KEY_SCOPES.map((scope) => <Checkbox key={scope} value={scope} label={scope} />)}
-            </SimpleGrid>
-          </Checkbox.Group>
-        </Stack>
-        <Button w="fit-content" data-testid="create-apikey" onClick={() => void createKey()} disabled={!keyName.trim() || scopes.length === 0}>
-          Create key
-        </Button>
-        {secretOnce ? (
-          <SecretOnce
-            secret={secretOnce}
-            onCopied={() => setNote("API key copied.")}
-                onCopyError={(error) => setNote(`Could not copy the API key: ${error.message}`, "error")}
-            onDone={() => setSecretOnce(null)}
-          />
-        ) : null}
-      </Stack>
-
-      <Stack gap="xs" data-testid="webhooks-block">
-        <Title order={5}>Webhooks</Title>
-        <Text size="sm" c="var(--tantalar-color-text-dimmed)">
-          Deliveries are signed with a secret from an environment variable. Only the variable name is stored.
-        </Text>
-        {hooks.isPending ? <div aria-busy="true">Loading webhooks…</div> : null}
-        {hooks.isError ? <Alert role="alert" color="red">{(hooks.error as Error).message}</Alert> : null}
-        {hooks.data?.webhooks.map((w) => (
-          <Paper key={w.id} p="xs" radius="md" style={{ background: "var(--tantalar-color-surface)", border: "1px solid var(--tantalar-color-border)" }}>
-            <Group justify="space-between" wrap="wrap">
-              <div>
-                <Text size="sm" lineClamp={1}>{w.url}</Text>
-                <Text size="xs" c="var(--tantalar-color-text-dimmed)">
-                  signing env var {w.secretEnvVarNameSetInEnv ? "configured" : "missing"}
-                  {" · "}
-                  last delivery: {w.lastStatus ?? "never"}
-                  {w.lastDetail ? ` (${w.lastDetail})` : ""}
-                  {" · "}
-                  ID {w.id}
-                </Text>
-              </div>
-              <Group gap="xs">
-                <Button
-                  size="compact-xs"
-                  variant="default"
-                  onClick={() =>
-                    void api
-                      .testWebhook(w.id)
-                    .then((r) => setNote(r.ok ? `Test delivery succeeded (status ${r.status}).` : `Test delivery failed: ${r.detail ?? r.code ?? `status ${r.status}`}`, r.ok ? "success" : "error"))
-                      .catch((err) => setNote(`Test delivery failed: ${(err as Error).message}`, "error"))
-                      .finally(() => void qc.invalidateQueries({ queryKey: ["settings", "webhooks"] }))
-                  }
-                >
-                  Test delivery
-                </Button>
-                <Button
-                  size="compact-xs"
-                  variant="light"
-                  color="red"
-                  onClick={() => void api.deleteWebhook(w.id).then(() => qc.invalidateQueries({ queryKey: ["settings", "webhooks"] }))}
-                >
-                  Delete
-                </Button>
-              </Group>
-            </Group>
-          </Paper>
-        ))}
-        <Group align="flex-end" wrap="wrap">
-          <TextInput label="Destination URL" aria-label="Webhook destination URL" placeholder="https://example.invalid/hook" value={hookUrl} onChange={(e) => setHookUrl(e.currentTarget.value)} />
-          <TextInput label="Signing secret env var" aria-label="Signing secret environment variable name" placeholder="TANTALAR_WEBHOOK_SECRET" value={hookEnvVar} onChange={(e) => setHookEnvVar(e.currentTarget.value)} />
-          <Button onClick={() => void createHook()} disabled={!hookUrl.trim() || !hookEnvVar.trim()}>Add webhook</Button>
-        </Group>
-      </Stack>
-
-      {mcp.isPending ? <div aria-busy="true">Loading MCP status…</div> : null}
-      {mcp.isError ? <Alert role="alert" color="red">{(mcp.error as Error).message}</Alert> : null}
-      {mcp.data ? <McpSummary mcp={mcp.data} onOpen={onOpenMcp} /> : null}
-      <ActionNotice message={note} title="Integrations" severity={noteSeverity} revision={noteRevision} />
-    </Stack>
-  );
-}
-
-function McpSummary({ mcp, onOpen }: { readonly mcp: McpStatus; readonly onOpen?: () => void }) {
-  return (
-    <Stack gap={4} data-testid="mcp-status">
-      <Title order={5}>Model Context Protocol (MCP)</Title>
-      <Text size="sm">
-        {mcp.mounted
-          ? `Mounted and ${mcp.state}. Version ${mcp.version ?? "?"}; audited calls: ${mcp.auditedCalls ?? "unknown"}.`
-          : "The MCP module is not mounted."}
-      </Text>
-      <Text size="xs" c="var(--tantalar-color-text-dimmed)">Default policy: {mcp.defaultPolicy}.</Text>
-      {onOpen ? <Button variant="default" w="fit-content" onClick={onOpen}>Open MCP setup</Button> : null}
-    </Stack>
-  );
-}
-
 function isLoopbackBind(bind: string): boolean {
   return bind === "127.0.0.1" || bind === "localhost" || bind === "::1";
 }
@@ -1388,6 +1130,7 @@ function genericMcpClientConfig(status: McpStatus, key = "<TANTALAR_API_KEY>"): 
 
 const MCP_TEST_FAILURE_COPY: Readonly<Record<string, string>> = {
   authentication: "The server rejected the API key. Enter a valid client key, then run the test again.",
+  key_mismatch: "This value belongs to a different API key. Paste the value of the selected key.",
   missing_scope: "The API key lacks a required scope. Create a key with the listed read scopes, then run the test again.",
   module_absent: "The MCP module is not mounted. Restore or enable the module, then run the test again.",
   plugin_failure: "The MCP module failed during the protocol check. Open MCP Audit, correct the module failure, then run the test again.",
@@ -1395,6 +1138,10 @@ const MCP_TEST_FAILURE_COPY: Readonly<Record<string, string>> = {
   transport: "The endpoint did not accept the transport request. Check the endpoint and reverse proxy, then run the test again.",
   transport_disabled: "Streamable HTTP is disabled. Enable it, apply the configuration, then run the test again.",
 };
+
+function mcpTestFailure(code: string | null): string {
+  return MCP_TEST_FAILURE_COPY[code ?? ""] ?? "The MCP module did not complete the protocol test.";
+}
 
 const MCP_CONFIG_RECOVERY_COPY: Readonly<Record<string, string>> = {
   module_absent: "Restore or enable the MCP module, then apply the configuration again.",
@@ -1421,13 +1168,14 @@ function mcpConfigErrorMessage(error: McpConfigError): string {
 export function McpSettings({ onOpenAudit }: { readonly onOpenAudit: () => void }) {
   const status = useQuery({ queryKey: ["settings", "mcp"], queryFn: () => api.mcpStatus(), retry: false });
   if (status.isPending) return <div aria-busy="true">Loading MCP setup…</div>;
-  if (status.isError) return <Alert role="alert" color="red">{(status.error as Error).message}</Alert>;
-  return <McpSetup status={status.data} onOpenAudit={onOpenAudit} />;
+  const failure = status.isError ? <Alert role="alert" color="red">{(status.error as Error).message}</Alert> : null;
+  if (!status.data) return failure;
+  // A failed refresh keeps the page: it can hold a new key value that shows only once.
+  return <Stack gap="lg">{failure}<McpSetup status={status.data} onOpenAudit={onOpenAudit} /></Stack>;
 }
 
 function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonly onOpenAudit: () => void }) {
   const qc = useQueryClient();
-  const keys = useQuery({ queryKey: ["settings", "api-keys"], queryFn: () => api.apiKeys(), retry: false });
   const [configuration, setConfiguration] = useState<McpConfiguration>(() => status.configuration);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -1503,6 +1251,13 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
     }
   };
 
+  const testSavedKey = async (secret: string, keyId: string): Promise<ApiKeyTestOutcome> => {
+    const result = await api.testMcpConnection(secret, keyId);
+    return result.ok
+      ? { ok: true, message: "This key connects to the MCP server." }
+      : { ok: false, message: mcpTestFailure(result.code) };
+  };
+
   const copyClientConfig = async (includeKey = false) => {
     try {
       await navigator.clipboard.writeText(includeKey ? genericMcpClientConfig(status, testKey) : clientConfig);
@@ -1548,7 +1303,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
           );
           return <>
             <Text size="sm" mt="md">{headline} · {hasWriteTools && status.mutatingToolsEnabled ? "Scoped mutations enabled" : "Read-only access"}</Text>
-            <Text size="sm" ff="monospace">{endpointText}</Text>
+            <Text size="sm" ff="monospace" mb="sm">{endpointText}</Text>
           </>;
         })()}
         <Disclosure label="Server diagnostics">
@@ -1701,17 +1456,19 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
       <Divider />
 
       <section aria-labelledby="mcp-key-heading">
-        <Title order={3} id="mcp-key-heading">1. Create a connection</Title>
-        <Text size="sm" c="dimmed" mb="sm">Key creation also tests the saved endpoint. Existing keys can be tested below.</Text>
+        <Title order={3} id="mcp-key-heading">1. Connection keys</Title>
+        <Text size="sm" c="dimmed" mb="sm">An MCP client can connect with any active API key. Its permissions decide which tools it can use.</Text>
+        <ApiKeyManager
+          onTest={testSavedKey}
+          testBlocked={status.healthy && status.endpoint ? null : "Key tests need a running MCP server."}
+          onReplacement={(secret, shown) => {
+            setTestKey((current) => shown ? secret : current === secret ? "" : current);
+            setTestResult(null);
+          }}
+        />
+        <Title order={4} mt="lg">Create a key</Title>
+        <Text size="sm" c="dimmed" mb="sm">Tantalar tests the saved endpoint with the new key.</Text>
         <Stack gap="sm" maw={720}>
-          {keys.isPending ? <div aria-busy="true">Loading keys…</div> : null}
-          {keys.isError ? <Alert role="alert" color="red">{(keys.error as Error).message}</Alert> : null}
-          {keys.data ? (
-            <Disclosure label="Existing keys"><ApiKeyRows
-              keys={keys.data.keys}
-              onRevoke={(id) => void api.revokeApiKey(id).then(() => qc.invalidateQueries({ queryKey: ["settings", "api-keys"] }))}
-            /></Disclosure>
-          ) : null}
           <SimpleGrid cols={{ base: 1, sm: 2 }}>
             <TextInput label="Key name" value={keyName} onChange={(event) => setKeyName(event.currentTarget.value)} />
             <TextInput
@@ -1783,6 +1540,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
         </Disclosure>
         <Textarea
           aria-label="Generic MCP client configuration"
+          mt="sm"
           value={clientConfig}
           readOnly
           autosize
@@ -1821,7 +1579,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
               data-testid="mcp-test-result"
             >
               {!testResult.ok ? (
-                <Text size="sm">{MCP_TEST_FAILURE_COPY[testResult.code ?? ""] ?? "The MCP module did not complete the protocol test."}</Text>
+                <Text size="sm">{mcpTestFailure(testResult.code)}</Text>
               ) : null}
               <Stack component="ul" gap={2} mt="xs">
                 {MCP_TEST_METHODS.map((method) => {
@@ -1960,7 +1718,7 @@ export function SettingsPage({ adminId, isAdmin }: { adminId: string | null; isA
         <Tabs.Panel value="users" pt="sm">
           <AdminOnly isAdmin={isAdmin}><UsersSection /></AdminOnly>
         </Tabs.Panel>
-        <Tabs.Panel value="integrations" pt="sm"><IntegrationsSection isAdmin={isAdmin} /></Tabs.Panel>
+        <Tabs.Panel value="integrations" pt="sm"><AdminOnly isAdmin={isAdmin}><IntegrationsSection /></AdminOnly></Tabs.Panel>
         <Tabs.Panel value="vpn" pt="sm">
           <AdminOnly isAdmin={isAdmin}>
             <PlaceholderSection

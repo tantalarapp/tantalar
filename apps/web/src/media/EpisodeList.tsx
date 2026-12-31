@@ -75,7 +75,7 @@ function Season({ season, episodes, current, onWatch }: {
                     </span>
                   ) : null}
                   <span className="tantalar-media-episode__title">{title}</span>
-                  {episode.episode?.runtimeMinutes || codec || episode.bluRayRemux ? <span className="tantalar-media-episode__meta">{episode.episode?.runtimeMinutes ? `${episode.episode.runtimeMinutes} min ` : ""}<CodecTag quiet value={episode.videoCodec} /> <RemuxTag quiet value={episode.bluRayRemux} /></span> : null}
+                  {episode.episode?.runtimeMinutes || codec || episode.bluRayRemux ? <span className="tantalar-media-episode__meta">{episode.episode?.runtimeMinutes ? `${episode.episode.runtimeMinutes} min ` : ""}<CodecTag value={episode.videoCodec} /> <RemuxTag value={episode.bluRayRemux} /></span> : null}
                 </span>
               </button>
               <WatchedToggle item={episode} label={`${key ? `${key} ` : ""}${title}`} size={16} />

@@ -1,0 +1,62 @@
+/* A state that stands on its own: a 16px filled circle with a glyph, then a neutral 13px label. No badge around it. */
+.tantalar-status {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 0.375rem;
+  width: max-content;
+  max-width: 100%;
+  color: var(--tantalar-color-text, #f2f4ee);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  /* One line is as high as the circle, so the circle stays on the first line when the label wraps. */
+  line-height: 1rem;
+  text-align: start;
+}
+
+/* The glyph has the page colour: dark on the bright fills of a dark theme, light on the deep fills of a light theme. */
+.tantalar-status__mark {
+  --status-fill: var(--tantalar-color-text-dimmed, #a3a8b3);
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--status-fill);
+  color: var(--tantalar-color-bg, #10121a);
+}
+
+.tantalar-status__mark[data-tone="success"] { --status-fill: var(--tantalar-color-success, #4fd394); }
+.tantalar-status__mark[data-tone="warning"] { --status-fill: var(--tantalar-color-warning, #ffb547); }
+.tantalar-status__mark[data-tone="danger"] { --status-fill: var(--tantalar-color-danger, #ff6f6a); }
+.tantalar-status__mark:is([data-tone="active"], [data-tone="info"]) {
+  --status-fill: var(--tantalar-color-primary, #c4f000);
+  color: var(--tantalar-color-primary-contrast, #10121a);
+}
+
+/* On dark surfaces the fills are a step softer than the text colours. The default theme gives #62dfaa, #ffca78 and #ff8d93. */
+@supports (color: rgb(from red r g b)) {
+  :root[data-mantine-color-scheme="dark"] .tantalar-status__mark[data-tone="success"] { --status-fill: rgb(from var(--tantalar-color-success, #4fd394) calc(r + 19) calc(g + 12) calc(b + 22)); }
+  :root[data-mantine-color-scheme="dark"] .tantalar-status__mark[data-tone="warning"] { --status-fill: rgb(from var(--tantalar-color-warning, #ffb547) r calc(g + 21) calc(b + 49)); }
+  :root[data-mantine-color-scheme="dark"] .tantalar-status__mark[data-tone="danger"] { --status-fill: rgb(from var(--tantalar-color-danger, #ff6f6a) r calc(g + 30) calc(b + 41)); }
+}
+
+/* The outline gives the thin symbols the weight that they need at this size. */
+.tantalar-status__mark svg {
+  display: block;
+  overflow: visible;
+  width: auto;
+  height: 0.5rem;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+.tantalar-status__mark svg path { fill-opacity: 1; }
+.tantalar-status__mark:is([data-tone="warning"], [data-tone="unknown"], [data-tone="info"]) svg { height: 0.5625rem; }
+.tantalar-status__mark[data-tone="danger"] svg { height: 0.4375rem; }
+.tantalar-status__mark:is([data-tone="active"], [data-tone="neutral"]) svg { width: 0.5rem; height: auto; }
+
+/* Forced colours remove the fill. The outline keeps the circle. */
+@media (forced-colors: active) {
+  .tantalar-status__mark { border: 1px solid; }
+}

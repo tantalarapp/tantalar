@@ -121,11 +121,50 @@ describe("movie version acquisition", () => {
     expect(await quality.read()).toEqual(original);
   });
 
+  it("keeps an old preference in profiles and lets the title override or clear it", async () => {
+    const store = new PluginDocumentStore(kernel.db);
+    const original = defaultQualityConfiguration();
+    await store.put("dev.tantalar.core.quality", "settings", { ...original, preferredVideoCodec: "h264" });
+    const versions = new VersionProfiles(kernel.db);
+    const old = await versions.get(versionId);
+    await store.put("dev.tantalar.core.version-profiles", versionId, old);
+    expect((await quality.read()).profiles.map(profile => profile.preferredVideoCodec)).toEqual(["h264", "h264", "h264"]);
+    const settings = { ...original, profiles: original.profiles.map(profile => profile.name === "hd"
+      ? { ...profile, preferredVideoCodec: "hevc" } : profile) };
+    expect((await request("PUT", "/api/v1/quality", settings)).statusCode).toBe(200);
+    expect(await quality.read()).toEqual(settings);
+    expect((await versions.get(versionId)).qualityProfile?.preferredVideoCodec).toBe("h264");
+    await versions.save({ name: old.name, qualityProfile: original.profiles[2]! }, versionId);
+    expect((await versions.get(versionId)).qualityProfile?.preferredVideoCodec).toBeUndefined();
+    releases = [release("1080p AVC", "one"), release("1080p x265", "two")];
+    const first = async () => (await request("GET", `${path()}/releases`)).json().releases[0].title;
+    expect(await first()).toBe(releases[1]!.title);
+    expect((await request("PATCH", path(), { videoCodecOverride: "bad" })).statusCode).toBe(400);
+    for (const [videoCodecOverride, index] of [["none", 0], ["h264", 0], [null, 1]] as const) {
+      expect((await request("PATCH", path(), { videoCodecOverride })).statusCode).toBe(200);
+      expect((await request("PATCH", path(), { languages: [] })).statusCode).toBe(200);
+      expect((await request("GET", path())).json().item.videoCodecOverride).toBe(videoCodecOverride ?? undefined);
+      expect(await first()).toBe(releases[index]!.title);
+    }
+    releases.reverse();
+    await versions.save({ name: old.name, qualityProfile: { ...original.profiles[2]!, preferredVideoCodec: "hevc" } }, versionId);
+    const namedFirst = async () => (await request("GET", `${path()}/releases?versionId=${versionId}`)).json().releases[0].title;
+    expect(await namedFirst()).toBe(releases[0]!.title);
+    expect((await request("PATCH", path(), { videoCodecOverride: "h264" })).statusCode).toBe(200);
+    expect(await namedFirst()).toBe(releases[1]!.title);
+    await request("PATCH", path(), { wantedVersionProfileIds: ["default"] });
+    await runAutomaticAcquisition(kernel.container, decisions, jobs, kernel.bus, 20, undefined, quality);
+    expect(await jobs.list()).toMatchObject([{ title: releases[1]!.title }]);
+  });
+
   it("never swaps a named version for the preferred codec at the same resolution below cutoff", async () => {
     releases = [release("1080p x264", "original")];
     await complete(await grab(versionId));
     const before = await catalog();
-    await quality.save({ ...defaultQualityConfiguration(), preferredVideoCodec: "hevc" });
+    const versions = new VersionProfiles(kernel.db);
+    const version = await versions.get(versionId);
+    await versions.save({ name: version.name, qualityProfile: { ...defaultQualityConfiguration().profiles[2]!, preferredVideoCodec: "hevc" } }, versionId);
+    expect((await versions.get(versionId)).qualityProfile?.preferredVideoCodec).toBe("hevc");
     releases = [release("1080p HEVC", "same")];
     const result = await runUpgradeSearch(kernel.db, kernel.container, jobs, decisions, kernel.bus, quality, "codec-check");
     expect(result.counts).toMatchObject({ searched: 1, grabbed: 0, failed: 0 });

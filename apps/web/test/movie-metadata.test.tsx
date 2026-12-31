@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MediaArtwork, MovieDetails, movieSummary } from "../src/components/MovieMetadata";
+import { knownMovieSummary, MediaArtwork, MovieDetails, movieSummary } from "../src/components/MovieMetadata";
 import { CatalogPage } from "../src/pages/ProductPages";
 import { MediaTitlePage } from "../src/media/MediaTitlePage";
 import { api, type LibraryItem } from "../src/api";
@@ -83,4 +83,8 @@ it("offers series details with air dates and typical episode runtime", async () 
   for (const date of ["2024-01-01", "2026-09-01"]) expect(page.querySelector(`time[datetime="${date}"]`)).toBeTruthy();
   expect(movieSummary({ ...item, episode: { episodeKey: "S01E01", title: "First steps", airDate: "2024-01-02", runtimeMinutes: 42 } })).toBe("2024-01-02 · 42 min");
   expect(movieSummary({ ...item, episode: { episodeKey: "S01E01", title: "First steps" } })).toBe("2024 · Runtime unavailable");
+  expect(knownMovieSummary({ ...item, episode: { episodeKey: "S01E01", title: "First steps" } })).toBe("2024");
+  expect(knownMovieSummary({ metadataSnapshot: { ...item.metadataSnapshot!, year: undefined } })).toBe("48 min typical episode");
+  expect(knownMovieSummary({})).toBe("");
+  expect(knownMovieSummary({ ...item, episode: { episodeKey: "S01E01", title: "First steps", airDate: "2024-01-02", runtimeMinutes: 42 } })).toBe("2024-01-02 · 42 min");
 });

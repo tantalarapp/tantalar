@@ -250,7 +250,7 @@ describe("indexer settings API", () => {
           apiKey: "",
           priority: 4,
           enabled: false,
-          limits: { maxSearchesPerWindow: 12, windowMs: 120_000, retentionDays: 90 },
+          limits: { maxSearchesPerWindow: 12, windowMs: 120_000, retentionDays: 90, automaticPerHour: 8, automaticPerDay: 0, spacingSeconds: 0, repeatHours: 9, recoveryMinutes: 0 },
         }),
       }),
     });
@@ -260,11 +260,12 @@ describe("indexer settings API", () => {
     expect(JSON.parse(editedText)).toMatchObject({
       indexer: {
         name: "Edited Newznab",
+        allowance: { remainingHour: 8, remainingDay: null, recoverAt: null, reason: null },
         baseUrl: "https://edited.invalid",
         hasApiKey: true,
         priority: 4,
         enabled: false,
-        limits: { maxSearchesPerWindow: 12, windowMs: 120_000, retentionDays: 90 },
+        limits: { maxSearchesPerWindow: 12, windowMs: 120_000, retentionDays: 90, automaticPerHour: 8, automaticPerDay: 0, spacingSeconds: 0, repeatHours: 9, recoveryMinutes: 0 },
       },
     });
 
@@ -304,6 +305,7 @@ describe("indexer settings API", () => {
     const listed = await fetch(`${address}/api/v1/indexers`, authed({}));
     const indexers = (JSON.parse(await listed.text()) as { indexers: Array<{ id: string }> }).indexers;
     const id = indexers[0]!.id;
+    await service.update(id, { limits: { spacingSeconds: 0 } });
 
     setCapsMode("ok");
     const okRes = await fetch(`${address}/api/v1/indexers/${id}/test`, {

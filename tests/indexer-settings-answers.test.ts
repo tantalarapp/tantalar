@@ -26,7 +26,7 @@ beforeEach(async () => {
   await migrate(db);
   body = feed();
   service = new IndexerSettingsService(db);
-  await service.add({ name: "Fixture", protocol: "newznab", baseUrl: "https://fixture.invalid", apiKey: "SECRET-API-KEY" });
+  await service.add({ limits: { spacingSeconds: 0 }, name: "Fixture", protocol: "newznab", baseUrl: "https://fixture.invalid", apiKey: "SECRET-API-KEY" });
   service.setTransport(async () => ({ status: 200, body }));
   container = new ServiceContainer();
   container.register({ pluginId: "indexer", capability: "dev.tantalar.capability.indexer", invoke: async (_, input) => service.search(input) });
@@ -101,6 +101,8 @@ describe("the report of a failed indexer", () => {
     await search(answers[1][1]);
     expect(reports).toEqual(["auth_failed", "rate_limited"]);
     now += 15 * 60_000;
+    expect(await search(answers[0][1])).toContain("paused until");
+    now += 45 * 60_000;
     await search(answers[0][1]);
     expect(reports).toEqual(["auth_failed", "rate_limited", "auth_failed"]);
     await search(feed());

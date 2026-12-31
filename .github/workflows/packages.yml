@@ -7,6 +7,13 @@ on:
   push:
     branches: [main]
   workflow_call:
+    inputs:
+      include_linux:
+        type: boolean
+        default: true
+      desktop_systems:
+        type: string
+        default: all
     secrets:
       APPLE_CERTIFICATE: { required: false }
       APPLE_CERTIFICATE_PASSWORD: { required: false }
@@ -65,6 +72,9 @@ jobs:
   build:
     if: github.event_name != 'push' || github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
+    env:
+      INCLUDE_LINUX: ${{ github.event_name == 'workflow_dispatch' && inputs.systems != 'windows' || github.event_name != 'workflow_dispatch' && inputs.include_linux != false }}
+      DESKTOP_SYSTEMS: ${{ github.event_name == 'workflow_dispatch' && inputs.systems || inputs.desktop_systems || 'all' }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -77,14 +87,26 @@ jobs:
       - run: pnpm --filter @tantalar/web run build
       - name: Build the packages
         run: |
-          for target in linux-x64 linux-arm64 darwin-universal win32-x64; do
+          targets=()
+          desktop_targets=()
+          if [ "$INCLUDE_LINUX" = true ]; then targets+=(linux-x64 linux-arm64); fi
+          if [ "$DESKTOP_SYSTEMS" = all ] || [ "$DESKTOP_SYSTEMS" = macos ]; then
+            targets+=(darwin-universal)
+            desktop_targets+=(darwin-universal)
+          fi
+          if [ "$DESKTOP_SYSTEMS" = all ] || [ "$DESKTOP_SYSTEMS" = windows ]; then
+            targets+=(win32-x64)
+            desktop_targets+=(win32-x64)
+          fi
+          for target in "${targets[@]}"; do
             node packaging/build.mjs "$target" artifacts/packages
           done
           # An archive keeps the permissions and is much faster than 5,000 files.
-          for target in darwin-universal win32-x64; do
+          for target in "${desktop_targets[@]}"; do
             tar -czf "artifacts/packages/server-$target.tar.gz" -C artifacts/packages "server-$target"
           done
       - uses: actions/upload-artifact@v4
+        if: env.INCLUDE_LINUX == 'true'
         with:
           name: packages-linux
           path: artifacts/packages/tantalar-linux-*.tar.gz
@@ -92,14 +114,14 @@ jobs:
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: servers
+          name: servers-${{ env.DESKTOP_SYSTEMS }}
           path: artifacts/packages/server-*.tar.gz
           compression-level: 0
           retention-days: 1
 
   linux:
     needs: build
-    if: inputs.systems != 'windows'
+    if: github.event_name == 'workflow_dispatch' && inputs.systems != 'windows' || github.event_name != 'workflow_dispatch' && inputs.include_linux != false
     strategy:
       fail-fast: false
       matrix:
@@ -132,7 +154,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(inputs.systems == 'windows' && '["windows"]' || '["macos", "windows"]') }}
+        system: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.systems || inputs.desktop_systems || 'all') == 'windows' && '["windows"]' || (github.event_name == 'workflow_dispatch' && inputs.systems || inputs.desktop_systems || 'all') == 'macos' && '["macos"]' || '["macos", "windows"]') }}
     runs-on: ${{ matrix.system == 'macos' && 'macos-15' || 'windows-2025' }}
     defaults:
       run:
@@ -148,7 +170,7 @@ jobs:
           node-version: 22
       - uses: actions/download-artifact@v4
         with:
-          name: servers
+          name: servers-${{ github.event_name == 'workflow_dispatch' && inputs.systems || inputs.desktop_systems || 'all' }}
           path: packages
       - run: tar -xzf "packages/$SERVER.tar.gz" -C packages
       - name: Use the package

@@ -5,8 +5,25 @@
   background: var(--tantalar-color-surface, #171920);
 }
 
+.tantalar-indexer-allowance {
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-indexer-allowance[data-tone="warning"] {
+  color: var(--tantalar-color-warning, #ffb547);
+}
+
 .tantalar-media-search {
   width: 100%;
+}
+
+.tantalar-managed-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; }
+/* Every card of a layout has the same width, so the buttons take the same lines on every card. */
+.tantalar-explorer__field[data-action]:has(> .tantalar-managed-actions[data-card]) { container-type: inline-size; }
+.tantalar-managed-actions[data-card] { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; }
+.tantalar-managed-actions[data-card] > :nth-last-child(3) { grid-column: 1 / -1; }
+@container (max-width: 12rem) {
+  .tantalar-managed-actions[data-card] { grid-template-columns: minmax(0, 1fr); }
 }
 
 .playback-control h2,
@@ -335,46 +352,6 @@
   width: 100%;
 }
 
-/* Overall VPN state: text-only pill with a restrained tone border and fill. */
-.tantalar-vpn .tantalar-inline-state.tantalar-status-pill {
-  --tantalar-status-tone: var(--tantalar-color-text-dimmed, #a3a8b3);
-  display: inline-flex;
-  align-items: center;
-  width: max-content;
-  min-height: 20px;
-  padding: 2px calc(var(--tantalar-space-unit, 4px) * 2);
-  border: 1px solid color-mix(in srgb, var(--tantalar-status-tone) 45%, var(--tantalar-color-border, #2d3039));
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--tantalar-status-tone) 8%, var(--tantalar-color-surface, #171920));
-  color: var(--tantalar-color-text, #f2f4ee);
-  font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.tantalar-vpn .tantalar-inline-state.tantalar-status-pill::before {
-  content: none;
-}
-
-.tantalar-vpn .tantalar-status-pill[data-tone="success"] {
-  --tantalar-status-tone: var(--tantalar-color-success, #4fd394);
-}
-
-.tantalar-vpn .tantalar-status-pill[data-tone="warning"] {
-  --tantalar-status-tone: var(--tantalar-color-warning, #ffb547);
-}
-
-.tantalar-vpn .tantalar-status-pill[data-tone="error"],
-.tantalar-vpn .tantalar-status-pill[data-tone="danger"] {
-  --tantalar-status-tone: var(--tantalar-color-danger, #ff6f6a);
-}
-
-.tantalar-vpn .tantalar-status-pill[data-tone="primary"] {
-  --tantalar-status-tone: var(--tantalar-color-primary, #c4f000);
-}
-
 .tantalar-vpn__lead {
   max-width: 65ch;
   text-wrap: pretty;
@@ -543,26 +520,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-.gpu-status, .gpu-device-name span {
+.gpu-device-name span {
   color: var(--gpu-muted);
   font-size: 0.8125rem;
 }
-
-.gpu-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.gpu-status::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.gpu-status[data-available="true"]::before { background: var(--tantalar-color-success); }
 
 .gpu-device { margin-top: 12px; }
 .gpu-device + .gpu-device { border-top: 1px solid var(--tantalar-color-border); padding-top: 16px; }
@@ -589,3 +550,27 @@
   .gpu-metrics { grid-template-columns: minmax(0, 1fr); gap: 20px; }
   .gpu-details .gpu-reading + .gpu-reading, .gpu-meter + .gpu-reading { margin-top: 12px; }
 }
+
+/* Every title of a bulk removal, so the person confirms exact names. A long list scrolls inside the dialog. */
+.tantalar-removal-list {
+  max-height: 14rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: var(--tantalar-radius-md, 8px);
+  font-size: 0.875rem;
+}
+.tantalar-removal-list:focus-visible { outline: 2px solid var(--tantalar-color-primary); outline-offset: 2px; }
+.tantalar-removal-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  gap: 0 calc(var(--tantalar-space-unit, 4px) * 3);
+  align-items: baseline;
+  padding: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 3);
+  overflow-wrap: anywhere;
+}
+.tantalar-removal-list > li + li { border-top: 1px solid var(--tantalar-color-border, #2d3039); }
+.tantalar-removal-list__facts { color: var(--tantalar-color-text-dimmed, #a3a8b3); font-variant-numeric: tabular-nums; }
+.tantalar-removal-list__reason { grid-column: 1 / -1; color: var(--tantalar-color-danger); }

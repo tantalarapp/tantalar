@@ -743,7 +743,7 @@ function ProductApp() {
                   ) : null}
                 </a>
                 <Text size="xs" className="tantalar-surface-name">{isControl ? "Control" : "Media"}</Text>
-                <ProductVersion checkUpdates={isControl} />
+                <ProductVersion checkUpdates={isControl && !(route.name === "admin" && route.area === "overview")} />
               </div>
             </Group>
             {isControl ? (

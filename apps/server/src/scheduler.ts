@@ -13,7 +13,9 @@ export interface JobResult {
   /** A library scan that kept the records of missing titles: their number and some names. */
   missing?: { titles: number; names: string[] };
 }
-export interface JobHandler { (context: { runId: string; trigger?: string; input?: Record<string, unknown> }): Promise<JobResult | void> | JobResult | void }
+/** How much of a running job is done. Kept in memory only. */
+export interface JobProgress { done: number; total: number }
+export interface JobHandler { (context: { runId: string; trigger?: string; input?: Record<string, unknown>; progress?: (progress: JobProgress) => void }): Promise<JobResult | void> | JobResult | void }
 export interface JobDefinition {
   name?: string;
   scope?: string;
@@ -68,6 +70,7 @@ export class Scheduler {
   readonly #definitions = new Map<string, JobDefinition>();
   readonly #active = new Map<string, Promise<unknown>>();
   readonly #resources = new Set<string>();
+  readonly #progress = new Map<string, JobProgress>();
   /** IDs of the jobs that run in this process, from the claim until the lock is released. */
   readonly #running = new Set<string>();
   #lastRunMs = 0;
@@ -239,7 +242,7 @@ export class Scheduler {
     const count = await q.select(eb => eb.fn.countAll<number>().as("count")).executeTakeFirstOrThrow();
     const runs = await q.selectAll().orderBy(sort as "startedAt", direction).orderBy("id", direction)
       .limit(size).offset((current - 1) * size).execute();
-    return { runs: runs.map(run => ({ ...run, traceAvailable: !(this.#definitions.get(run.jobKey)?.successRetention && run.trigger === "scheduled" && ["running", "succeeded"].includes(run.state)), name: this.#definitions.get(run.jobKey)?.name ?? run.jobKey, scope: this.#definitions.get(run.jobKey)?.scope ?? "System" })), page: current, pageSize: size, total: Number(count.count) };
+    return { runs: runs.map(run => ({ ...run, ...(run.state === "running" && this.#progress.has(run.id) ? { progress: this.#progress.get(run.id)! } : {}), traceAvailable: !(this.#definitions.get(run.jobKey)?.successRetention && run.trigger === "scheduled" && ["running", "succeeded"].includes(run.state)), name: this.#definitions.get(run.jobKey)?.name ?? run.jobKey, scope: this.#definitions.get(run.jobKey)?.scope ?? "System" })), page: current, pageSize: size, total: Number(count.count) };
   }
 
   async #job(key: string) {
@@ -441,7 +444,7 @@ export class Scheduler {
       if (!quiet) await this.#event("started", job.jobKey, runId, {});
       const handler = this.#handlers.get(job.jobKey);
       if (!handler) throw new Error("The job provider is not available.");
-      const result: JobResult | void = occupied ? { state: "blocked", outcome: "Another job is using this resource. Retry after it finishes." } : await handler({ runId, ...(started ? { trigger: started.trigger } : {}), ...(input ? { input } : {}) });
+      const result: JobResult | void = occupied ? { state: "blocked", outcome: "Another job is using this resource. Retry after it finishes." } : await handler({ runId, ...(started ? { trigger: started.trigger } : {}), ...(input ? { input } : {}), progress: value => { this.#progress.set(runId, value); } });
       await onFire?.(job.pluginId, job.jobKey);
       const state = result?.state ?? "succeeded";
       const outcome = safeJobError(result?.outcome ?? "Completed");
@@ -464,6 +467,7 @@ export class Scheduler {
       await this.#event("failed", job.jobKey, runId, { error: message });
       throw error;
     } finally {
+      this.#progress.delete(runId);
       if (!occupied) this.#resources.delete(resource);
       try { if (ended) await this.#unlock(job.id, startedAt, occupied); }
       finally { this.#running.delete(job.id); }

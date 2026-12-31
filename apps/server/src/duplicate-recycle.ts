@@ -15,14 +15,14 @@ import type { ServiceContainer } from "./container.js";
 import type { LibraryService } from "./library.js";
 import { fileBluRayRemux, remuxField, type FileSource } from "./file-sources.js";
 import { fileVideoCodec, type MediaProbeDetail } from "./media-probe.js";
-import type { VideoCodecName } from "@tantalar/contracts";
+import type { FileVideoCodecName } from "@tantalar/contracts";
 import { QualitySettings } from "./quality-settings.js";
 import { VersionProfiles } from "./version-profiles.js";
 import { safeJobError } from "./scheduler.js";
 import { duplicateGroups, duplicateReason } from "./duplicate-evidence.js";
 
 type Reason = "item" | "content" | "name";
-interface FileView { fileId: string; path: string; quality: string; videoCodec?: VideoCodecName; bluRayRemux?: true; sizeBytes: number }
+interface FileView { fileId: string; path: string; quality: string; videoCodec?: FileVideoCodecName; bluRayRemux?: true; sizeBytes: number }
 interface Snapshot { fileId: string; libraryId: string; itemKey: string; versionId: string; path: string; fingerprint: string }
 /**
  * The kept file takes over the removed file's title. `assign`: the kept file is unmatched and gets the title.

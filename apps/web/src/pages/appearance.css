@@ -634,30 +634,9 @@ button.tantalar-color-row {
 .tantalar-preview-statuses {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.45rem;
+  gap: 0.5rem 1rem;
   margin-top: 0.3rem;
 }
-
-.tantalar-preview-statuses span {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  color: var(--tantalar-color-text, #f2f4ee);
-  font-size: 0.7rem;
-  font-weight: 650;
-}
-
-.tantalar-preview-statuses span::before {
-  width: 0.45rem;
-  height: 0.45rem;
-  border-radius: 50%;
-  background: var(--status-color);
-  content: "";
-}
-
-.tantalar-preview-statuses [data-tone="success"] { --status-color: var(--tantalar-color-success, #4fd394); }
-.tantalar-preview-statuses [data-tone="warning"] { --status-color: var(--tantalar-color-warning, #ffb547); }
-.tantalar-preview-statuses [data-tone="danger"] { --status-color: var(--tantalar-color-danger, #ff6f6a); }
 
 /* Filled Mantine buttons across the shell follow the themed accent. */
 .tantalar-shell .mantine-Button-root[data-variant="filled"] {

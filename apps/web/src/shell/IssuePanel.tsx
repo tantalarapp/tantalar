@@ -10,6 +10,7 @@ import { Button } from "@mantine/core";
 import { api, type OpenIssue } from "../api";
 import { CollectionUserContext } from "../admin/DenseGrid";
 import { Disclosure } from "../components/Disclosure";
+import { StatusMark } from "../components/StatusIndicator";
 import { formatDateTime } from "../date";
 import "./issue-panel.css";
 
@@ -33,7 +34,7 @@ function IssueRow({ issue, area, busy, current, onRetry, onAcknowledge, onShowDo
 }) {
   const name = issue.scope ? `${issue.source}, ${issue.scope}` : issue.source;
   return <li id={issueElementId(issue.id)} tabIndex={-1} className="tantalar-issue" data-kind={issue.kind} data-current={current || undefined} aria-label={name}>
-    <i className="tantalar-issue__mark" aria-hidden="true" />
+    <StatusMark tone={issue.kind === "warning" ? "warning" : "danger"} />
     <div className="tantalar-issue__body">
       <p className="tantalar-issue__title">{issue.source}{issue.scope ? <span className="tantalar-issue__scope"> · {issue.scope}</span> : null}</p>
       <p className="tantalar-issue__detail">{issue.detail}</p>

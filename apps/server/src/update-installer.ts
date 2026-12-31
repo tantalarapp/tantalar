@@ -143,16 +143,26 @@ abstract class Installer implements UpdateInstaller {
     else if (compareVersions(this.#version, this.started.to) >= 0) this.finish(null);
   }
 
-  async blocked(): Promise<string | null> {
+  async blocked(release?: Release): Promise<string | null> {
     if (!this.options.sqlitePath) return "Tantalar uses PostgreSQL here and cannot copy that database before an update. Make a backup, then update with the command.";
-    return this.blockedHere();
+    const local = await this.blockedHere();
+    if (local) return local;
+    if (release) {
+      const name = this.fileName();
+      if (!Object.hasOwn(release.files, name)) {
+        return name === "Tantalar-mac.dmg" && Object.keys(release.files).length > 0
+          ? "The macOS download for this release is still building. Check again in a few minutes."
+          : `Tantalar ${release.version} has no download for this computer.`;
+      }
+    }
+    return null;
   }
 
   async start(release: Release): Promise<void> {
     if (this.#starting || this.progress()) throw new UpdateError("An update already runs.");
     this.#starting = true;
     try {
-      const blocked = await this.blocked();
+      const blocked = await this.blocked(release);
       if (blocked) throw new UpdateError(blocked);
       if (compareVersions(release.version, this.#version) <= 0) throw new UpdateError(`Tantalar ${release.version} is not newer than the installed version.`);
       const name = this.fileName();

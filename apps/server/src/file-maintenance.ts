@@ -6,17 +6,26 @@ import { PluginDocumentStore, type Db, type MediaCatalogRecord } from "@tantalar
 import { sql, type Kysely } from "kysely";
 import type { CapabilityProvider, ServiceContainer } from "./container.js";
 import type { LibraryService } from "./library.js";
-import type { Scheduler, JobResult } from "./scheduler.js";
+import type { Scheduler, JobProgress, JobResult } from "./scheduler.js";
 import { safeJobError } from "./scheduler.js";
 import { QualitySettings } from "./quality-settings.js";
 import type { EventBus } from "./events.js";
 import { VersionProfiles } from "./version-profiles.js";
+import { canFixIssue, compare, fileIssues, filterIssues, type FileIssue, type FileIssueFilter } from "./file-issues.js";
 
 /** `itemKey` is the identity that the plan was made for. Plans without it (version moves and older plans) skip that check. */
 export interface RenameItem { fileId: string; versionId: string; itemKey?: string; source: string; destination: string; fingerprint: string; error?: string; createdDirectories?: Array<{ path: string; fingerprint: string }> }
 interface RecycleItem { id: string; name: string; recycledAt: string; size: number; expired: boolean; fingerprint: string }
-interface Plan { token: string; kind: "rename" | "recycle"; libraryId: string; createdAt: string; root: string; items: RenameItem[]; entries: RecycleItem[] }
+interface Plan { token: string; kind: "rename" | "recycle"; libraryId: string; createdAt: string; root: string; items: RenameItem[]; entries: RecycleItem[];
+  /** A review of all file issues that match a filter. `items` holds only files that can move, and `skipped` all others. */
+  review?: { scheme: string; skipped: SkippedFix[] } }
+/** Paths are relative to the library root. */
+interface SkippedFix { fileId: string; source: string; reason: string }
+export interface ReviewQuery { view: "ready" | "skipped"; page?: number; pageSize?: number; search?: string; sort?: "source" | "destination" | "reason"; dir?: "asc" | "desc" }
 const owner = "dev.tantalar.core.file-plans";
+/** A review can hold a whole library, so these plans do not stay after they expire. */
+const reviewOwner = "dev.tantalar.core.file-reviews";
+const PLAN_AGE = 24 * 60 * 60_000;
 const settingsOwner = "dev.tantalar.core.rename-settings";
 /** Scheduler key of the automatic rename job in a library's owner. */
 export const AUTO_RENAME_JOB = "auto-rename";
@@ -32,6 +41,9 @@ interface PlanOptions { records?: MetadataRecords; sidecars?: (source: string) =
 const EPISODE_KEY = /^(.*):(S(\d{2,3})E(\d{2,4}))$/;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const PAGE = 100;
+/** Playback learns the new paths of a review job after this many files. The refresh is slow, so a larger group stops the progress for seconds. */
+const REFRESH_GROUP = 20;
+const CHANGED = "The file or its details changed. Review the fixes again.";
 const PLAYBACK_ACTIVE = "File has an active playback session.";
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const scopeError = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
@@ -295,10 +307,79 @@ export class FileMaintenance {
     await this.store.put(owner, plan.token, plan);
     return { ...plan, root: undefined, total, items: plan.items.map(({ fingerprint: _fingerprint, ...item }) => ({ ...item, source: relative(root, item.source), destination: relative(root, item.destination) })), entries: plan.entries.map(({ fingerprint: _fingerprint, ...entry }) => entry) };
   }
+  private async plan(token: string): Promise<Plan | undefined> {
+    return (await this.store.get(owner, token) ?? await this.store.get(reviewOwner, token))?.doc as Plan | undefined;
+  }
+  private async currentPlan(token: string): Promise<Plan> {
+    const plan = await this.plan(token);
+    if (!plan || Date.parse(plan.createdAt) < Date.now() - PLAN_AGE) throw new Error("Preview expired. Create a new preview.");
+    return plan;
+  }
+  /**
+   * Review every file issue that matches the filter, over all pages of the list. The checks are those of the daily
+   * rename, so a file with missing details, a companion file or an occupied target stays in place.
+   * Returns a summary. `reviewPage` reads the files.
+   */
+  async reviewFixes(libraryId: string, scheme: string, filter: FileIssueFilter) {
+    const lib = await this.library.get(libraryId);
+    if (!lib.enabled) throw new Error("Library is disabled.");
+    const root = await realpath(lib.rootPath);
+    const provider = await this.importer();
+    const strict = await this.scheme(scheme);
+    if (!strict) throw scopeError(`Unknown naming scheme ${scheme}.`);
+    const matched = filterIssues(await fileIssues(this.db, this.container, libraryId, scheme), filter);
+    const items: RenameItem[] = [], skipped: SkippedFix[] = [];
+    const skip = ({ fileId, source }: FileIssue, reason: string) => skipped.push({ fileId, source, reason });
+    const candidates = matched.filter(issue => {
+      if (canFixIssue(issue)) return true;
+      skip(issue, issue.issues.includes("duplicate") ? "Suspected duplicate. Compare the copies first." : issue.error ?? "No change");
+      return false;
+    });
+    for (let index = 0; index < candidates.length; index += PAGE) {
+      const chunk = candidates.slice(index, index + PAGE);
+      const files = new Map((await this.db.selectFrom("media_catalog").selectAll().where("libraryId", "=", libraryId)
+        .where("fileId", "in", chunk.map(issue => issue.fileId)).execute()).map(file => [file.fileId, file]));
+      const records = await this.records([...files.values()]);
+      const sidecars = await this.sidecarCheck([...files.values()].map(file => file.path));
+      for (const issue of chunk) {
+        const file = files.get(issue.fileId);
+        if (!file) { skip(issue, CHANGED); continue; }
+        const item = await this.planFile(file, root, provider, file.versionId, scheme, { records, sidecars, strict });
+        try {
+          if (item.error) throw new Error(item.error);
+          if (relative(root, item.source) !== issue.source || relative(root, item.destination) !== issue.destination) throw new Error(CHANGED);
+          await this.checkMove(item);
+          items.push(item);
+        } catch (error) { skip(issue, safeJobError(error)); }
+      }
+    }
+    const plan: Plan = { token: randomUUID(), kind: "rename", libraryId, root, createdAt: new Date().toISOString(), items, entries: [], review: { scheme, skipped } };
+    await this.db.deleteFrom("plugin_documents").where("pluginId", "=", reviewOwner).where("updatedAt", "<", new Date(Date.now() - PLAN_AGE).toISOString()).execute();
+    await this.store.put(reviewOwner, plan.token, plan);
+    const names = items.filter(item => basename(item.source) !== basename(item.destination)).length;
+    const folders = items.filter(item => dirname(item.source) !== dirname(item.destination)).length;
+    const reasons = new Map<string, number>();
+    for (const { reason } of skipped) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+    return { token: plan.token, libraryId, scheme, total: matched.length, ready: items.length, names, folders, both: names + folders - items.length,
+      skipped: skipped.length, reasons: [...reasons].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count || compare(a.reason, b.reason)).slice(0, 5) };
+  }
+  /** One page of a stored review. */
+  async reviewPage(token: string, query: ReviewQuery) {
+    const plan = await this.currentPlan(token);
+    if (!plan.review) throw scopeError("This preview is not a review of all fixes.");
+    const all: Array<{ fileId: string; source: string; destination?: string; reason?: string }> = query.view === "skipped" ? plan.review.skipped
+      : plan.items.map(item => ({ fileId: item.fileId, source: relative(plan.root, item.source), destination: relative(plan.root, item.destination) }));
+    const search = query.search?.trim().toLowerCase();
+    const field = query.sort ?? "source", direction = query.dir === "desc" ? -1 : 1;
+    const matched = all.filter(item => !search || [item.source, item.destination, item.reason].some(text => text?.toLowerCase().includes(search)))
+      .sort((a, b) => direction * compare(a[field] ?? "", b[field] ?? "") || compare(a.source, b.source) || compare(a.fileId, b.fileId));
+    const pageSize = Math.min(PAGE, query.pageSize ?? 25), start = ((query.page ?? 1) - 1) * pageSize;
+    return { items: matched.slice(start, start + pageSize), total: matched.length };
+  }
   /** Start an approved plan. With fileIds, only those files of a rename plan run, and only they must be free of errors. */
   async apply(token: string, fileIds?: string[]) {
-    const plan = (await this.store.get(owner, token))?.doc as Plan | undefined;
-    if (!plan || Date.parse(plan.createdAt) < Date.now() - 24 * 60 * 60_000) throw new Error("Preview expired. Create a new preview.");
+    const plan = await this.currentPlan(token);
+    if (plan.review && !plan.items.length) throw new Error("This review has no files to rename.");
     const selected = fileIds ? selectItems(plan, fileIds) : plan.items;
     if (selected.some(item => item.error)) throw new Error(fileIds ? "Resolve preview errors in the selected files before applying changes." : "Resolve preview errors before applying changes.");
     if (!this.scheduler) throw new Error("Jobs are unavailable, so the change cannot start. Restart Tantalar, then try again.");
@@ -356,7 +437,7 @@ export class FileMaintenance {
     const root = await realpath((await this.library.get(libraryId)).rootPath);
     await (await this.importer()).invoke("recycle-cleanup", { root, days: 0 });
   }
-  async run(libraryId: string, kind: "rename" | "recycle", runId: string, token?: string, fileIds?: string[]): Promise<JobResult> {
+  async run(libraryId: string, kind: "rename" | "recycle", runId: string, token?: string, fileIds?: string[], progress?: (progress: JobProgress) => void): Promise<JobResult> {
     return this.library.exclusive(libraryId, async (): Promise<JobResult> => {
       const lib = await this.library.get(libraryId);
       if (!lib.enabled) return { state: "skipped", outcome: "Library is disabled." };
@@ -364,7 +445,7 @@ export class FileMaintenance {
       // Do not wake an offline library for a disabled schedule. Manual plans still validate the root.
       if (days === 0 && !token) return { state: "skipped", outcome: "Recycle-bin cleanup is disabled by the retention policy." };
       const root = await realpath(lib.rootPath);
-      const plan = token ? (await this.store.get(owner, token))?.doc as Plan | undefined : undefined;
+      const plan = token ? await this.plan(token) : undefined;
       if (token && (!plan || plan.libraryId !== libraryId || plan.kind !== kind || plan.root !== root)) throw new Error("Preview no longer matches this library.");
       const provider = await this.importer();
       if (kind === "recycle") {
@@ -375,6 +456,7 @@ export class FileMaintenance {
       if (!plan) return { state: "blocked", outcome: "Create and approve a rename preview in Media > Matching > Rename." };
       const items = fileIds ? selectItems(plan, fileIds) : plan.items;
       if (items.some(i => i.error)) throw new Error("Rename preview contains errors.");
+      if (plan.review) return this.runReview(plan, items, runId, progress);
       let renamed = 0, unchanged = 0, failed = 0;
       const reasons: string[] = [];
       // A subtitle can arrive after the preview.
@@ -391,6 +473,76 @@ export class FileMaintenance {
       }
       return { state: failed ? "partial" : "succeeded", outcome: `${renamed} renamed, ${unchanged} unchanged, ${failed} failed.`, counts: { renamed, unchanged, failed }, reasons };
     });
+  }
+
+  /**
+   * Rename the files of an approved review. The caller holds the library lock. Each group of files is compared with the
+   * current catalog first: a file that is now a suspected duplicate, has another target or shares it stays in place.
+   */
+  private async runReview(plan: Plan, items: readonly RenameItem[], runId: string, progress?: (progress: JobProgress) => void): Promise<JobResult> {
+    const { libraryId, root } = plan, { scheme } = plan.review!;
+    const counts = { renamed: 0, unchanged: 0, changed: 0, failed: 0, deferred: 0 };
+    const reasons: string[] = [];
+    let done = 0, stopped = false, refreshFailed = false;
+    const note = (item: RenameItem, reason: string) => reasons.push(`${relative(root, item.source)}: ${reason}`);
+    const renamed: string[] = [];
+    const refresh = async () => {
+      const fileIds = renamed.splice(0);
+      if (!fileIds.length) return;
+      try { await this.library.refreshCatalogEntries(fileIds); }
+      catch (error) {
+        refreshFailed = true;
+        reasons.unshift(`Renamed files are saved, but playback could not refresh: ${safeJobError(error)} Restart the server before playback.`);
+      }
+      for (const fileId of fileIds) await this.bus.publish({ type: "dev.tantalar.event.job.file.renamed", producer: "dev.tantalar.core.scheduler", subject: fileId, correlationId: runId, payload: { libraryId, fileId } });
+    };
+    progress?.({ done, total: items.length });
+    for (let index = 0; index < items.length && !stopped; index += PAGE) {
+      const chunk = items.slice(index, index + PAGE);
+      let issues: Map<string, FileIssue>, paths: Map<string, string>, sidecars: (source: string) => void;
+      try {
+        issues = new Map((await fileIssues(this.db, this.container, libraryId, scheme)).map(issue => [issue.fileId, issue]));
+        paths = new Map((await this.db.selectFrom("media_catalog").select(["fileId", "path"]).where("fileId", "in", chunk.map(item => item.fileId)).execute()).map(row => [row.fileId, row.path]));
+        sidecars = await this.sidecarCheck(chunk.map(item => item.source));
+      } catch (error) {
+        if (!index) throw error;
+        // Files moved already, so the run keeps its counts and leaves the rest in place.
+        reasons.unshift(`The check of the next files failed: ${safeJobError(error)}`);
+        break;
+      }
+      for (const item of chunk) {
+        const issue = issues.get(item.fileId);
+        try {
+          // A retry finds the files that the first run moved.
+          if (paths.get(item.fileId) === item.destination) counts.unchanged++;
+          else if (issue?.issues.includes("duplicate")) { counts.changed++; note(item, "Now a suspected duplicate. Compare the copies first."); }
+          else if (!issue || issue.error || issue.source !== relative(root, item.source) || issue.destination !== relative(root, item.destination)) {
+            counts.changed++; note(item, issue?.error ?? CHANGED);
+          } else {
+            sidecars(item.source);
+            // After an interrupted move the file has its new name already. The rename then only corrects the catalog.
+            await this.checkMove(item).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
+            await this.renameFile(libraryId, item, true);
+            counts.renamed++;
+            renamed.push(item.fileId);
+          }
+        } catch (error) {
+          if (error instanceof Error && error.message === PLAYBACK_ACTIVE) { counts.deferred++; note(item, PLAYBACK_ACTIVE); }
+          else if ((error as { statusCode?: number }).statusCode === 409 && /import is running/i.test((error as Error).message)) {
+            reasons.unshift("An import started, so the remaining files stay in place. Review the fixes again after it.");
+            stopped = true;
+            break;
+          } else { counts.failed++; note(item, safeJobError(error)); }
+        }
+        progress?.({ done: ++done, total: items.length });
+        if (renamed.length >= REFRESH_GROUP) await refresh();
+      }
+      await refresh();
+    }
+    counts.deferred += items.length - done;
+    const parts = [`${counts.renamed} renamed`, ...(counts.unchanged ? [`${counts.unchanged} already correct`] : []), ...(counts.changed ? [`${counts.changed} changed since the review`] : []),
+      ...(counts.failed ? [`${counts.failed} failed`] : []), ...(counts.deferred ? [`${counts.deferred} left for later`] : [])];
+    return { state: counts.changed || counts.failed || counts.deferred || refreshFailed ? "partial" : "succeeded", outcome: `${parts.join(", ")}.`, counts, reasons };
   }
 
   /**

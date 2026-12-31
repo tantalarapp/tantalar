@@ -16,6 +16,7 @@
  *  - records live in the durable `plugin_documents` table under the reserved
  *    owner `dev.tantalar.core.indexers`, so settings survive restarts.
  */
+import { defaults, Deferred, inTurn, IndexerBudget, type Allowance, type SearchLimits } from "./indexer-budget.js";
 import type { Kysely } from "kysely";
 import { PluginDocumentStore } from "@tantalar/db";
 import {
@@ -63,6 +64,7 @@ export interface IndexerSettingsRecord {
   readonly apiKey: string;
   readonly priority: number;
   readonly enabled: boolean;
+  readonly budget: SearchLimits;
   readonly maxSearchesPerWindow: number;
   readonly windowMs: number;
   readonly retentionDays: number;
@@ -93,7 +95,8 @@ export interface RedactedIndexer {
   capabilities?: IndexerSettingsRecord["capabilities"];
   /** What the site file offers, and the chosen values. The text of the file is not returned. */
   site?: SiteSummary & { readonly values: SiteValues };
-  limits: { maxSearchesPerWindow: number; windowMs: number; retentionDays: number };
+  allowance: Allowance;
+  limits: SearchLimits & { maxSearchesPerWindow: number; windowMs: number; retentionDays: number };
 }
 
 /** Older versions saved an address with a user name and password. It keeps working, but it is never shown. */
@@ -106,7 +109,7 @@ function withoutSignIn(baseUrl: string): string {
   }
 }
 
-function redact(r: IndexerSettingsRecord): RedactedIndexer {
+function redact(r: IndexerSettingsRecord, allowance: Allowance): RedactedIndexer {
   return {
     id: r.id,
     name: r.name,
@@ -120,7 +123,9 @@ function redact(r: IndexerSettingsRecord): RedactedIndexer {
     tags: r.tags,
     ...(r.capabilities ? { capabilities: r.capabilities } : {}),
     ...(r.site ? { site: { ...r.site.summary, values: r.site.values } } : {}),
+    allowance,
     limits: {
+      ...r.budget,
       maxSearchesPerWindow: r.maxSearchesPerWindow,
       windowMs: r.windowMs,
       retentionDays: r.retentionDays,
@@ -141,7 +146,7 @@ export interface AddIndexerInput {
   searchModes?: { interactive?: boolean; automatic?: boolean };
   categories?: readonly number[];
   tags?: readonly string[];
-  limits?: { maxSearchesPerWindow?: number; windowMs?: number; retentionDays?: number };
+  limits?: Partial<SearchLimits> & { maxSearchesPerWindow?: number; windowMs?: number; retentionDays?: number };
 }
 
 export interface UpdateIndexerInput {
@@ -158,7 +163,7 @@ export interface UpdateIndexerInput {
   searchModes?: { interactive?: boolean; automatic?: boolean };
   categories?: readonly number[];
   tags?: readonly string[];
-  limits?: { maxSearchesPerWindow?: number; windowMs?: number; retentionDays?: number };
+  limits?: Partial<SearchLimits> & { maxSearchesPerWindow?: number; windowMs?: number; retentionDays?: number };
 }
 
 export interface TestOutcome {
@@ -204,8 +209,18 @@ async function openSiteFile(source: unknown): Promise<{ source: string; summary:
 const savedAddress = ({ protocol, baseUrl }: Pick<AddIndexerInput, "protocol" | "baseUrl">): string =>
   protocol === "site" ? new URL(baseUrl).href : baseUrl.replace(/\/$/, "");
 
-/** The search limit that a person set in Tantalar. The indexer itself did not fail. */
-class OwnSearchLimitError extends IndexerError {}
+function limits(input?: AddIndexerInput["limits"], previous = defaults): SearchLimits {
+  const values = { ...previous };
+  for (const key of Object.keys(defaults) as (keyof SearchLimits)[]) {
+    const value = input?.[key];
+    if (value === undefined) continue;
+    if (!Number.isSafeInteger(value) || value < 0 || value > 1_000_000) {
+      throw new IndexerSettingsError(`Invalid limit: ${key}`, 400);
+    }
+    values[key] = value;
+  }
+  return values;
+}
 
 /** One failure of one indexer is reported one time in this period, not for each search. */
 const FAILURE_REPORT_MS = 15 * 60_000;
@@ -219,11 +234,17 @@ export interface IndexerSearchFailure {
 }
 
 /** Transport seam: tests inject canned caps responses; production uses fetch. */
-export type CapsTransport = (url: string) => Promise<{ status: number; body: string }>;
+export type CapsTransport = (url: string) => Promise<{ status: number; body: string; retryAfter?: string; location?: string }>;
 
 const defaultTransport: CapsTransport = async (address) => {
   const { url, headers } = splitSignIn(address);
-  const res = await fetch(url, { headers: { accept: "application/xml,text/xml", ...headers }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  const res = await fetch(url, { redirect: "manual", headers: { accept: "application/xml,text/xml", ...headers }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  const location = res.headers.get("location");
+  const retryAfter = res.headers.get("retry-after");
+  if (res.status === 429 || (location && [301, 302, 303, 307, 308].includes(res.status))) {
+    await res.body?.cancel().catch(() => undefined);
+    return { status: res.status, body: "", ...(location ? { location } : {}), ...(retryAfter ? { retryAfter } : {}) };
+  }
   return { status: res.status, body: await res.text() };
 };
 
@@ -239,11 +260,12 @@ export class IndexerSettingsService {
   /** Time of the last report for each indexer and code. */
   readonly #reported = new Map<string, Map<string, number>>();
   #onSearchFailure: (failure: IndexerSearchFailure, correlationId?: string) => Promise<unknown> = async () => undefined;
-  readonly #searchWindows = new Map<string, number[]>();
+  readonly #budget: IndexerBudget;
 
   constructor(db: Kysely<Db>) {
     this.#db = db;
     this.#store = new PluginDocumentStore(db);
+    this.#budget = new IndexerBudget(this.#store, OWNER);
   }
 
   /** Test hook: replace the caps transport. Returns the previous one. */
@@ -302,6 +324,7 @@ export class IndexerSettingsService {
       apiKey: typeof r.apiKey === "string" ? r.apiKey : "",
       priority: Number.isFinite(r.priority) ? (r.priority as number) : 25,
       enabled: r.enabled !== false,
+      budget: { ...defaults, ...r.budget },
       maxSearchesPerWindow: Number.isFinite(r.maxSearchesPerWindow) ? (r.maxSearchesPerWindow as number) : 0,
       windowMs: Number.isFinite(r.windowMs) ? (r.windowMs as number) : 60_000,
       retentionDays: Number.isFinite(r.retentionDays) ? (r.retentionDays as number) : 0,
@@ -385,6 +408,7 @@ export class IndexerSettingsService {
       ...(opened ? { site: { ...opened, values: siteValues(opened.summary.settings, input.siteValues ?? {}) } } : {}),
       priority: input.priority ?? 25,
       enabled: input.enabled ?? true,
+      budget: limits(input.limits),
       maxSearchesPerWindow: input.limits?.maxSearchesPerWindow ?? 0,
       windowMs: input.limits?.windowMs ?? 60_000,
       retentionDays: input.limits?.retentionDays ?? 0,
@@ -394,23 +418,16 @@ export class IndexerSettingsService {
       tags: [...new Set((input.tags ?? []).map((tag) => tag.trim().toLowerCase()))],
     };
     await this.#put(record);
-    return redact(record);
+    return this.#view(record);
+  }
+
+  async #view(record: IndexerSettingsRecord) {
+    return redact(record, await this.#budget.view(record));
   }
 
   async list(): Promise<RedactedIndexer[]> {
-    const rows = await this.#db
-      .selectFrom("plugin_documents")
-      .select(["docKey", "doc"])
-      .where("pluginId", "=", OWNER)
-      .execute();
-    const out: RedactedIndexer[] = [];
-    for (const row of rows) {
-      const doc = typeof row.doc === "string" ? (JSON.parse(row.doc) as unknown) : row.doc;
-      const rec = this.#parse(doc);
-      if (rec && rec.id === row.docKey) out.push(redact(rec));
-    }
-    out.sort((a, b) => a.name.localeCompare(b.name));
-    return out;
+    const out = await Promise.all((await this.#listRaw()).map(record => this.#view(record)));
+    return out.sort((a, b) => a.name.localeCompare(b.name));
   }
 
   async #getRaw(id: string): Promise<IndexerSettingsRecord> {
@@ -421,7 +438,7 @@ export class IndexerSettingsService {
   }
 
   async get(id: string): Promise<RedactedIndexer> {
-    return redact(await this.#getRaw(id));
+    return this.#view(await this.#getRaw(id));
   }
 
   /** Update one definition. A blank API key deliberately preserves the stored secret. */
@@ -472,6 +489,7 @@ export class IndexerSettingsService {
       apiKey,
       priority: merged.priority ?? rec.priority,
       enabled: merged.enabled ?? rec.enabled,
+      budget: limits(input.limits, rec.budget),
       maxSearchesPerWindow: merged.limits?.maxSearchesPerWindow ?? rec.maxSearchesPerWindow,
       windowMs: merged.limits?.windowMs ?? rec.windowMs,
       retentionDays: merged.limits?.retentionDays ?? rec.retentionDays,
@@ -481,13 +499,13 @@ export class IndexerSettingsService {
       tags: [...new Set((merged.tags ?? rec.tags).map((tag) => tag.trim().toLowerCase()))],
     };
     await this.#put(updated);
-    return redact(updated);
+    return this.#view(updated);
   }
 
   async delete(id: string): Promise<void> {
     await this.#getRaw(id);
     await this.#store.delete(OWNER, id);
-    this.#searchWindows.delete(id);
+    await this.#budget.remove(id);
     this.#siteTurns.delete(id);
     await this.#onChanged();
   }
@@ -500,7 +518,7 @@ export class IndexerSettingsService {
     const rec = await this.#getRaw(id);
     const updated: IndexerSettingsRecord = { ...rec, enabled };
     await this.#put(updated);
-    return redact(updated);
+    return this.#view(updated);
   }
 
   /**
@@ -519,18 +537,20 @@ export class IndexerSettingsService {
     base.searchParams.set("apikey", rec.apiKey);
     const url = base.toString();
     try {
-      const res = await this.#transport(url);
-      if (res.status === 401 || res.status === 403 || /invalid api key|authentication/i.test(res.body)) {
-        return { ok: false, code: "auth_failed", detail: "provider rejected the configured api key", probedUrl: redactUrl(url) };
-      }
-      if (res.status === 429) {
-        return { ok: false, code: "unavailable", detail: "provider reported rate limiting (HTTP 429)", probedUrl: redactUrl(url) };
-      }
-      if (res.status >= 500) {
-        return { ok: false, code: "unavailable", detail: `provider unavailable (HTTP ${res.status})`, probedUrl: redactUrl(url) };
-      }
-      if (res.status !== 200) return { ok: false, code: "unavailable", detail: `provider returned HTTP ${res.status}`, probedUrl: redactUrl(url) };
-      const caps = parseCaps(res.body);
+      const caps = await this.#budget.run(rec, "probe", "", async hooks => {
+        const res = await this.#request(url, hooks);
+        if (res.status === 401 || res.status === 403 || /invalid api key|authentication/i.test(res.body)) {
+          throw new IndexerError("auth_failed", "provider rejected the configured api key");
+        }
+        if (res.status === 429) throw new Deferred("provider reported rate limiting (HTTP 429)");
+        if (res.status >= 500) throw new IndexerError("unavailable", `provider unavailable (HTTP ${res.status})`);
+        if (res.status !== 200) throw new IndexerError("unavailable", `provider returned HTTP ${res.status}`);
+        try { return parseCaps(res.body); }
+        catch (error) {
+          if (error instanceof IndexerError && error.code === "rate_limited") await hooks.limited();
+          throw error;
+        }
+      });
       // The answer can take seconds. Keep a change or a removal that came in that time.
       const stored = await this.#store.get(OWNER, id);
       const current = stored ? this.#parse(stored.doc) : null;
@@ -556,7 +576,7 @@ export class IndexerSettingsService {
     try {
       let releases = 0;
       for (const query of ["", "the"]) {
-        const result = await this.#askSite(rec, () => this.#runSite({ kind: "search", source: site.source, baseUrl: rec.baseUrl, values: site.values, query: { query, categories: [] } })) as SiteSearchResult;
+        const result = await this.#budget.run(rec, "probe", "", hooks => this.#askSite(rec, () => this.#runSite({ kind: "search", source: site.source, baseUrl: rec.baseUrl, values: site.values, query: { query, categories: [] } }, undefined, hooks))) as SiteSearchResult;
         releases = result.releases.length;
         if (releases > 0) break;
       }
@@ -589,7 +609,7 @@ export class IndexerSettingsService {
     if (!rec?.site || !/^https?:/i.test(url)) return { url };
     const { source, values } = rec.site;
     try {
-      return { url: await this.#askSite(rec, () => this.#runSite({ kind: "resolve", source, baseUrl: rec.baseUrl, values, url, title })) as string, publicOnly: true };
+      return { url: await this.#budget.run(rec, "probe", "", hooks => this.#askSite(rec, () => this.#runSite({ kind: "resolve", source, baseUrl: rec.baseUrl, values, url, title }, undefined, hooks))) as string, publicOnly: true };
     } catch (error) {
       throw new IndexerSettingsError(`${rec.name}: ${error instanceof IndexerError ? error.message : "the site could not be read"}. Choose another release.`, 409);
     }
@@ -599,7 +619,7 @@ export class IndexerSettingsService {
     return (await this.#listRaw()).some((record) => record.enabled);
   }
 
-  async search(input: unknown): Promise<IndexerSearchResult> {
+  async search(input: unknown): Promise<IndexerSearchResult & { deferred?: true }> {
     const query = validateIndexerQuery(input);
     const requestedTags = new Set(query.tags ?? []);
     const requested = providerCategories(query.categories ?? []);
@@ -614,72 +634,89 @@ export class IndexerSettingsService {
     if (records.length === 0) throw new IndexerSettingsError("No enabled indexer accepts this search.", 409);
 
     const raw = input as Record<string, unknown>;
-    const settled = await Promise.allSettled(records.map(async (record) => {
-      this.#admit(record);
-      if (record.site) {
-        const { source, values } = record.site;
-        const chosen = record.categories.length > 0 ? record.categories.filter(matchesGroup) : requested;
-        let found: SiteSearchResult;
+    const automatic = query.mode === "automatic" && raw.manual !== true;
+    const key = typeof raw.repeatKey === "string" ? raw.repeatKey
+      : JSON.stringify([query.query.trim().toLowerCase(), query.categories, raw.season, raw.episode]);
+    const settled = await Promise.allSettled(records.map(record => this.#budget.run(
+      record, automatic ? "automatic" : "interactive", key, async hooks => {
+        const finish = (releases: IndexedRelease[], hasMore: boolean) => {
+          if (!releases.length) hooks.empty();
+          return { releases, hasMore };
+        };
+        if (record.site) {
+          const { source, values } = record.site;
+          const chosen = record.categories.length > 0 ? record.categories.filter(matchesGroup) : requested;
+          let found: SiteSearchResult;
+          try {
+            found = await this.#askSite(record, () => this.#runSite({
+              kind: "search", source, baseUrl: record.baseUrl, values,
+              query: {
+                query: query.query, categories: chosen,
+                ...(query.limit ? { limit: query.limit } : {}),
+                ...(typeof raw.season === "number" ? { season: Math.trunc(raw.season) } : {}),
+                ...(typeof raw.episode === "number" ? { episode: Math.trunc(raw.episode) } : {}),
+              },
+            }, SITE_SEARCH_TIMEOUT_MS, hooks)) as SiteSearchResult;
+          } catch (error) {
+            if (error instanceof Deferred) throw error;
+            throw error instanceof IndexerError ? new IndexerError(error.code, `${record.name}: ${error.message}`) : error;
+          }
+          return finish(found.releases.map((release) => validateIndexedRelease({ ...release, indexerId: record.id })), false);
+        }
+        if (!record.apiKey) throw new IndexerError("auth_failed", `${record.name} has no API key`);
+        let mode: "search" | "tv-search" | "movie-search" = query.categories?.includes(2000)
+          ? "tv-search"
+          : query.categories?.includes(1000)
+            ? "movie-search"
+            : "search";
+        if (mode !== "search" && record.capabilities && !record.capabilities.searchModes.includes(mode)) mode = "search";
+        const categories = record.categories.length > 0 ? record.categories.filter(matchesGroup) : requested;
+        const url = buildQueryUrl({
+          baseUrl: record.baseUrl,
+          protocol: record.protocol === "newznab" ? "newznab" : "torznab",
+          apiKey: record.apiKey,
+          mode,
+          query: query.query,
+          categories,
+          ...(query.limit ? { limit: query.limit } : {}),
+          ...(typeof raw.season === "number" ? { season: Math.trunc(raw.season) } : {}),
+          ...(typeof raw.episode === "number" ? { episode: Math.trunc(raw.episode) } : {}),
+        });
+        const response = await this.#request(url, hooks).catch((error: unknown) => {
+          if (error instanceof Deferred) throw error;
+          throw new IndexerError("unavailable", `${record.name} ${connectionProblem(error)}`);
+        });
+        if (response.status === 401 || response.status === 403) throw new IndexerError("auth_failed", `${record.name} rejected its API key`);
+        if (response.status === 429) throw new IndexerError("rate_limited", `${record.name} is rate limited`);
+        if (response.status >= 400) throw new IndexerError("unavailable", `${record.name} returned HTTP ${response.status}`);
+        let results: ReturnType<typeof parseResults>;
         try {
-          found = await this.#askSite(record, () => this.#runSite({
-            kind: "search", source, baseUrl: record.baseUrl, values,
-            query: {
-              query: query.query, categories: chosen,
-              ...(query.limit ? { limit: query.limit } : {}),
-              ...(typeof raw.season === "number" ? { season: Math.trunc(raw.season) } : {}),
-              ...(typeof raw.episode === "number" ? { episode: Math.trunc(raw.episode) } : {}),
-            },
-          }, SITE_SEARCH_TIMEOUT_MS)) as SiteSearchResult;
+          results = parseResults(response.body, record.protocol === "newznab" ? "nzb" : "torrent");
         } catch (error) {
+          if (error instanceof IndexerError && error.code === "rate_limited") await hooks.limited();
           throw error instanceof IndexerError ? new IndexerError(error.code, `${record.name}: ${error.message}`) : error;
         }
-        return { releases: found.releases.map((release) => validateIndexedRelease({ ...release, indexerId: record.id })), hasMore: false };
-      }
-      if (!record.apiKey) throw new IndexerError("auth_failed", `${record.name} has no API key`);
-      let mode: "search" | "tv-search" | "movie-search" = query.categories?.includes(2000)
-        ? "tv-search"
-        : query.categories?.includes(1000)
-          ? "movie-search"
-          : "search";
-      if (mode !== "search" && record.capabilities && !record.capabilities.searchModes.includes(mode)) mode = "search";
-      const categories = record.categories.length > 0 ? record.categories.filter(matchesGroup) : requested;
-      const url = buildQueryUrl({
-        baseUrl: record.baseUrl,
-        protocol: record.protocol === "newznab" ? "newznab" : "torznab",
-        apiKey: record.apiKey,
-        mode,
-        query: query.query,
-        categories,
-        ...(query.limit ? { limit: query.limit } : {}),
-        ...(typeof raw.season === "number" ? { season: Math.trunc(raw.season) } : {}),
-        ...(typeof raw.episode === "number" ? { episode: Math.trunc(raw.episode) } : {}),
-      });
-      const response = await this.#transport(url).catch((error: unknown) => {
-        throw new IndexerError("unavailable", `${record.name} ${connectionProblem(error)}`);
-      });
-      if (response.status === 401 || response.status === 403) throw new IndexerError("auth_failed", `${record.name} rejected its API key`);
-      if (response.status === 429) throw new IndexerError("rate_limited", `${record.name} is rate limited`);
-      if (response.status >= 400) throw new IndexerError("unavailable", `${record.name} returned HTTP ${response.status}`);
-      let results: ReturnType<typeof parseResults>;
-      try {
-        results = parseResults(response.body, record.protocol === "newznab" ? "nzb" : "torrent");
-      } catch (error) {
-        throw error instanceof IndexerError ? new IndexerError(error.code, `${record.name}: ${error.message}`) : error;
-      }
-      const releases = results
-        .filter((release) => query.mode !== "automatic" || record.retentionDays === 0 || (Date.now() - Date.parse(release.publishedAt)) / 86_400_000 <= record.retentionDays)
-        .map((release) => validateIndexedRelease({ ...release, indexerId: record.id }));
-      return { releases, hasMore: query.limit !== undefined && releases.length >= query.limit };
-    }));
+        const releases = results
+          .filter((release) => query.mode !== "automatic" || record.retentionDays === 0 || (Date.now() - Date.parse(release.publishedAt)) / 86_400_000 <= record.retentionDays)
+          .map((release) => validateIndexedRelease({ ...release, indexerId: record.id }));
+        return finish(releases, query.limit !== undefined && releases.length >= query.limit);
+      },
+      raw.refusedIndexers instanceof Set ? raw.refusedIndexers : undefined,
+    )));
     const releases: IndexedRelease[] = [];
     let hasMore = false;
     let firstError: unknown;
+    let deferred = false;
     for (const [index, result] of settled.entries()) {
       if (result.status === "fulfilled") {
         this.#reported.delete(records[index]!.id);
         releases.push(...result.value.releases);
         hasMore ||= result.value.hasMore;
       } else {
+        if (query.mode === "automatic" && (result.reason instanceof Deferred || result.reason?.code === "rate_limited")) {
+          deferred = true;
+          continue;
+        }
         firstError ??= result.reason;
         const error = result.reason as Error;
         const failure = {
@@ -689,9 +726,10 @@ export class IndexerSettingsService {
           message: error instanceof IndexerError ? error.message : `${records[index]!.name} sent an answer that Tantalar cannot use`,
         };
         for (const watcher of this.#searchFailureWatchers) watcher(failure, query.correlationId);
-        if (!(error instanceof OwnSearchLimitError)) await this.#reportFailure(failure, query.correlationId);
+        if (!(error instanceof Deferred)) await this.#reportFailure(failure, query.correlationId);
       }
     }
+    if (!releases.length && deferred) return { releases, hasMore, remainingInWindow: null, deferred: true };
     if (releases.length === 0 && firstError) throw firstError;
     return { releases, hasMore, remainingInWindow: null };
   }
@@ -712,12 +750,25 @@ export class IndexerSettingsService {
     });
   }
 
-  #admit(record: IndexerSettingsRecord): void {
-    if (record.maxSearchesPerWindow === 0) return;
-    const now = Date.now();
-    const recent = (this.#searchWindows.get(record.id) ?? []).filter((time) => now - time < record.windowMs);
-    if (recent.length >= record.maxSearchesPerWindow) throw new OwnSearchLimitError("rate_limited", `${record.name} reached its limit of ${record.maxSearchesPerWindow} ${record.maxSearchesPerWindow === 1 ? "search" : "searches"} in ${record.windowMs / 1_000} ${record.windowMs === 1_000 ? "second" : "seconds"}, set in Indexers under Advanced settings`);
-    recent.push(now);
-    this.#searchWindows.set(record.id, recent);
+  async unsuccessful(key: string, ids: string[]) {
+    for (const id of new Set(ids)) {
+      await inTurn(id, true, async () => {
+        const record = await this.#store.get(OWNER, id);
+        if (this.#parse(record?.doc)?.budget.repeatHours) await this.#budget.unsuccessful(id, key);
+      });
+    }
+  }
+
+  async #request(url: string, hooks: { beforeRequest(): Promise<void>; limited(value?: string): Promise<void> }) {
+    for (let count = 0; count <= 20; count++) {
+      await hooks.beforeRequest();
+      const response = await this.#transport(url);
+      if (response.status === 429) await hooks.limited(response.retryAfter);
+      if (!response.location || ![301, 302, 303, 307, 308].includes(response.status)) return response;
+      const next = new URL(response.location, url);
+      if (!["http:", "https:"].includes(next.protocol) || (next.origin !== new URL(url).origin && (next.username || next.password))) break;
+      url = next.href;
+    }
+    throw new IndexerError("unavailable", "The indexer redirect failed.");
   }
 }

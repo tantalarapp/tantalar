@@ -32,7 +32,7 @@ import {
 import { Group, Menu, TextInput, Button, Table, Box, NativeSelect, Select, Skeleton, Text, CloseButton, Checkbox, VisuallyHidden } from "@mantine/core";
 import { IconTablecells, IconListBullet, IconRectangleSplit2x1, IconSquareGrid3x3, IconSquareGrid2x2, IconSquare, IconLine3HorizontalDecrease, IconMagnifyingglass, IconArrowUpArrowDown, IconArrowUp, IconArrowDown, IconSliderHorizontal3, IconCheckmark } from "symbols-react";
 import { api } from "../api";
-import { labelKind, metadataLabel } from "../state-label";
+import { codecName, labelKind, metadataLabel } from "../state-label";
 import { ActionNotice } from "../components/ActionNotice";
 import { qualityTier } from "../components/QualityTag";
 import { SegmentedButtonGroup } from "../components/SegmentedSwitch";
@@ -77,11 +77,19 @@ declare module "@tanstack/react-table" {
     compact?: boolean;
     /** Label before the value in columns and tiles, where there is no header. */
     compactLabel?: string;
+    /** Columns and tiles show the value as plain text in one line at the top, not as a tag. */
+    compactText?: boolean;
+    /** Another cell for columns and tiles, where a card has less space than a row. */
+    compactCell?: (row: TData) => ReactNode;
     /**
      * Details table: when the columns do not fit, fold this one into a
      * line under the row. Lower numbers fold first. The table then never scrolls sideways.
      */
     fold?: number;
+    /** Text for this value in the `summary` list layout. An empty result leaves the value out. */
+    summary?: (value: unknown) => string | undefined;
+    /** This column names the row: it takes the free width of the Details table and comes first on a card. Default: the first column. */
+    lead?: boolean;
     /** Render the column's own cell even when its name marks it as a type, quality or state label. */
     rawCell?: boolean;
   }
@@ -120,6 +128,11 @@ export interface DenseGridProps<T> {
   toolbarStart?: ReactNode;
   searchControl?: ReactNode;
   defaultView?: CollectionView;
+  /**
+   * List view only. `fields` (default) labels each value. `summary` puts the
+   * values after the title on one line, and keeps their labels for screen readers.
+   */
+  listLayout?: "fields" | "summary";
   artwork?: (row: T) => ReactNode;
   filters?: readonly { id: string; label: string; options: readonly { value: string; label: string }[] }[];
   /** Remote collections return only the requested page and the full filtered count. */
@@ -218,6 +231,7 @@ export function DenseGrid<T>({
   toolbarStart,
   searchControl,
   defaultView = "details",
+  listLayout = "fields",
   artwork,
   filters = [],
   onQueryChange,
@@ -304,9 +318,10 @@ export function DenseGrid<T>({
     }
   }
   // When nothing more can fold, the first data column takes the space that is left.
-  const leadColumn = foldable ? visibleColumns.find(column => !folded.has(String(column.id)) && ("accessorKey" in column || "accessorFn" in column))?.id : undefined;
+  const namedLead = visibleColumns.find(column => column.meta?.lead)?.id;
+  const leadColumn = foldable ? namedLead ?? visibleColumns.find(column => !folded.has(String(column.id)) && ("accessorKey" in column || "accessorFn" in column))?.id : undefined;
   const leadShrinks = foldable && boxWidth > 0 && columnsWidth > boxWidth;
-  const cellWidth = (id: string, size: number) => leadShrinks && id === leadColumn ? undefined : size;
+  const cellWidth = (id: string, size: number) => id === leadColumn && (leadShrinks || (id === namedLead && !columnSizing[id])) ? undefined : size;
   const queryChangeRef = useRef(onQueryChange);
   queryChangeRef.current = onQueryChange;
   const searchText = globalFilter.trim();
@@ -424,6 +439,8 @@ export function DenseGrid<T>({
     const tier = qualityTier(value);
     return tier === "unknown" && String(value ?? "").trim().toLowerCase() !== "unknown" ? undefined : tier;
   };
+  // Every list gives a codec the colour of its tag.
+  const codecOf = (field: string, value: unknown) => labelKind(field) === "codec" ? codecName(value) : undefined;
   const renderValue = (cell: Cell<T, unknown>) => {
     const content = <Rendered key={`${rowTestId?.(cell.row.original) ?? ""}${recordKey(cell.row.original)}`} content={cell.column.columnDef.cell} context={cell.getContext()} />;
     if (cell.column.columnDef.meta?.rawCell) return content;
@@ -432,13 +449,14 @@ export function DenseGrid<T>({
       const field = labelKind(cell.column.id) ? cell.column.id : typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : cell.column.id;
       const kind = labelKind(field);
       return kind && (typeof value === "string" || typeof value === "number") && value !== ""
-        ? <span className="tantalar-metadata-tag" data-kind={kind} data-tier={tierOf(field, value)}>{metadataLabel(field, value)}</span>
+        ? <span className="tantalar-metadata-tag" data-kind={kind} data-tier={tierOf(field, value)} data-codec={codecOf(field, value)}>{metadataLabel(field, value)}</span>
         : content;
     }
     const raw = cell.getValue();
     const values = (Array.isArray(raw) ? raw : [raw]).filter(value => value !== null && value !== undefined && value !== "").map(String);
     const label = typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : cell.column.id;
-    const buttons = (subset: string[]) => subset.map(value => <button type="button" className="tantalar-explorer__label-button" key={value} data-tier={tierOf(cell.column.id, value)} aria-label={`Filter ${label}: ${metadataLabel(cell.column.id, value)}`} onClick={() => applyFilter(cell.column.id, value)}>{metadataLabel(cell.column.id, value)}</button>);
+    const buttons = (subset: string[]) => subset.map(value => <button type="button" className="tantalar-explorer__label-button" key={value} data-tier={tierOf(cell.column.id, value)} data-codec={codecOf(cell.column.id, value)} aria-label={`Filter ${label}: ${metadataLabel(cell.column.id, value)}`} onClick={() => applyFilter(cell.column.id, value)}>{metadataLabel(cell.column.id, value)}</button>);
+    if (compact && cell.column.columnDef.meta?.compactLabel) return <span className="tantalar-file-tags">{buttons(values)}</span>;
     return values.length ? <span className="tantalar-explorer__labels">{buttons(values.slice(0, 3))}{values.length > 3 ? <Disclosure label={`${values.length - 3} more ${label.toLowerCase()}`} className="tantalar-explorer__more-labels">{buttons(values.slice(3))}</Disclosure> : null}</span> : "—";
   };
   const renderCell = (cell: Cell<T, unknown>) => view === "details" && artwork && cell.column.id === table.getVisibleLeafColumns()[0]?.id
@@ -446,37 +464,77 @@ export function DenseGrid<T>({
     : renderValue(cell);
   const hasValue = (cell: Cell<T, unknown>) => Array.isArray(cell.getValue()) ? (cell.getValue() as unknown[]).length > 0 : cell.getValue() != null && cell.getValue() !== "";
   const renderFolded = (cells: Cell<T, unknown>[]) => {
-    const values = cells.filter(cell => folded.has(cell.column.id) && hasValue(cell));
+    const values = cells.filter(cell => folded.has(cell.column.id) && (!cell.column.accessorFn || (hasValue(cell) && cell.getValue() !== "—")));
     return values.length ? <dl className="tantalar-grid-folded">{values.map(cell => <div key={cell.id}>
-      <dt>{headerLabel(cell.column.columnDef.header, cell.column.id)}</dt><dd>{renderValue(cell)}</dd>
+      {/* A button names itself. */}
+      <dt hidden={!cell.column.accessorFn}>{headerLabel(cell.column.columnDef.header, cell.column.id)}</dt><dd>{renderValue(cell)}</dd>
     </div>)}</dl> : null;
   };
+  /** A value that is only an ID, such as the one of a library, shows the name that its filter gives it. */
+  const filterValueLabel = (id: string, value: string) => {
+    const label = metadataLabel(id, value);
+    const option = filters.find(filter => filter.id === id)?.options.find(entry => entry.value === value)?.label;
+    return label === value && option && !option.includes(value) ? option : label;
+  };
+  const leadFirst = (cells: Cell<T, unknown>[]) => namedLead ? [...cells].sort((a, b) => Number(b.column.id === namedLead) - Number(a.column.id === namedLead)) : cells;
   const compact = view !== "details" && view !== "list";
   const tileView = view === "small" || view === "medium" || view === "large";
   const renderLeading = (row: T) => rowLeading && (!rowLeading.canRender || rowLeading.canRender(row)) ? rowLeading.render(row) : null;
+  const renderCompact = (cell: Cell<T, unknown>) => cell.column.columnDef.meta?.compactCell?.(cell.row.original) ?? renderValue(cell);
   const renderCompactFields = (cells: Cell<T, unknown>[], leading?: ReactNode) => {
     const fields = cells.filter(cell => cell.column.accessorFn && !cell.column.columnDef.meta?.secondary);
     const [title] = fields;
     const basics = table.getAllLeafColumns().some(column => column.columnDef.meta?.compact)
       ? fields.filter(cell => cell !== title && cell.column.columnDef.meta?.compact)
       : fields.slice(1, 3);
+    const shown = basics.filter(hasValue);
+    const facts = shown.filter(cell => cell.column.columnDef.meta?.compactText);
+    // Neighbours with the same label share it, each on its own line.
+    const groups: { label?: string; cells: Cell<T, unknown>[] }[] = [];
+    for (const cell of shown.filter(cell => !facts.includes(cell))) {
+      const label = cell.column.columnDef.meta?.compactLabel;
+      const last = groups.at(-1);
+      if (label && last?.label === label) last.cells.push(cell);
+      else groups.push({ label, cells: [cell] });
+    }
     return <>
       {title ? (
         hasLeading && tileView
           ? <div className="tantalar-explorer__primary-row">{leading ? <div className="tantalar-explorer__leading">{leading}</div> : null}<div className="tantalar-explorer__field" data-primary>{renderValue(title)}</div></div>
           : <div className="tantalar-explorer__field" data-primary>{renderValue(title)}</div>
       ) : null}
-      <div className="tantalar-explorer__basics">{basics.filter(hasValue).map(cell => {
-        const label = cell.column.columnDef.meta?.compactLabel;
-        return <div key={cell.id} data-labelled={label ? true : undefined}>{label ? <span className="tantalar-explorer__label">{label}</span> : null}{renderValue(cell)}</div>;
-      })}</div>
-      {cells.filter(cell => !cell.column.accessorFn).map(cell => <div key={cell.id} className="tantalar-explorer__field" data-action>{renderValue(cell)}</div>)}
+      {facts.length ? <div className="tantalar-explorer__facts">{facts.map(cell => <span key={cell.id}>{renderCompact(cell)}</span>)}</div> : null}
+      <div className="tantalar-explorer__basics">{groups.map(({ label, cells: group }) => label
+        ? <div key={group[0]!.id} data-labelled><span className="tantalar-explorer__label">{label}</span><div className="tantalar-explorer__group">{group.map(cell => <div key={cell.id}>{renderCompact(cell)}</div>)}</div></div>
+        : <div key={group[0]!.id}>{renderCompact(group[0]!)}</div>)}</div>
+      {cells.filter(cell => !cell.column.accessorFn).map(cell => <div key={cell.id} className="tantalar-explorer__field" data-action>{renderCompact(cell)}</div>)}
     </>;
   };
   const renderFields = (cells: Cell<T, unknown>[]) => cells.filter(cell => !cell.column.accessorFn || hasValue(cell)).map((cell, index) => <div key={cell.id} className="tantalar-explorer__field" data-primary={index === 0 || undefined} data-action={!cell.column.accessorFn || undefined}>
                   {index > 0 && cell.column.accessorFn ? <span className="tantalar-explorer__label">{typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : cell.column.id}</span> : null}
                   <div>{renderCell(cell)}</div>
                 </div>);
+  const summaryList = view === "list" && listLayout === "summary";
+  const renderSummary = (cells: Cell<T, unknown>[]) => {
+    const [title, ...rest] = cells.filter(cell => cell.column.accessorFn);
+    const values = rest.filter(hasValue).flatMap(cell => {
+      const summary = cell.column.columnDef.meta?.summary;
+      const content = summary ? summary(cell.getValue()) : renderValue(cell);
+      return content ? [{ cell, content }] : [];
+    });
+    return <>
+      <div className="tantalar-explorer__summary">
+        {title ? <div className="tantalar-explorer__field" data-primary>{(hasValue(title) ? title.column.columnDef.meta?.summary?.(title.getValue()) : undefined) ?? renderValue(title)}</div> : null}
+        {values.length ? <div className="tantalar-explorer__summary-line">{values.map(({ cell, content }, index) => <Fragment key={cell.id}>
+          {index > 0 ? " " : null}
+          <span><VisuallyHidden component="span">{headerLabel(cell.column.columnDef.header, cell.column.id)}: </VisuallyHidden>{content}
+            {/* The no-break space keeps the dot on the line of the value before it. */}
+            {index < values.length - 1 ? <span aria-hidden="true">{"\u00a0·"}</span> : null}</span>
+        </Fragment>)}</div> : null}
+      </div>
+      {cells.filter(cell => !cell.column.accessorFn).map(cell => <div key={cell.id} className="tantalar-explorer__field" data-action>{renderValue(cell)}</div>)}
+    </>;
+  };
   const pageRows = table.getRowModel().rows;
   const selectableRows = selection ? pageRows.filter(row => selection.canSelect?.(row.original) ?? true) : [];
   const selectableIds = selectableRows.map(row => selection!.rowId(row.original));
@@ -530,6 +588,8 @@ export function DenseGrid<T>({
       onChange={event => toggleRow(row, event.currentTarget.checked, (event.nativeEvent as globalThis.MouseEvent).shiftKey)}
     />;
   };
+  // The stripe follows the place in the full result, so rows that load above never flip it.
+  const striped = (index: number) => ((continuous?.firstIndex ?? 0) + index) % 2 === 0 || undefined;
   const padding = layout?.density === "dense" ? "4px 8px" : "8px 12px";
   const leafCount = visibleColumns.length - folded.size;
 
@@ -554,7 +614,7 @@ export function DenseGrid<T>({
   const showPageControls = filteredRowCount > PAGE_SIZES[0] || pagination.pageSize !== PAGE_SIZES[0] || pagination.pageIndex > 0;
 
   return (
-    <Box ref={boxRef} data-testid={testId} className="tantalar-explorer" data-view={view} data-density={layout.density} data-has-leading={hasLeading || undefined} aria-busy={loading || pendingQuery || undefined}>
+    <Box ref={boxRef} data-testid={testId} className="tantalar-explorer" data-view={view} data-list={summaryList ? "summary" : undefined} data-density={layout.density} data-has-leading={hasLeading || undefined} data-selecting={checkedIds.length > 0 || undefined} aria-busy={loading || pendingQuery || undefined}>
       <div className="tantalar-dense-grid__toolbar">
         <div className="tantalar-explorer__primary">
           {toolbarStart}
@@ -663,7 +723,7 @@ export function DenseGrid<T>({
           {filters.map(filter => <Select searchable clearable key={filter.id} label={filter.label} placeholder="All" value={columnFilters.find(f => f.id === filter.id)?.value ?? null} data={filter.options.map(option => ({ ...option, label: labelKind(filter.id) && labelKind(filter.id) !== "codec" ? metadataLabel(filter.id, option.value) : option.label }))} onChange={value => applyFilter(filter.id, value ?? "")} />)}
         </div>
       </section> : null}
-      {columnFilters.length ? <Group gap="xs" mb="sm" aria-label="Active filters">{columnFilters.map(filter => <button type="button" className="tantalar-explorer__label-button" key={filter.id} aria-label={`Remove ${filters.find(f => f.id === filter.id)?.label ?? filter.id}: ${metadataLabel(filter.id, filter.value)} filter`} onClick={() => applyFilter(filter.id, "")}>{filters.find(f => f.id === filter.id)?.label ?? filter.id}: {metadataLabel(filter.id, filter.value)} ×</button>)}<Button size="compact-xs" variant="subtle" onClick={() => { setColumnFilters([]); setPagination(current => ({ ...current, pageIndex: 0 })); }}>Clear filters</Button></Group> : null}
+      {columnFilters.length ? <Group gap="xs" mb="sm" aria-label="Active filters">{columnFilters.map(filter => <button type="button" className="tantalar-explorer__label-button" key={filter.id} data-codec={codecOf(filter.id, filter.value)} aria-label={`Remove ${filters.find(f => f.id === filter.id)?.label ?? filter.id}: ${filterValueLabel(filter.id, String(filter.value))} filter`} onClick={() => applyFilter(filter.id, "")}>{filters.find(f => f.id === filter.id)?.label ?? filter.id}: {filterValueLabel(filter.id, String(filter.value))} ×</button>)}<Button size="compact-xs" variant="subtle" onClick={() => { setColumnFilters([]); setPagination(current => ({ ...current, pageIndex: 0 })); }}>Clear filters</Button></Group> : null}
       <ActionNotice message={saveError ? "Account preference sync failed. Layout is saved on this device." : null} title="Layout saved locally" severity="warning" />
       {selection ? <VisuallyHidden role="status">{checkedIds.length ? `${checkedIds.length} selected` : ""}</VisuallyHidden> : null}
       {selection && selectableIds.length > 0 ? (
@@ -694,7 +754,7 @@ export function DenseGrid<T>({
             // Keep each row in the column it has in the full result, so rows added or removed above never reflow it.
             const startColumn = index === 0 && continuous && gridColumns > 1 ? (continuous.firstIndex % gridColumns) + 1 : undefined;
             // A cell of another grid can show something that is not in its record, such as the time, so those cards are always drawn.
-            const from = continuous ? [row.original, place, startColumn, view, layout, columns, artwork, rowDetail, onRowActivate, cardActivation, isRowSelected, rowAriaLabel, rowTestId, selection, rowLeading] : [{}];
+            const from = continuous ? [row.original, place, startColumn, view, listLayout, layout, columns, artwork, rowDetail, onRowActivate, cardActivation, isRowSelected, rowAriaLabel, rowTestId, selection, rowLeading] : [{}];
             // In a window, the place in the full result keeps a card when rows above it come or go.
             return <GridCard key={place ?? row.id} from={from} draw={() => {
             const detail = rowDetail?.(row.original);
@@ -702,6 +762,7 @@ export function DenseGrid<T>({
             const leadingSlotBeforeArt = hasLeading && !tileView;
             return <article data-testid={rowTestId?.(row.original)} role="listitem" className="tantalar-explorer__item" data-selected={isRowSelected?.(row.original) || undefined} data-checked={rowChecked(row.original) || undefined} data-selectable={selection ? true : undefined}
               data-index={place}
+              data-stripe={view === "list" ? striped(index) : undefined}
               style={startColumn ? { gridColumnStart: startColumn } : undefined}
               {...(onRowActivate && cardActivation === "card" ? {
                 "data-activatable": true,
@@ -738,7 +799,7 @@ export function DenseGrid<T>({
                 )
               ) : leadingSlotBeforeArt ? <div className="tantalar-explorer__leading" aria-hidden={!leading || undefined}>{leading}</div> : null}
               <div className="tantalar-explorer__fields">
-                {compact ? renderCompactFields(row.getAllCells().filter(cell => cell.column.getIsVisible()), tileView ? leading : undefined) : renderFields(row.getVisibleCells().filter(cell => !cell.column.columnDef.meta?.secondary))}
+                {compact ? renderCompactFields(leadFirst(row.getAllCells().filter(cell => cell.column.getIsVisible())), tileView ? leading : undefined) : (summaryList ? renderSummary : renderFields)(leadFirst(row.getVisibleCells().filter(cell => !cell.column.columnDef.meta?.secondary)))}
                 {!compact && row.getVisibleCells().some(cell => cell.column.columnDef.meta?.secondary && hasValue(cell)) ? <Disclosure label="More details" className="tantalar-explorer__more">{renderFields(row.getVisibleCells().filter(cell => cell.column.columnDef.meta?.secondary))}</Disclosure> : null}
                 {detail ? <div className="tantalar-explorer__detail">{detail}</div> : null}
                 {onRowActivate && cardActivation === "button" ? <Button variant="subtle" aria-pressed={isRowSelected?.(row.original)} onClick={() => onRowActivate(row.original)}>{rowAriaLabel?.(row.original) ?? "Open"}</Button> : null}
@@ -749,7 +810,7 @@ export function DenseGrid<T>({
         </div>
       ) : <Table.ScrollContainer minWidth={foldable ? 0 : 400}>
         <Table
-          highlightOnHover
+          withRowBorders={false}
           captionSide="top"
           className={layout?.density === "dense" ? "tantalar-grid-table tantalar-grid-dense" : "tantalar-grid-table"}
           aria-label={ariaLabel ?? testId}
@@ -812,7 +873,7 @@ export function DenseGrid<T>({
           <Table.Tbody className={loading && !data.length ? "tantalar-grid-loading" : undefined}>
             {loading && !data.length ? (
               Array.from({ length: LOADING_ROWS }, (_, i) => (
-                <Table.Tr key={`loading-${i}`}>
+                <Table.Tr key={`loading-${i}`} data-stripe={i % 2 === 0 || undefined}>
                   {Array.from({ length: leafCount + (selection ? 1 : 0) + (hasLeading ? 1 : 0) }, (_, j) => (
                     <Table.Td key={j} style={{ padding }}>
                       <Skeleton height={12} radius="sm" />
@@ -825,17 +886,23 @@ export function DenseGrid<T>({
                 const message = rowDetail?.(row.original);
                 const values = folded.size ? renderFolded(row.getAllCells()) : null;
                 const detail = values || message ? <>{values}{message}</> : null;
+                const activate = onRowActivate ? (event: MouseEvent) => { if (!(event.target as HTMLElement).closest("button,a,input,select,textarea,summary,.tantalar-grid-select,.tantalar-grid-leading")) onRowActivate(row.original); } : undefined;
+                // The folded values are a part of the row, so they open it too.
+                const detailActivates = Boolean(values && activate);
+                const stripe = striped(index);
+                const checked = rowChecked(row.original) || undefined;
                 return <Fragment key={row.id}><Table.Tr
                   data-has-detail={detail ? true : undefined}
+                  data-stripe={stripe}
                   data-index={continuous ? continuous.firstIndex + index : undefined}
                   data-testid={rowTestId?.(row.original)}
                   className={onRowActivate ? "tantalar-grid-row-action" : undefined}
                   data-selected={isRowSelected?.(row.original) || undefined}
-                  data-checked={rowChecked(row.original) || undefined}
+                  data-checked={checked}
                   aria-selected={isRowSelected ? Boolean(isRowSelected(row.original)) : undefined}
                   aria-label={rowAriaLabel?.(row.original)}
                   tabIndex={onRowActivate ? 0 : undefined}
-                  onClick={onRowActivate ? event => { if (!(event.target as HTMLElement).closest("button,a,input,select,textarea,summary,.tantalar-grid-select,.tantalar-grid-leading")) onRowActivate(row.original); } : undefined}
+                  onClick={activate}
                   onKeyDown={onRowActivate ? (event) => {
                     if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
                       event.preventDefault();
@@ -857,7 +924,7 @@ export function DenseGrid<T>({
                     </Table.Td>
                   ))}
                 </Table.Tr>
-                {detail ? <Table.Tr className="tantalar-grid-detail"><Table.Td colSpan={leafCount + (selection ? 1 : 0) + (hasLeading ? 1 : 0)} style={{ padding }}>{detail}</Table.Td></Table.Tr> : null}
+                {detail ? <Table.Tr className="tantalar-grid-detail" data-stripe={stripe} data-checked={checked} data-activatable={detailActivates || undefined} data-selected={isRowSelected?.(row.original) || undefined} onClick={detailActivates ? activate : undefined}><Table.Td colSpan={leafCount + (selection ? 1 : 0) + (hasLeading ? 1 : 0)} style={{ padding }}>{detail}</Table.Td></Table.Tr> : null}
                 </Fragment>;
               })
             )}

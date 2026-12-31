@@ -66,7 +66,7 @@ export function QualitySizePresets({ kind, saved, own, rules, custom, changed, b
         data={[{ value: "compact", label: "Compact" }, { value: "balanced", label: "Balanced" }, { value: "generous", label: "Generous" }, { value: "custom", label: "Custom" }]} />
       <Button size="sm" variant="default" disabled={busy || !changed} onClick={reset}>Reset to saved {kind === "movie" ? "movie" : "episode"} sizes</Button>
     </div>
-    <table className="quality-preset-preview" aria-label={`${kind === "movie" ? "Movie" : "Episode"} size preview`}>
+    <table className="quality-preset-preview tantalar-striped" aria-label={`${kind === "movie" ? "Movie" : "Episode"} size preview`}>
       <thead><tr><th scope="col">Quality</th><th scope="col">Saved</th><th scope="col">Selected</th><th scope="col">100 {items}</th></tr></thead>
       <tbody>{presetQualities.map(quality => {
         const before = saved[quality] ?? emptyRule, after = rules[quality] ?? emptyRule;

@@ -215,28 +215,71 @@ describe("size presets on the page", () => {
 });
 
 describe("preferred video codec", () => {
-  const pick = async (name: string) => {
-    fireEvent.click(screen.getByRole("textbox", { name: "Preferred video codec" }));
+  const edit = async (profile: string) => {
+    fireEvent.click(await screen.findByRole("button", { name: `Edit ${profile} profile` }));
+    return within(await screen.findByRole("dialog"));
+  };
+  const pick = async (pane: ReturnType<typeof within>, name: string) => {
+    fireEvent.click(pane.getByRole("textbox", { name: "Preferred video codec" }));
     fireEvent.click(await screen.findByRole("option", { name }));
   };
+  const savePane = async (pane: ReturnType<typeof within>, saved: { mock: { calls: Array<[QualityConfiguration]> } }) => {
+    const before = saved.mock.calls.length;
+    fireEvent.click(pane.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(saved.mock.calls.length).toBe(before + 1));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    return JSON.parse(JSON.stringify(saved.mock.calls[before]![0])) as QualityConfiguration;
+  };
+  const row = (name: RegExp) => within(screen.getByRole("row", { name }));
 
-  it("shows no preference by default, saves a codec and leaves the field out when cleared", async () => {
+  it("belongs to one profile, shows in its row and leaves the profile when cleared", async () => {
     const saved = await open("Profiles");
-    expect(input("Preferred video codec").value).toBe("No preference");
-    expect(screen.getByText(/never causes a replacement/)).toBeTruthy();
-    await pick("HEVC (H.265)");
-    expect((await save(saved)).preferredVideoCodec).toBe("hevc");
-    await pick("H.264 (AVC)");
-    expect((await save(saved)).preferredVideoCodec).toBe("h264");
-    await pick("No preference");
-    expect(await save(saved)).not.toHaveProperty("preferredVideoCodec");
+    expect(screen.queryByRole("textbox", { name: "Preferred video codec" })).toBeNull();
+    let pane = await edit("HD");
+    expect((pane.getByRole("textbox", { name: "Preferred video codec" }) as HTMLInputElement).value).toBe("No preference");
+    await pick(pane, "HEVC (H.265)");
+    const [any, hd, uhd] = configuration().profiles;
+    expect((await savePane(pane, saved)).profiles).toEqual([any, { ...hd, preferredVideoCodec: "hevc" }, uhd]);
+    expect(await screen.findByText("HEVC")).toBeTruthy();
+    expect(row(/^HD/).getByText("HEVC")).toBeTruthy();
+    expect(row(/^UHD/).getByText("No preference")).toBeTruthy();
+    pane = await edit("UHD");
+    await pick(pane, "H.264 (AVC)");
+    expect((await savePane(pane, saved)).profiles.map(profile => profile.preferredVideoCodec)).toEqual([undefined, "hevc", "h264"]);
+    pane = await edit("HD");
+    await pick(pane, "No preference");
+    expect((await savePane(pane, saved)).profiles[1]).toEqual(hd);
   });
 
-  it("needs no save after the saved choice returns", async () => {
-    await open("Profiles", { ...configuration(), preferredVideoCodec: "hevc" });
-    await pick("No preference");
-    expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();
-    await pick("HEVC (H.265)");
-    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  it("does not save after Cancel", async () => {
+    const saved = await open("Profiles");
+    let pane = await edit("HD");
+    await pick(pane, "HEVC (H.265)");
+    fireEvent.click(pane.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    pane = await edit("HD");
+    expect((pane.getByRole("textbox", { name: "Preferred video codec" }) as HTMLInputElement).value).toBe("No preference");
+    expect(saved).not.toHaveBeenCalled();
+  });
+
+  it("moves the one codec of an older document into the profiles and never sends it back", async () => {
+    const profiles = configuration().profiles;
+    profiles[2]!.preferredVideoCodec = "h264";
+    const sent: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") sent.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ ...configuration(), profiles, preferredVideoCodec: "hevc" }), { status: 200, headers: { "content-type": "application/json" } });
+    }));
+    try {
+      render(<MantineProvider env="test"><QueryClientProvider client={new QueryClient()}><QualityPage /></QueryClientProvider></MantineProvider>);
+      const pane = await edit("Any quality");
+      expect(row(/^HD/).getByText("HEVC")).toBeTruthy();
+      expect(row(/^UHD/).getByText("H.264")).toBeTruthy();
+      await pick(pane, "No preference");
+      fireEvent.click(pane.getByRole("button", { name: "Save changes" }));
+      await waitFor(() => expect(sent).toHaveLength(1));
+      const [any, hd, uhd] = configuration().profiles;
+      expect(sent[0]).toEqual({ ...configuration(), profiles: [any, { ...hd, preferredVideoCodec: "hevc" }, { ...uhd, preferredVideoCodec: "h264" }] });
+    } finally { vi.unstubAllGlobals(); }
   });
 });

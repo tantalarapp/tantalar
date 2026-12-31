@@ -7,6 +7,7 @@ import { api, type VersionProfile, type QualityConfiguration } from "../src/api"
 import { VersionProfilesPage } from "../src/shell/VersionProfilesPage";
 import { ManagedTitlesControl } from "../src/shell/OperationsViews";
 import { ManagedTitlePage } from "../src/shell/ManagedTitlePage";
+import { filesOf, summaryOf } from "./managed-title-answers";
 import { VersionBadge } from "../src/components/VersionBadge";
 import { ReleaseSearchPage } from "../src/shell/ReleaseSearchPage";
 import { MatchingPage } from "../src/shell/MatchingPage";
@@ -38,6 +39,8 @@ beforeEach(() => {
   vi.spyOn(api, "managedMediaPage").mockResolvedValue({ items: [movie], total: 1, tags: [], facets: {} });
   vi.spyOn(api, "managedMedia").mockResolvedValue({ items: [movie] });
   vi.spyOn(api, "managedMediaDetail").mockResolvedValue({ item: { ...movie, episodes: [] }, files: [] });
+  vi.spyOn(api, "managedMediaSummary").mockImplementation(async (kind, id) => summaryOf(await api.managedMediaDetail(kind, id)));
+  vi.spyOn(api, "managedFiles").mockImplementation(async (kind, id, query) => filesOf(await api.managedMediaDetail(kind, id), query));
   vi.spyOn(api, "catalogPage").mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25, totalPages: 1 });
   vi.spyOn(api, "updateManagedMedia").mockResolvedValue({ updated: true });
 });
@@ -134,7 +137,7 @@ describe("movie version assignments", () => {
     const input = within(dialog).getByRole("textbox", { name: "Wanted versions" });
     fireEvent.click(input);
     expect(within(screen.getByRole("listbox", { name: "Wanted versions" })).getByRole("option", { name: "Default" }).getAttribute("aria-selected")).toBe("true");
-    fireEvent.click(within(screen.getByRole("listbox", { name: "Wanted versions" })).getByRole("option", { name: "4K" }));
+    fireEvent.click(await within(screen.getByRole("listbox", { name: "Wanted versions" })).findByRole("option", { name: "4K" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(api.updateManagedMedia).toHaveBeenCalledWith("movie", movie.id, expect.objectContaining({ wantedVersionProfileIds: ["default", "four-k"] })));
   });
@@ -144,9 +147,10 @@ describe("movie version assignments", () => {
     vi.mocked(api.managedMediaPage).mockResolvedValue({ items: [item], total: 1, tags: [], facets: {} });
     vi.mocked(api.managedMediaDetail).mockResolvedValue({ item: { ...item, episodes: [] }, files: [{ fileId: "custom", libraryId: "movies", itemKey: item.id, versionId: "four-k", versionName: "4K", showVersionBadge: true, path: "/movies/Cinema.mkv", quality: "2160p" }] });
     // Edit opens the dedicated page. Its form controls are the same.
-    mount(<ManagedTitlePage kind="movie" id={movie.id} />);
+    mount(<ManagedTitlePage kind="movie" id={movie.id} section="files" />);
     const dialog = (await screen.findByRole("heading", { name: "Fixture movie", level: 1 })).closest(".manage-page") as HTMLElement;
     await within(dialog).findByLabelText("Version: 4K");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Monitoring and quality" }));
     fireEvent.click(within(dialog).getByRole("textbox", { name: "Wanted versions" }));
     fireEvent.click(within(screen.getByRole("listbox", { name: "Wanted versions" })).getByRole("option", { name: "4K" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" }));

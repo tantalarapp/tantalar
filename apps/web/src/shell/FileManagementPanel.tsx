@@ -6,12 +6,14 @@
  * - Suspected duplicates: Compare (in Matching) moves one chosen file to the recycle bin after a confirmation. Nothing is removed automatically or in bulk.
  * - Every rename goes through a preview. Only the files the user selects are
  *   renamed, and a supplied scope (files or titles) is never widened.
+ * - Review all fixes covers every page of the issue list with its current filter.
+ *   One job then renames the files that the review shows as ready.
  */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMediaQuery } from "@mantine/hooks";
-import { Alert, Anchor, Button, Group, Loader, Select, Stack, Switch, Text, TextInput } from "@mantine/core";
-import { api, type FileIssue, type FileIssueKind, type FileIssuesPage, type FileMaintenancePreview, type FilePreviewScope, type JobRun, type RenameSettings } from "../api";
+import { Alert, Anchor, Button, Group, Loader, Modal, Progress, Select, Stack, Switch, Text, TextInput } from "@mantine/core";
+import { api, type FileIssue, type FileIssueKind, type FileIssuesPage, type FileMaintenancePreview, type FilePreviewScope, type FixReview, type FixReviewItem, type FixReviewScope, type JobRun, type RenameSettings } from "../api";
 import { DenseGrid, initialExplorerQuery, type ExplorerQuery } from "../admin/DenseGrid";
 import type { ColumnDef } from "@tanstack/react-table";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
@@ -100,6 +102,17 @@ function FileIssues({ libraryId, libraryName, scheme, onMatch, onCompare }: {
   const [revision, setRevision] = useState(0);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [fixScope, setFixScope] = useState<string[] | null>(null);
+  const [reviewScope, setReviewScope] = useState<FixReviewScope | null>(null);
+  const [startedRun, setStartedRun] = useState<string | null>(null);
+  // A job from before a reload, or from another person, shows here too. The page asks once, so the box keeps the result
+  // of that job and does not repeat a rename of selected files.
+  const running = useQuery({
+    queryKey: ["file-rename-running", libraryId],
+    staleTime: Infinity,
+    gcTime: 0,
+    queryFn: () => api.jobRuns(`?${new URLSearchParams({ jobKey: renameJobKey(libraryId), filter_state: "running", page: "1", pageSize: "1" })}`),
+  });
+  const runId = startedRun ?? running.data?.runs[0]?.id ?? null;
   const previewHeading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (!fixScope) return;
@@ -129,7 +142,7 @@ function FileIssues({ libraryId, libraryName, scheme, onMatch, onCompare }: {
         { id: "file", header: "File", accessorKey: "source", size: 320, meta: { rawCell: true }, cell: ({ row }) => <PathCell path={row.original.source} /> },
         { id: "fix", header: "Proposed path", accessorKey: "destination", size: 320, meta: { rawCell: true }, cell: ({ row }) => <FixCell issue={row.original} /> },
         { id: "issues", header: "Issues", accessorFn: row => row.issues.map(kind => ISSUE_LABELS[kind]).join(", "), size: 170, enableSorting: false, meta: { rawCell: true },
-          cell: ({ row }) => <span className="file-issues__kinds">{row.original.issues.map(kind => <span key={kind} className="file-issues__kind" data-kind={kind}>{ISSUE_LABELS[kind]}</span>)}</span> },
+          cell: ({ row }) => <span className="file-issues__kinds">{row.original.issues.map(kind => <span key={kind} className="tantalar-metadata-tag" data-tone={kind === "duplicate" ? "warning" : undefined}>{ISSUE_LABELS[kind]}</span>)}</span> },
         { id: "review", header: "Review", enableSorting: false, enableHiding: false, size: 300, meta: { rawCell: true }, cell: ({ row }) => row.original.issues.includes("duplicate")
           ? <Group gap={4} wrap="wrap">
             {onCompare ? <Button size="compact-xs" variant="default" aria-label={`Compare copies of ${splitPath(row.original.source).name}`} onClick={() => onCompare(row.original.fileId)}>Compare</Button> : null}
@@ -141,6 +154,7 @@ function FileIssues({ libraryId, libraryName, scheme, onMatch, onCompare }: {
   const narrow = useMediaQuery("(max-width: 40em)", undefined, { getInitialValueInEffect: false });
   const pageIds = (issues.data?.items ?? []).map(item => item.fileId);
   const chosen = [...selected].filter(id => pageIds.includes(id));
+  const fixable = issues.isError ? 0 : issues.data?.fixable ?? 0;
   const noIssues = counts && !counts.duplicate && !counts.misplaced && !counts.name;
 
   return <Stack gap="md">
@@ -155,6 +169,13 @@ function FileIssues({ libraryId, libraryName, scheme, onMatch, onCompare }: {
     <Text size="sm" c="dimmed" maw="72ch">
       Checked against the {scheme} scheme from catalog records, without a disk scan. Suspected duplicates are files of the same title and version, or files imported from the same content with the same version. Compare shows both files and can move one chosen file to the recycle bin after you confirm. Nothing is removed automatically.
     </Text>
+    <div className="fix-all">
+      <Button disabled={!fixable} onClick={() => setReviewScope({ libraryId, scheme, ...(issue ? { issue } : {}), ...(explorer.search ? { search: explorer.search } : {}), ...(group ? { duplicateGroup: group.id } : {}) })}>
+        {fixable > 1 ? `Review all ${fixable.toLocaleString()} fixes` : fixable ? "Review 1 fix" : "Review all fixes"}
+      </Button>
+      <Text size="sm" c="dimmed">{fixable || !issues.data ? "Covers every page of this list. Suspected duplicates stay out." : "This list has no files that a rename can fix."}</Text>
+    </div>
+    {runId ? <RunStatus key={runId} libraryId={libraryId} runId={runId} detailed /> : null}
     {issues.isError ? <Alert color="red" title="File issues unavailable" role="alert">
       <Group gap="sm"><Text size="sm">{issues.error.message}</Text><Button variant="default" size="compact-sm" onClick={() => void issues.refetch()}>Retry</Button></Group>
     </Alert> : null}
@@ -179,7 +200,119 @@ function FileIssues({ libraryId, libraryName, scheme, onMatch, onCompare }: {
       <RenamePreview key={fixScope.join(",")} libraryId={libraryId} libraryName={libraryName} scheme={scheme} scope={{ fileIds: fixScope }} autoLoad
         onApplied={() => setSelected(new Set())} />
     </section> : null}
+    <FixAllDialog scope={reviewScope} libraryName={libraryName} onClose={() => setReviewScope(null)} onStarted={id => { setReviewScope(null); setStartedRun(id); }} />
   </Stack>;
+}
+
+/** The review stays apart from the list, so the page and its selected files do not change. */
+function FixAllDialog({ scope, libraryName, onClose, onStarted }: { scope: FixReviewScope | null; libraryName: string; onClose: () => void; onStarted: (runId: string) => void }) {
+  const narrow = useMediaQuery("(max-width: 40em)", undefined, { getInitialValueInEffect: false });
+  const [starting, setStarting] = useState(false);
+  // The dialog keeps its content while it closes.
+  const [shown, setShown] = useState(scope);
+  useEffect(() => { if (scope) setShown(scope); }, [scope]);
+  return <Modal opened={scope !== null} onClose={() => { if (!starting) onClose(); }} title="Review all fixes" size="64rem" centered fullScreen={narrow}
+    closeOnClickOutside={!starting} closeOnEscape={!starting} closeButtonProps={{ "aria-label": "Close review", disabled: starting }}
+    classNames={{ title: "tantalar-confirm__title", content: "fix-review__dialog", body: "fix-review__body" }}>
+    {scope ?? shown ? <FixAllReview scope={(scope ?? shown)!} libraryName={libraryName} narrow={Boolean(narrow)} starting={starting} onStarting={setStarting} onClose={onClose} onStarted={onStarted} /> : null}
+  </Modal>;
+}
+
+function FixAllReview({ scope, libraryName, narrow, starting, onStarting, onClose, onStarted }: {
+  scope: FixReviewScope; libraryName: string; narrow: boolean; starting: boolean; onStarting: (value: boolean) => void; onClose: () => void; onStarted: (runId: string) => void;
+}) {
+  const client = useQueryClient();
+  const [review, setReview] = useState<FixReview | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [view, setView] = useState<"ready" | "skipped">("ready");
+  async function load() {
+    setReview(null); setLoadError(null); setStartError(null);
+    try {
+      const result = await api.reviewFixes(scope);
+      setReview(result);
+      setView(result.ready ? "ready" : "skipped");
+    } catch (error) { setLoadError((error as Error).message); }
+  }
+  // A review creates a stored plan. Start only one, even under StrictMode.
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void load();
+  }, []);
+  async function start() {
+    if (!review) return;
+    onStarting(true); setStartError(null);
+    try {
+      const { runId } = await api.applyFilePreview(review.token);
+      void client.invalidateQueries({ queryKey: ["jobs"] });
+      onStarted(runId);
+    } catch (error) { setStartError((error as Error).message); }
+    finally { onStarting(false); }
+  }
+  const filter = [scope.issue ? ISSUE_LABELS[scope.issue] : "All issues", ...(scope.search ? [`search "${scope.search}"`] : [])].join(", ");
+  return <>
+    <div className="fix-review__content">
+      <Text size="sm" c="dimmed">{libraryName}, {scope.scheme} scheme. {filter}.</Text>
+      {loadError ? <Alert color="red" title="Review failed" role="alert">
+        <Group gap="sm"><Text size="sm">{loadError}</Text><Button variant="default" size="compact-sm" onClick={() => void load()}>Retry</Button></Group>
+      </Alert> : null}
+      {!review && !loadError ? <div className="fix-review__loading" role="status" aria-busy="true">
+        <Loader size={16} aria-hidden="true" /><Text size="sm">Checking each file on the disk. A large library can take a few minutes.</Text>
+      </div> : null}
+      {review ? <>
+        <div role="status" data-testid="fix-review-summary">
+          <p className="fix-review__total">{review.ready ? `${plural(review.ready, "file")} will be renamed` : "No file can be renamed"}</p>
+          {review.ready ? <Text size="sm">
+            {plural(review.names, "file")} {review.names === 1 ? "gets" : "get"} a new name. {plural(review.folders, "file")} {review.folders === 1 ? "moves" : "move"} to another folder.{review.both ? ` ${review.both.toLocaleString()} of them ${review.both === 1 ? "does" : "do"} both.` : ""}
+          </Text> : null}
+        </div>
+        <div className="file-issues__filter" role="group" aria-label="Show files">
+          <FilterButton pressed={view === "ready"} onClick={() => setView("ready")} count={review.ready}>Will be renamed</FilterButton>
+          <FilterButton pressed={view === "skipped"} onClick={() => setView("skipped")} count={review.skipped}>Left out</FilterButton>
+        </div>
+        {/* A short list shows its reasons already. */}
+        {view === "skipped" && review.skipped > initialExplorerQuery.pageSize ? <ul className="fix-review__reasons" aria-label="Reasons">
+          {review.reasons.map(({ reason, count }) => <li key={reason}><span className="file-issues__count">{count.toLocaleString()}</span><span>{reason}</span></li>)}
+        </ul> : null}
+        <FixReviewList key={`${review.token}:${view}`} token={review.token} view={view} narrow={narrow} />
+      </> : null}
+    </div>
+    <div className="fix-review__footer">
+      {startError ? <Text size="sm" role="alert" c="var(--tantalar-color-danger)">{startError}</Text> : null}
+      <Text size="sm" c="dimmed">One job renames the files. It checks each file again first, and never deletes or replaces a file.</Text>
+      <Group gap="xs" justify="flex-end" wrap="nowrap" className="fix-review__actions">
+        <Button variant="default" disabled={starting} onClick={onClose}>Cancel</Button>
+        <Button disabled={!review?.ready} loading={starting} onClick={() => void start()}>{review?.ready ? `Rename ${plural(review.ready, "file")}` : "Rename files"}</Button>
+      </Group>
+    </div>
+  </>;
+}
+
+function FixReviewList({ token, view, narrow }: { token: string; view: "ready" | "skipped"; narrow: boolean }) {
+  const [explorer, setExplorer] = useState<ExplorerQuery>(initialExplorerQuery);
+  const sort = explorer.sort === "source" || explorer.sort === "destination" || explorer.sort === "reason" ? explorer.sort : undefined;
+  const page = useQuery({
+    queryKey: ["admin", "file-review", token, view, explorer],
+    queryFn: ({ signal }) => api.fixReviewPage(token, { view, page: explorer.page, pageSize: explorer.pageSize, search: explorer.search || undefined, ...(sort ? { sort, dir: explorer.desc ? "desc" : "asc" } : {}) }, signal),
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+  const columns = useMemo<ColumnDef<FixReviewItem, unknown>[]>(() => [
+    { id: "source", header: "Current path", accessorKey: "source", size: 400, meta: { rawCell: true }, cell: ({ row }) => <PathCell path={row.original.source} /> },
+    view === "ready"
+      ? { id: "destination", header: "New path", accessorKey: "destination", size: 400, meta: { rawCell: true }, cell: ({ row }) => <PathCell path={row.original.destination ?? ""} compare={row.original.source} /> }
+      : { id: "reason", header: "Reason", accessorKey: "reason", size: 400, meta: { rawCell: true }, cell: ({ row }) => <span className="fix-review__reason">{row.original.reason}</span> },
+  ], [view]);
+  return <>
+    {page.isError ? <Alert color="red" title="Files unavailable" role="alert">
+      <Group gap="sm"><Text size="sm">{page.error.message}</Text><Button variant="default" size="compact-sm" onClick={() => void page.refetch()}>Retry</Button></Group>
+    </Alert> : null}
+    <DenseGrid testId={`fix-review-${view}`} ariaLabel={view === "ready" ? "Files that will be renamed" : "Files left out"} data={page.data?.items ?? []} total={page.data?.total ?? 0}
+      loading={page.isFetching && !page.data} onQueryChange={setExplorer} defaultView={narrow ? "list" : "details"} rowTestId={row => `fix-review-${row.fileId}`}
+      emptyMessage={view === "ready" ? "No files to rename." : "No files are left out."} columns={columns} />
+  </>;
 }
 
 function FilterButton({ pressed, onClick, count, children }: { pressed: boolean; onClick: () => void; count?: number; children: ReactNode }) {
@@ -364,9 +497,20 @@ function RenamePreview({ libraryId, libraryName, scheme, scope: fullScope, autoL
 
 const RUN_DONE = new Set(["succeeded", "failed", "partial", "blocked", "skipped", "interrupted"]);
 
-function RunStatus({ libraryId, runId }: { libraryId: string; runId: string }) {
+const renameJobKey = (libraryId: string) => `core.library.${libraryId}::rename`;
+
+/** The first reasons that the run stored for files that stayed in place. */
+function runReasons(run: JobRun): string[] {
+  try {
+    const reasons = (JSON.parse(run.details ?? "{}") as { reasons?: unknown }).reasons;
+    return Array.isArray(reasons) ? reasons.map(String) : [];
+  } catch { return []; }
+}
+
+/** `detailed` also names the first files that stayed in place. */
+function RunStatus({ libraryId, runId, detailed = false }: { libraryId: string; runId: string; detailed?: boolean }) {
   const client = useQueryClient();
-  const jobKey = `core.library.${libraryId}::rename`;
+  const jobKey = renameJobKey(libraryId);
   const runs = useQuery({
     queryKey: ["jobs", "runs", "file-rename", jobKey],
     queryFn: () => api.jobRuns(`?${new URLSearchParams({ jobKey, page: "1", pageSize: "10", sort: "startedAt", desc: "true" })}`),
@@ -384,15 +528,19 @@ function RunStatus({ libraryId, runId }: { libraryId: string; runId: string }) {
   if (!run || !finished) {
     return <div className="rename-run" role="status" data-testid="rename-run">
       <Loader size={14} aria-hidden="true" />
-      <Text size="sm">{run?.state === "running" ? "Renaming files…" : "Rename queued. Waiting for the job to start…"}</Text>
+      <Text size="sm">{run?.progress ? `Renaming files: ${run.progress.done.toLocaleString()} of ${run.progress.total.toLocaleString()} done` : run?.state === "running" ? "Renaming files…" : "Rename queued. Waiting for the job to start…"}</Text>
       {link}
+      {run?.progress?.total ? <Progress className="rename-run__bar" value={run.progress.done / run.progress.total * 100} size={5} aria-label="Files done" /> : null}
     </div>;
   }
+  const reasons = detailed ? runReasons(run) : [];
   if (run.state === "succeeded") {
     return <div className="rename-run" role="status" data-testid="rename-run"><Text size="sm">Rename finished. {run.outcome ?? ""}</Text>{link}</div>;
   }
   return <Alert color={run.state === "partial" || run.state === "skipped" ? "yellow" : "red"} title={run.state === "partial" ? "Some files were not renamed" : "The rename did not finish"} data-testid="rename-run">
-    <Stack gap={4}><Text size="sm">{run.error ?? run.outcome ?? "No details."}</Text>{link}</Stack>
+    <Stack gap={4}><Text size="sm">{run.error ?? run.outcome ?? "No details."}</Text>
+      {reasons.length ? <ul className="rename-run__reasons">{reasons.slice(0, 5).map((reason, index) => <li key={index}>{reason}</li>)}{reasons.length > 5 ? <li>Open Runs to see more.</li> : null}</ul> : null}
+      {link}</Stack>
   </Alert>;
 }
 

@@ -8,7 +8,7 @@ import { activityEntry, mockActivity } from "./activity-api-mock";
 const apiMock = vi.hoisted(() => ({ activity: vi.fn(), activityTimeline: vi.fn() }));
 vi.mock("../src/api", () => ({ api: apiMock }));
 
-import { AuditView } from "../src/admin/views";
+import { ActivityView, AuditView } from "../src/admin/views";
 
 beforeAll(() => {
   Object.defineProperty(window, "matchMedia", {
@@ -36,11 +36,11 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
-function mount() {
+function mount(view: React.ReactNode = <AuditView />) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <MantineProvider>
-      <QueryClientProvider client={client}><AuditView /></QueryClientProvider>
+      <QueryClientProvider client={client}>{view}</QueryClientProvider>
     </MantineProvider>,
   );
 }
@@ -67,5 +67,18 @@ describe("operations log selected-record inspector", () => {
     expect(within(inspector).queryByRole("tab", { name: "Input" })).toBeNull();
     expect(within(inspector).queryByRole("tab", { name: "Output" })).toBeNull();
     expect(within(inspector).queryByRole("tab", { name: "Timing" })).toBeNull();
+  });
+
+  it.each([
+    ["Audit log", <AuditView />, "Audit inspector panel"],
+    ["Trace", <ActivityView />, "Trace inspector panel"],
+    ["MCP calls", <AuditView typePrefix="dev.tantalar.event" />, "Audit inspector panel"],
+  ] as const)("shows the details column of %s only while a record is open", async (_, view, panel) => {
+    mount(view);
+    const row = await screen.findByRole("row", { name: /^Inspect / });
+    expect(screen.queryByRole("complementary", { name: panel })).toBeNull();
+    fireEvent.click(row);
+    fireEvent.click(within(screen.getByRole("complementary", { name: panel })).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("complementary", { name: panel })).toBeNull();
   });
 });

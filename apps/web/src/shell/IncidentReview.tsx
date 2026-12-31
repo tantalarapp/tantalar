@@ -3,6 +3,7 @@ import { useContext, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Group, Text, VisuallyHidden } from "@mantine/core";
 import { api, type DiagnosticsReport } from "../api";
+import { StatusIndicator } from "../components/StatusIndicator";
 import { CollectionUserContext } from "../admin/DenseGrid";
 import type { ControlArea, ControlChild } from "./ControlSurface";
 import "./incident-review.css";
@@ -242,7 +243,7 @@ export function IncidentRows({ incidents, dismissal, onView }: {
             <time dateTime={incident.occurredAt}>{incidentTime(incident.occurredAt)}</time>
             {incident.subject ? <span className="health-incident-row__subject">{incidentSubject(incident.subject)}</span> : null}
           </div>
-          <div className="health-table__value" role="cell"><span className="health-status health-status--degraded">Incident</span></div>
+          <div className="health-table__value" role="cell"><StatusIndicator tone="warning">Incident</StatusIndicator></div>
           <div className="health-table__action" role="cell">
             <button type="button" aria-label={`View details of ${incidentLabel(incident)}`} onClick={() => onView(incident)}>View details</button>
             {dismissal.enabled ? (

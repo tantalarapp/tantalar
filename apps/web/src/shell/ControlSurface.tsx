@@ -21,6 +21,7 @@ import {
   VisuallyHidden,
 } from "@mantine/core";
 import {
+  IconArrowUpCircleFill,
   IconBoltBadgeAutomatic,
   IconBooksVertical,
   IconGearshape,
@@ -47,7 +48,8 @@ import { LibraryManager } from "../components/LibraryManager";
 import { ImportVerificationSetting } from "../components/ImportVerificationSetting";
 import { LibraryDefaultsSetting } from "../components/LibraryDefaultsSetting";
 import { NotificationsPage } from "../notifications";
-import { AppearanceSettings, IntegrationsSection, McpSettings } from "../pages/SettingsPage";
+import { IntegrationsSection } from "../pages/IntegrationsOverview";
+import { AppearanceSettings, McpSettings } from "../pages/SettingsPage";
 import {
   AcquisitionControl,
   DiscoveryView,
@@ -103,7 +105,7 @@ export {
 
 const IDLE: NavCounts = { running: 0, failed: 0, warnings: 0 };
 
-/** Open work that belongs to a navigation destination. Libraries and Downloads also mark their group. */
+/** Open work that belongs to a navigation destination. Libraries, Downloads and Indexers also mark their group. */
 export function navActivityCounts(activity: NavActivity | undefined, area: ControlArea, child?: ControlChild): NavCounts {
   if (!activity) return IDLE;
   if (area === "media") {
@@ -112,14 +114,20 @@ export function navActivityCounts(activity: NavActivity | undefined, area: Contr
     if (child === "matching") return { ...IDLE, running: matching };
     if (child === undefined) return { ...activity.scans, running: activity.scans.running + matching };
   }
-  if (area === "acquisition" && (child === undefined || child === "downloads")) return activity.downloads;
+  if (area === "overview") return activity.backlogs ?? IDLE;
+  if (area === "acquisition") {
+    const indexers = activity.indexers ?? IDLE;
+    if (child === "downloads") return activity.downloads;
+    if (child === "indexers") return indexers;
+    if (child === undefined) return { ...activity.downloads, warnings: activity.downloads.warnings + indexers.warnings };
+  }
   if (area === "playback") return activity.playback ?? IDLE;
   if (area === "jobs" && child === undefined) return activity.jobs;
   if (area === "system" && (child === undefined || child === "updates")) return activity.updates ?? IDLE;
   return IDLE;
 }
 
-const hasActivity = (counts: NavCounts) => counts.failed + counts.warnings + counts.running > 0;
+const hasActivity = (counts: NavCounts) => counts.failed + counts.warnings + counts.running > 0 || Boolean(counts.update);
 
 /** "1 failed, 2 warnings, 3 running": the most urgent first. Empty when idle. */
 export function navActivityWords(counts: NavCounts): string {
@@ -127,12 +135,13 @@ export function navActivityWords(counts: NavCounts): string {
   if (counts.failed) words.push(`${counts.failed} failed`);
   if (counts.warnings) words.push(`${counts.warnings} ${counts.warnings === 1 ? "warning" : "warnings"}`);
   if (counts.running) words.push(`${counts.running} running`);
+  if (counts.update) words.push("update available");
   return words.join(", ");
 }
 
 /** The most urgent kind: the single cell on the collapsed rail and the mark on a group heading. */
-function urgentKind(counts: NavCounts): "failed" | "warning" | "running" {
-  return counts.failed ? "failed" : counts.warnings ? "warning" : "running";
+function urgentKind(counts: NavCounts): "failed" | "warning" | "running" | "update" {
+  return counts.failed ? "failed" : counts.warnings ? "warning" : counts.running || !counts.update ? "running" : "update";
 }
 
 /** Counts past 99 show as 99+, so three marks keep their width. The row's name has the exact number. */
@@ -142,6 +151,7 @@ const shortCount = (value: number) => value > 99 ? "99+" : String(value);
  * Failures, warnings and running work: each one solid cell, the shape of the
  * header square's lit cell, in the danger, warning or accent colour, and a
  * count. The words are in the row's name and title.
+ * An available update is not work, so it has its own arrow and no count.
  * `urgentOnly` keeps the most urgent kind, for a group heading beside its label.
  */
 function NavActivityMarks({ counts, urgentOnly = false }: { readonly counts: NavCounts; readonly urgentOnly?: boolean }) {
@@ -152,6 +162,7 @@ function NavActivityMarks({ counts, urgentOnly = false }: { readonly counts: Nav
       {show("failed", counts.failed) ? <span className="tantalar-nav-activity__item" data-kind="failed"><i />{shortCount(counts.failed)}</span> : null}
       {show("warning", counts.warnings) ? <span className="tantalar-nav-activity__item" data-kind="warning"><i />{shortCount(counts.warnings)}</span> : null}
       {show("running", counts.running) ? <span className="tantalar-nav-activity__item" data-kind="running"><i />{shortCount(counts.running)}</span> : null}
+      {counts.update && (!urgentOnly || kind === "update") ? <span className="tantalar-nav-activity__item" data-kind="update"><IconArrowUpCircleFill /></span> : null}
     </span>
   );
 }
@@ -160,8 +171,10 @@ function NavActivityMarks({ counts, urgentOnly = false }: { readonly counts: Nav
  * The badge on a group heading. The heading only opens its group, so a link
  * lies over the mark and goes to the issue on the page that has it.
  */
-function NavIssueLink({ area, counts, onOpen }: { readonly area: ControlArea; readonly counts: NavCounts; readonly onOpen: (child: ControlChild) => void }) {
+function NavIssueLink({ area, activity, onOpen }: { readonly area: ControlArea; readonly activity: NavActivity | undefined; readonly onOpen: (child: ControlChild, counts: NavCounts) => void }) {
   const child = area === "media" ? "libraries" : area === "acquisition" ? "downloads" : undefined;
+  // The counts of that page only: the heading can also mark other pages of its group.
+  const counts = navActivityCounts(activity, area, child);
   if (!child || !counts.issue) return null;
   const { issue } = counts;
   const page = childrenFor(area).find((item) => item.value === child)!.label;
@@ -170,7 +183,7 @@ function NavIssueLink({ area, counts, onOpen }: { readonly area: ControlArea; re
   return <a className="tantalar-nav-issue" href={issueHref(area, child, issue)} aria-label={name} title={name} onClick={(event) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    onOpen(child);
+    onOpen(child, counts);
   }} />;
 }
 
@@ -229,7 +242,7 @@ export function ControlNavigation({
               leftSection={(
                 <span className="tantalar-nav-rail-icon">
                   <AreaIcon className="tantalar-nav-icon" fill="currentColor" aria-hidden="true" />
-                  {active ? <span className="tantalar-nav-activity tantalar-nav-activity--rail" data-testid="nav-activity" data-kind={urgentKind(counts)} aria-hidden="true"><i /></span> : null}
+                  {active ? <span className="tantalar-nav-activity tantalar-nav-activity--rail" data-testid="nav-activity" data-kind={urgentKind(counts)} aria-hidden="true">{urgentKind(counts) === "update" ? <IconArrowUpCircleFill /> : <i />}</span> : null}
                 </span>
               )}
               active={area === item.value}
@@ -280,7 +293,9 @@ export function ControlNavigation({
         const expanded = expandedArea === item.value && children.length > 0;
         const Chevron = expanded ? IconChevronDown : IconChevronRight;
         const childrenId = `control-nav-${item.value}-children`;
-        const counts = navActivityCounts(activity, item.value);
+        const areaCounts = navActivityCounts(activity, item.value);
+        // An open group shows the update on its Updates page only.
+        const counts = expanded ? { ...areaCounts, update: false } : areaCounts;
         const active = hasActivity(counts);
         // A group heading shows the most urgent kind only, so its label keeps its width. Its pages
         // show every kind. Every count stays in the name and the title.
@@ -313,7 +328,7 @@ export function ControlNavigation({
                 setExpandedArea((current) => current === item.value ? null : item.value);
               }}
             />
-            {children.length > 0 ? <NavIssueLink area={item.value} counts={counts} onOpen={(nested) => open(item.value, nested, counts)} /> : null}
+            {children.length > 0 ? <NavIssueLink area={item.value} activity={activity} onOpen={(nested, issue) => open(item.value, nested, issue)} /> : null}
             </div>
             {children.length > 0 ? (
               <div className="tantalar-nav-children" id={childrenId} hidden={!expanded}>
@@ -409,7 +424,7 @@ function Integrations({
         <Tabs.Tab value="mcp">MCP</Tabs.Tab>
       </Tabs.List>
       <Tabs.Panel value="overview" pt="md">
-        <IntegrationsSection isAdmin onOpenMcp={() => onChildChange("mcp")} />
+        <IntegrationsSection onOpenMcp={() => onChildChange("mcp")} />
       </Tabs.Panel>
       <Tabs.Panel value="mcp" pt="md">
         <McpSettings onOpenAudit={onOpenAudit} />

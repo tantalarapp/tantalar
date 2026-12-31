@@ -123,3 +123,46 @@ test("problems lead only when there are some, in both themes and widths", async 
   await expect(page).toHaveURL(/#\/admin\/jobs\?issue=run%3Acleanup$/);
   await expect(page.getByRole("listitem", { name: "Recycle-bin cleanup, Movies" })).toBeFocused();
 });
+
+test("a paused indexer and large backlogs stay after a reload, lead to their settings and clear on recovery", async ({ page }, info) => {
+  test.slow();
+  let scheme = "dark";
+  let affected = true;
+  await page.route("**/api/v1/users/*/ui-preferences", route => route.request().method() === "GET" ? route.fulfill({ json: { preferences: { colorScheme: scheme } } }) : route.fulfill({ json: { saved: true } }));
+  await page.route("**/api/v1/system/diagnostics", async route => {
+    const report = await (await route.fetch()).json();
+    return route.fulfill({ json: { ...report, ready: true, missingCapabilities: [], unavailable: [], recentIncidents: [],
+      plugins: report.plugins.map((plugin: object) => ({ ...plugin, state: "healthy" })),
+      transcoder: { ...report.transcoder, ffmpegAvailable: true },
+      capabilities: { indexerMounted: true, downloadClientMounted: true, usenetEngineMounted: true, torrentEngineMounted: true, vpnMounted: true } } });
+  });
+  await page.route("**/api/v1/indexers", route => route.fulfill({ json: { indexers: ["Sample Index", "Second Index with a Much Longer Name"].map((name, i) => ({
+    id: `ix-${i}`, name, protocol: "newznab", baseUrl: "http://indexer.test/api", hasApiKey: true, priority: 1, enabled: true, searchModes: { interactive: true, automatic: true }, categories: [], tags: [],
+    limits: { maxSearchesPerWindow: 0, windowMs: 60_000, retentionDays: 0 },
+    allowance: { remainingHour: 0, remainingDay: 120, reason: affected ? ["hour", "provider"][i] : null, recoverAt: affected ? new Date(Date.now() + (i + 1) * 1_500_000).toISOString() : null },
+  })) } }));
+  await page.route("**/api/v1/acquisition/backlog", route => route.fulfill({ json: { series: affected ? [
+    ["The Morning Desk", 1840], ["Late Harbour Conversations with an Unusually Long Programme Title", 612], ["Quiz of the Day", 305], ["Village Kitchen", 118],
+  ].map(([name, missing], i) => ({ seriesId: `series-${i}`, name, missing, monitorMode: "all" })) : [] } }));
+  await signIn(page);
+  await page.goto("/#/admin");
+  const attention = page.getByTestId("overview-attention");
+  for (scheme of ["dark", "light"]) {
+    await page.reload();
+    await expect(attention).toContainText("Sample Index is paused until");
+    await expect(attention).toContainText("4 series have a large backlog");
+    await expect(page.getByRole("button", { name: /^Overview ?, 1 warning$/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Acquisition ?, .*2 warnings/ })).toBeVisible();
+    await shots(page, info, `indexer-health-${scheme}`);
+  }
+  await page.getByRole("button", { name: "Show 1 more" }).click();
+  await expect(attention.getByRole("link", { name: "Village Kitchen" })).toHaveAttribute("href", "#/admin/media/managed/series/series-3?section=monitoring");
+  await page.goto("/#/admin/system/health");
+  await expect(page.getByRole("table", { name: "Problems" })).toContainText("4 series have a large backlog");
+  await shots(page, info, "indexer-health-system");
+  await page.goto("/#/admin");
+  affected = false;
+  await page.getByRole("button", { name: "Refresh overview" }).click();
+  await expect(page.getByText("4 series have a large backlog")).toHaveCount(0);
+  await expect(page.getByText(/is paused until/)).toHaveCount(0);
+});

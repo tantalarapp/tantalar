@@ -28,7 +28,7 @@
 .local-files .tantalar-grid-table [data-action] {
   position: sticky !important;
   inset-inline-end: 0;
-  background: var(--tantalar-color-surface);
+  background: linear-gradient(var(--grid-row-tint, transparent), var(--grid-row-tint, transparent)), linear-gradient(var(--grid-row-fill, transparent), var(--grid-row-fill, transparent)), var(--tantalar-color-bg);
   z-index: 1;
 }
 /* Counts come from the whole catalog. A wanted title without a file is not an unmatched file. */
@@ -128,16 +128,9 @@
   display: flex; flex-wrap: wrap; align-items: baseline; min-width: 0; white-space: normal;
   gap: calc(var(--tantalar-space-unit, 4px) * 1) calc(var(--tantalar-space-unit, 4px) * 2);
 }
-/* As with quality tags, the border and fill carry the colour and the text keeps the theme colour. */
 .release-eligibility__state { white-space: nowrap; }
-.release-eligibility__state[data-accepted="true"] {
-  border-color: color-mix(in srgb, var(--tantalar-color-success, #4fd394) 60%, var(--tantalar-color-border, #2d3039));
-  background: color-mix(in srgb, var(--tantalar-color-success, #4fd394) 14%, var(--tantalar-color-surface-raised, #1f222b));
-}
-.release-eligibility__state[data-accepted="false"] {
-  border-color: color-mix(in srgb, var(--tantalar-color-danger, #ff6f6a) 60%, var(--tantalar-color-border, #2d3039));
-  background: color-mix(in srgb, var(--tantalar-color-danger, #ff6f6a) 14%, var(--tantalar-color-surface-raised, #1f222b));
-}
+.release-eligibility__state[data-accepted="true"] { --tag-hue: var(--tag-success); }
+.release-eligibility__state[data-accepted="false"] { --tag-hue: var(--tag-danger); }
 .release-eligibility ul { flex: 1 1 9rem; min-width: 0; margin: 0; padding: 0; list-style: none; color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: 0.8125rem; line-height: 1.4; }
 .release-eligibility li { display: inline; }
 .release-eligibility li + li::before { content: " · "; }
@@ -159,16 +152,7 @@
   gap: var(--match-u) calc(var(--match-u) * 4); margin-block: 0;
 }
 
-/* Suspected duplicates: a quiet warning tag on the file name, and a two-sided comparison before any removal. */
-.local-file-name__duplicate {
-  font-size: 0.75rem;
-  font-weight: 400;
-  line-height: 1.5;
-  padding: 0 calc(var(--tantalar-space-unit, 4px) * 1.5);
-  border: 1px solid color-mix(in srgb, var(--tantalar-color-warning) 40%, var(--tantalar-color-border));
-  border-radius: var(--tantalar-radius-sm, 4px);
-  color: var(--tantalar-color-warning);
-}
+/* Suspected duplicates: a two-sided comparison before any removal. */
 .local-file-actions { display: flex; flex-wrap: wrap; gap: var(--tantalar-space-unit, 4px); }
 /* The comparison sits in a side pane or inside one search result, so it follows its own width, not the screen. */
 .duplicate-compare { --dup-u: var(--tantalar-space-unit, 4px); min-width: 0; container-type: inline-size; }

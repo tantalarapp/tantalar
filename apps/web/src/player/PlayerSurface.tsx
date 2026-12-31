@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { IconPlayFill, IconPauseFill, IconSpeakerSlash, IconSpeakerWave2, IconArrowUpLeftAndArrowDownRight, IconArrowDownRightAndArrowUpLeft, Icon10ArrowTriangleheadCounterclockwise, Icon10ArrowTriangleheadClockwise, IconAirplayvideo, IconBackwardEndFill, IconForwardEndFill } from "symbols-react";
-import { PlayerInfo, PlayerSettingsMenu, SubtitleMenu, type PlayerSetting, type SubtitleMenuProps } from "./PlayerPanels";
+import { PlayerInfo, PlayerSettingsMenu, SubtitleMenu, type InfoRow, type PlayerSetting, type SubtitleMenuProps } from "./PlayerPanels";
 import { PlayerFailure, PlayerWaiting, type PlaybackFailure } from "./PlayerStatus";
 import {
   clampPreviewLeft,
@@ -95,10 +95,10 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
   getSeekPosition?: () => number;
   seekDisabled?: boolean;
   settings: readonly PlayerSetting[];
-  info: readonly { label: string; value: string }[];
+  info: readonly InfoRow[];
   reason: string;
   /** Live figures for the info panel. */
-  stats?: () => readonly { label: string; value: string }[];
+  stats?: () => readonly InfoRow[];
   /** The captions menu. onToggle serves the C shortcut. */
   subtitles?: SubtitleMenuProps & { onToggle?: () => void };
   autoplay?: { checked: boolean; onChange: (value: boolean) => void };

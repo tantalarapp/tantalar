@@ -11,7 +11,7 @@
 import { relative, sep } from "node:path";
 import type { Kysely } from "kysely";
 import type { Db } from "@tantalar/db";
-import { seriesOfItemKey, type VideoCodecName } from "@tantalar/contracts";
+import { seriesOfItemKey, type FileVideoCodecName } from "@tantalar/contracts";
 import { remuxField } from "./file-sources.js";
 import { videoCodecsOf } from "./media-probe.js";
 import { catalogIdentity, SEASON_FOLDER } from "./catalog-identification.js";
@@ -282,7 +282,7 @@ export function seriesRow<T extends Item>(group: SeriesGroup<T>): Record<string,
     ...(poster ? { artworkUrl: poster } : {}),
     ...(backdrop ? { backdropUrl: backdrop } : {}),
     episodeCount: episodes.length,
-    ...videoCodecsOf(files.map(file => file.videoCodec as VideoCodecName | undefined)),
+    ...videoCodecsOf(files.map(file => file.videoCodec as FileVideoCodecName | undefined)),
     ...remuxField(files.some(file => file.bluRayRemux === true)),
     ...(tracked ? { watched: watchedCount === active.length, watchedCount } : {}),
   };

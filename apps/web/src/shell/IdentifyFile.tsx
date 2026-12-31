@@ -10,6 +10,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Group, NativeSelect, Stack, Text, TextInput } from "@mantine/core";
+import { nextFreeSpecial } from "@tantalar/contracts";
 import { refreshMatches } from "./catalog-rematch";
 import { api, type ManagedMediaDetail, type ManagedMediaItem, type MediaSearchCandidate, type MovieCopyConflict } from "../api";
 import { MediaArtwork } from "../components/MovieMetadata";
@@ -138,15 +139,7 @@ export function takenEpisodes(detail: { readonly item: { readonly episodes: Read
   return [...detail.item.episodes.map(episode => episode.episodeKey), ...detail.files.map(file => file.itemKey.split(":")[1] ?? "")];
 }
 
-/** The special after the last listed or matched special, so a new local special never takes a number in use. */
-export function nextFreeSpecial(taken: Iterable<string>): string {
-  let last = 0;
-  for (const key of taken) {
-    const special = /^S0+E(\d+)(?:-?E(\d+))?$/i.exec(key);
-    if (special) last = Math.max(last, Number(special[1]), Number(special[2] ?? 0));
-  }
-  return `S00E${String(last + 1).padStart(2, "0")}`;
-}
+export { nextFreeSpecial };
 
 /** Listed specials without a file, then the next free number. The person chooses: nothing is selected for them. */
 export function specialChoices(detail: Pick<ManagedMediaDetail, "files"> & { readonly item: { readonly episodes: ManagedMediaDetail["item"]["episodes"] } }, includeMatched = false): Array<{ value: string; label: string }> {

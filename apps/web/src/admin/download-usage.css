@@ -108,12 +108,12 @@
 .tantalar-download-usage__table th,
 .tantalar-download-usage__table td {
   padding: calc(var(--tantalar-space-unit, 4px) * 1.5) calc(var(--tantalar-space-unit, 4px) * 4) calc(var(--tantalar-space-unit, 4px) * 1.5) 0;
-  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
   text-align: end;
   white-space: nowrap;
 }
 
 .tantalar-download-usage__table th:first-child {
+  padding-inline-start: calc(var(--tantalar-space-unit, 4px) * 2);
   text-align: start;
 }
 
@@ -130,14 +130,18 @@
   font-weight: 400;
 }
 
+/* The totals close the table with a stronger fill than the stripes. */
+.tantalar-download-usage__table tfoot tr {
+  background: var(--tantalar-row-hover);
+}
+
 .tantalar-download-usage__table tfoot th,
 .tantalar-download-usage__table tfoot td {
-  border-bottom: 0;
   font-weight: 500;
 }
 
 .tantalar-download-usage__table tr > :last-child {
-  padding-inline-end: 0;
+  padding-inline-end: calc(var(--tantalar-space-unit, 4px) * 2);
   font-weight: 500;
 }
 

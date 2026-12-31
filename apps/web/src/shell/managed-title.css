@@ -53,6 +53,8 @@
   text-wrap: balance;
 }
 .manage-hero__facts { font-variant-numeric: tabular-nums; }
+/* Red text on the same surface as the other buttons, so it reads over any backdrop. */
+.managed-remove.mantine-Button-root:not(:disabled) { color: var(--tantalar-color-danger); }
 .manage-hero__tags { display: flex; flex-wrap: wrap; gap: calc(var(--u) * 2); }
 
 .manage-review {
@@ -93,7 +95,10 @@
 .manage-nav__link[aria-current] { background: var(--tantalar-color-surface-raised, #1f222b); color: var(--tantalar-color-text, #f2f4ee); font-weight: 600; }
 .manage-nav__link:focus-visible { outline: 2px solid var(--tantalar-color-primary); outline-offset: 2px; }
 
-.manage-content { min-width: 0; display: grid; gap: calc(var(--u) * 8); }
+.manage-content, .manage-overview { min-width: 0; display: grid; gap: calc(var(--u) * 8); }
+.manage-content [hidden] { display: none; }
+/* The first load of a list keeps the height of the screen. The heading can then go to the top and stay there when the rows arrive. */
+.manage-section[data-loading] { min-height: 100vh; }
 .manage-section {
   min-width: 0;
   display: grid;
@@ -101,7 +106,7 @@
   align-content: start;
   scroll-margin-top: calc(var(--app-shell-header-offset, 64px) + var(--u) * 4);
 }
-.manage-section + .manage-section, .manage-savebar + .manage-section {
+.manage-overview > .manage-section + .manage-section, .manage-savebar + .manage-section {
   padding-top: calc(var(--u) * 8);
   border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
@@ -113,6 +118,7 @@
   gap: calc(var(--u) * 4);
   max-width: 48rem;
 }
+.manage-fields select { text-overflow: ellipsis; }
 .manage-fields__wide { grid-column: 1 / -1; }
 .manage-match { grid-template-columns: minmax(0, 1fr); }
 .manage-match__path { overflow-wrap: anywhere; }
@@ -180,24 +186,16 @@
 }
 :root[data-mantine-color-scheme="light"] .manage-savebar[data-dirty] { box-shadow: 0 8px 24px rgb(16 18 26 / 12%); }
 
-/* One set of columns for all rows, so the file names start on one line whatever tags a file has. */
-.manage-files { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; column-gap: calc(var(--u) * 3); margin: 0; padding: 0; list-style: none; }
-.manage-files > div {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-  align-items: center;
-  padding-block: calc(var(--u) * 3);
-  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
-  font-size: 0.875rem;
-}
-.manage-files > div > :not(.manage-files__name) { justify-self: start; }
-/* The move button keeps the last column, also in a row without a version tag. */
-.manage-files > div > button { grid-column: -2 / -1; }
-.manage-files__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.manage-files__library { color: var(--tantalar-color-text-dimmed, #a3a8b3); font-variant-numeric: tabular-nums; }
+/* A long file name wraps, so the whole name shows and the next columns keep their place. */
+.manage-files__name { white-space: normal; overflow-wrap: anywhere; }
+.tantalar-managed-file.manage-files__name:focus-visible { outline-offset: -2px; border-radius: 4px; }
+#manage-files-heading:focus { outline: none; }
+/* Equal digits keep the dates and running times of the episode rows in line. */
+/* A film icon stands in for a missing preview. Its text stays as the accessible name. */
+#manage-episodes .tantalar-movie-artwork [role="img"] { align-content: center; font-size: 0; }
+#manage-episodes .tantalar-artwork-icon { display: block; width: 20px; height: 20px; opacity: 0.6; }
 
-.manage-section--danger .mantine-Title-root { color: var(--tantalar-color-text, #f2f4ee); }
+#manage-files, #manage-episodes { font-variant-numeric: tabular-nums; }
 
 @media (max-width: 64em) {
   .manage-layout { grid-template-columns: minmax(0, 1fr); gap: calc(var(--u) * 4); }
@@ -213,16 +211,22 @@
     scrollbar-width: none;
   }
   .manage-nav__link { flex: 0 0 auto; }
+  /* The links cover the top of the page here, so a section stops below them. */
+  .manage-section { scroll-margin-top: calc(var(--app-shell-header-offset, 64px) + 2.25rem + var(--u) * 7); }
+}
+/* Also on tablets, where the side menu makes the card about as narrow as on a phone. */
+@media (max-width: 56em) {
+  /* The poster and the title share the first row. The rest uses the full width of the card below them. */
+  .manage-hero { grid-template-columns: clamp(4.5rem, 23vw, 5.5rem) minmax(0, 1fr); gap: calc(var(--u) * 2) calc(var(--u) * 4); padding: calc(var(--u) * 4); align-items: start; }
+  .manage-hero__copy { display: contents; }
+  .manage-hero__copy > :not(.manage-hero__title) { grid-column: 1 / -1; }
+  .manage-hero__poster { margin-bottom: calc(var(--u) * 2); }
+  .manage-hero__actions.mantine-Group-root { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .manage-hero__title.mantine-Title-root { font-size: 1.375rem; }
 }
 @media (max-width: 40em) {
-  .manage-hero { grid-template-columns: 5.5rem minmax(0, 1fr); gap: calc(var(--u) * 4); padding: calc(var(--u) * 4); align-items: start; }
-  .manage-hero__title.mantine-Title-root { font-size: 1.375rem; }
   .manage-fields, .manage-artwork { grid-template-columns: minmax(0, 1fr); }
   .manage-artwork__slot[data-variant="poster"] .manage-artwork__frame { max-width: 12rem; }
-  /* The tags get their own line, so the file name keeps the full width. */
-  .manage-files { grid-template-columns: minmax(0, 1fr); }
-  .manage-files > div { row-gap: calc(var(--u) * 1); }
-  .manage-files > div > button { grid-column: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .manage-nav__link, .manage-artwork__frame { transition: none; }

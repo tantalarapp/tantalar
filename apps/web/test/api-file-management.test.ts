@@ -11,7 +11,7 @@ function stubFetch(body: unknown) {
 
 describe("file management API", () => {
   it("reads file issues with only the filters that are set", async () => {
-    const fetchMock = stubFetch({ items: [], total: 0, counts: { duplicate: 0, misplaced: 0, name: 0 } });
+    const fetchMock = stubFetch({ items: [], total: 0, fixable: 0, counts: { duplicate: 0, misplaced: 0, name: 0 } });
     await api.fileIssues({ libraryId: "lib 1", scheme: "default", page: 2, pageSize: 25 });
     await api.fileIssues({ libraryId: "lib", scheme: "plex", page: 1, pageSize: 50, search: "Harbour", sort: "destination", dir: "desc", issue: "duplicate", duplicateGroup: "abc123" });
     expect(fetchMock.mock.calls[0]![0]).toBe("/api/v1/jobs/file-issues?libraryId=lib+1&scheme=default&page=2&pageSize=25");

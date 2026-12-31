@@ -11,7 +11,7 @@
  * New in your library recommends a title the viewer has finished. All input comes from
  * the viewer's authorized browse result. No request leaves the server.
  */
-import type { VideoCodecName } from "@tantalar/contracts";
+import type { FileVideoCodecName } from "@tantalar/contracts";
 import type { Kysely } from "kysely";
 import type { Db } from "@tantalar/db";
 import { remuxField } from "./file-sources.js";
@@ -34,7 +34,7 @@ export interface DiscoveryDeps {
   readonly seriesFiles?: (fileIds: readonly string[]) => Promise<ReadonlyMap<string, SeriesFile>>;
   readonly importedAt?: (fileIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
   /** The known video formats of catalog files. */
-  readonly videoCodecs?: (fileIds: readonly string[]) => Promise<ReadonlyMap<string, VideoCodecName>>;
+  readonly videoCodecs?: (fileIds: readonly string[]) => Promise<ReadonlyMap<string, FileVideoCodecName>>;
   /** The catalog files that come from a Blu-ray remux. */
   readonly bluRayRemuxes?: (fileIds: readonly string[]) => Promise<ReadonlySet<string>>;
   readonly enrichItems?: (items: Row[], versionBadgeItemKeys?: ReadonlySet<string>, options?: { includeEpisodes?: boolean }) => Promise<Array<Record<string, unknown>>>;
@@ -113,7 +113,7 @@ export async function libraryTitles(rows: readonly Row[], seriesFiles?: Discover
 export const representative = (title: Title) => title.kind === "series"
   ? title.members.find(row => MANAGED.test(row.itemKey)) ?? title.members[0]!
   : title.members[0]!;
-export function titleCard(title: Title, enriched: Record<string, unknown>, codecs?: ReadonlyMap<string, VideoCodecName>, remuxes?: ReadonlySet<string>): Record<string, unknown> {
+export function titleCard(title: Title, enriched: Record<string, unknown>, codecs?: ReadonlyMap<string, FileVideoCodecName>, remuxes?: ReadonlySet<string>): Record<string, unknown> {
   const { videoCodec, bluRayRemux, ...plain } = enriched;
   // The format and the source of one file do not describe a show, or a film with more files.
   const row = title.kind === "movie" && title.members.length === 1 ? enriched

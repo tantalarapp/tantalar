@@ -578,6 +578,7 @@ export async function searchSite(target: SiteTarget, query: SiteQuery, fetchPage
       answered++;
       for (const release of found) if (!releases.has(release.guid)) releases.set(release.guid, release);
     } catch (error) {
+      if (error instanceof IndexerError && error.code === "rate_limited") throw error;
       failure ??= error;
     }
   }

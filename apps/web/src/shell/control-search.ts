@@ -8,7 +8,7 @@ const terms: Record<string, string> = {
   "media/matching": "unmatched identify match files issues rename",
   "media/libraries": "library folders scan paths",
   "media/metadata": "tmdb provider language key",
-  "acquisition/indexers": "providers newznab torznab torrent site file cardigann interactive automatic search categories",
+  "acquisition/indexers": "providers newznab torznab torrent site file cardigann interactive automatic search categories request limits allowance pause",
   "acquisition/usenet": "nzb nntp news servers",
   "acquisition/vpn": "wireguard tunnel connection",
   "acquisition/downloads": "queue import history",
