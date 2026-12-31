@@ -14,7 +14,7 @@ vi.mock("../src/api", () => ({ api: {
   diagnostics: vi.fn(), storageCheck: vi.fn(), profileAlbum: vi.fn().mockResolvedValue({ canManage: true, pictures: [], hiddenDefaults: [] }),
   backupSettings: vi.fn().mockResolvedValue({ supported: true, pendingImport: false }),
   usenetConfiguration: vi.fn(), configureUsenet: vi.fn(), testUsenetServer: vi.fn(), torrentStatus: vi.fn(), configureTorrent: vi.fn(),
-  indexers: vi.fn(), createIndexer: vi.fn(), testIndexer: vi.fn(),
+  indexers: vi.fn(), createIndexer: vi.fn(), readSiteFile: vi.fn(), testIndexer: vi.fn(),
   uiPreferences: vi.fn(), saveUiPreferences: vi.fn(), themes: vi.fn(), saveTheme: vi.fn(),
 } }));
 const mock = vi.mocked(api);
@@ -121,7 +121,12 @@ describe("Guided setup", () => {
   it("finishes Control-only setup with optional steps skipped and no metadata search or key", async () => {
     const { onFinished } = renderSetup();
     await heading("How you watch");
-    expect(screen.getByRole("radio", { name: /^Another app/ }).getAttribute("aria-checked")).toBe("true");
+    // Pending experience step does not pre-select "Another app" before a choice is made.
+    expect(screen.getByRole("radio", { name: /^Another app/ }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("radio", { name: /^Tantalar in this browser/ }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: /^Another app/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled")).toBe(false));
     click("Continue");
     await heading("Libraries");
     click("Skip for now");
@@ -383,5 +388,48 @@ describe("database storage on Review", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check database storage again" }));
     expect(await within(database()).findByText(/The database check did not finish/)).toBeTruthy();
     expect(finishButton().disabled).toBe(false);
+  });
+});
+
+describe("first setup torrent site file", () => {
+  it("reads a Cardigann site file and saves it as a torrent indexer during setup", async () => {
+    state.steps.experience = { status: "done" };
+    state.steps.libraries = { status: "done" };
+    state.currentStep = "acquisition";
+    state.acquisitionMode = "torrent";
+    mock.torrentStatus.mockResolvedValue({ downloadRootsConfigured: true, downloadRoots: ["/downloads/torrents"] });
+    mock.indexers.mockResolvedValue({ indexers: [] });
+    mock.readSiteFile.mockResolvedValue({
+      site: {
+        name: "Public Archive",
+        links: ["https://archive.example.com"],
+        browserCheck: false,
+        settings: [{ name: "sort", label: "Sort order", type: "text", default: "seeders" }],
+      },
+    });
+    mock.createIndexer.mockResolvedValue({
+      indexer: { id: "idx-site", name: "Public Archive", protocol: "site", baseUrl: "https://archive.example.com", enabled: true },
+    });
+    mock.testIndexer.mockResolvedValue({ ok: true });
+
+    renderSetup();
+    await heading("Downloads");
+    fireEvent.click(await screen.findByRole("button", { name: "Site file (.yml)" }));
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"][accept=".yml,.yaml"]')!;
+    const siteFile = new File(["id: public-archive\nname: Public Archive\n"], "public-archive.yml", { type: "text/yaml" });
+    Object.defineProperty(siteFile, "text", { value: async () => "id: public-archive\nname: Public Archive\n" });
+    fireEvent.change(fileInput, { target: { files: [siteFile] } });
+
+    await waitFor(() => expect(mock.readSiteFile).toHaveBeenCalledWith("id: public-archive\nname: Public Archive\n"));
+    expect(await screen.findByDisplayValue("Public Archive")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save and test indexer" }));
+    await waitFor(() => expect(mock.createIndexer).toHaveBeenCalledWith(expect.objectContaining({
+      name: "Public Archive",
+      protocol: "site",
+      baseUrl: "https://archive.example.com",
+      siteFile: "id: public-archive\nname: Public Archive\n",
+      enabled: true,
+    })));
+    expect(await screen.findByText("Public Archive saved. Public Archive responded.")).toBeTruthy();
   });
 });

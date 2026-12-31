@@ -93,6 +93,8 @@ export interface MovieNode extends BaseNode {
   type: "Movie";
   itemKey: string;
   year?: number;
+  /** True when the catalog entry has not been matched to a metadata title yet. */
+  unmatched?: boolean;
 }
 export interface SeriesNode extends BaseNode {
   type: "Series";
@@ -202,6 +204,7 @@ export async function buildStructure(
             type: "Movie", id: movieId, name: identity.title || "Untitled", itemKey: record.itemKey,
             files: [], dateCreated: record.importedAt, artwork: {},
             ...(identity.year !== undefined ? { year: identity.year } : {}),
+            ...(record.itemKey.startsWith("existing:") ? { unmatched: true } : {}),
           };
           byId.set(movieId, movie);
         }

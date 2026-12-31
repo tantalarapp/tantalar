@@ -173,6 +173,15 @@ export function registerStreamRoutes(app: FastifyInstance, context: JellyfinRout
     return file?.isFile() && file.size > 0 ? real : null;
   };
 
+  /** Map a requested bitrate ceiling (kbps) onto a matching height tier when no explicit MaxHeight is given. */
+  const heightForBitrateKbps = (kbps: number): number | undefined => {
+    if (kbps <= 1_000) return 360;
+    if (kbps <= 2_000) return 480;
+    if (kbps <= 4_000) return 720;
+    if (kbps <= 8_000) return 1080;
+    return undefined;
+  };
+
   /** Reuse the caller's live HLS session for this file, or open and start one. */
   const hlsSession = async (
     user: JellyfinUser,
@@ -183,8 +192,11 @@ export function registerStreamRoutes(app: FastifyInstance, context: JellyfinRout
     client: string,
     network: "local" | "remote",
     audioStreamIndex: number | undefined,
+    quality?: { maxBitrateKbps?: number; maxHeight?: number },
   ): Promise<PlaySession | { status: number; error: string }> => {
     const startPositionMs = startTicks && startTicks > 0 ? Math.floor(startTicks / 10_000) : 0;
+    const maxBitrateKbps = quality?.maxBitrateKbps;
+    const maxHeight = quality?.maxHeight ?? (maxBitrateKbps !== undefined ? heightForBitrateKbps(maxBitrateKbps) : undefined);
     const existing = playSessions.get(user.userId, playSessionId);
     if (existing) {
       const state = await serving.invoke("session-state", { sessionId: existing.servingSessionId }).catch(() => null) as
@@ -192,6 +204,7 @@ export function registerStreamRoutes(app: FastifyInstance, context: JellyfinRout
       // A worker that finished the whole stream has exited; its output still serves the session.
       // A session on the full timeline starts its worker with the first segment.
       if (existing.mode === "hls" && existing.fileId === target.file.fileId && existing.audioStreamIndex === audioStreamIndex
+        && existing.maxHeight === maxHeight && existing.maxBitrateKbps === maxBitrateKbps
         && state && !state.closed && state.userId === user.userId
         && (existing.timeline || ((state.workerAlive || state.transcodeComplete) && (existing.streamOffsetMs ?? 0) === startPositionMs))) {
         return existing;
@@ -201,9 +214,18 @@ export function registerStreamRoutes(app: FastifyInstance, context: JellyfinRout
         await serving.invoke("close-session", { sessionId: existing.servingSessionId, reason: "client_restart" }).catch(() => undefined);
       }
     }
-    let opened: { sessionId?: string; streamOffsetMs?: number; segmentMs?: number; durationMs?: number };
+    let opened: { sessionId?: string; streamOffsetMs?: number; segmentMs?: number; durationMs?: number; maxBitrateKbps?: number; maxHeight?: number };
     try {
       await deps.source.prepareProbe?.(target.file.fileId);
+      const capabilities = maxHeight !== undefined || maxBitrateKbps !== undefined
+        ? {
+            canPlayContainers: [] as string[],
+            canPlayVideo: ["h264"],
+            canPlayAudio: ["aac"],
+            ...(maxHeight !== undefined ? { maxVideoHeight: maxHeight } : {}),
+            ...(maxBitrateKbps !== undefined ? { maxBitrateKbps } : {}),
+          }
+        : undefined;
       opened = await serving.invoke("open-session", {
         userId: user.userId,
         fileId: target.file.fileId,
@@ -212,6 +234,7 @@ export function registerStreamRoutes(app: FastifyInstance, context: JellyfinRout
         client,
         network,
         fullTimeline: true,
+        ...(capabilities ? { capabilities } : {}),
         ...(audioStreamIndex !== undefined ? { audioStreamIndex } : {}),
         ...(startPositionMs > 0 ? { startPositionMs } : {}),
       }) as typeof opened;
@@ -222,6 +245,8 @@ export function registerStreamRoutes(app: FastifyInstance, context: JellyfinRout
     const base: PlaySession = {
       userId: user.userId, playSessionId, itemId: target.node.id, fileId: target.file.fileId, servingSessionId, mode: "hls",
       ...(audioStreamIndex !== undefined ? { audioStreamIndex } : {}),
+      ...(maxHeight !== undefined ? { maxHeight } : {}),
+      ...(maxBitrateKbps !== undefined ? { maxBitrateKbps } : {}),
     };
     if (opened.segmentMs && opened.durationMs) {
       const session: PlaySession = { ...base, timeline: newTimeline(opened.segmentMs, opened.durationMs) };
@@ -261,15 +286,21 @@ export function registerStreamRoutes(app: FastifyInstance, context: JellyfinRout
     const playSessionId = validPlaySessionId(presented) ? presented : newPlaySessionId();
     const startTicks = Number(queryParam(request, "StartTimeTicks"));
     const audio = queryParam(request, "AudioStreamIndex");
+    const rawBitrate = Number(queryParam(request, "VideoBitrate") ?? queryParam(request, "MaxStreamingBitrate"));
+    const maxBitrateKbps = Number.isFinite(rawBitrate) && rawBitrate > 0 ? Math.max(250, Math.floor(rawBitrate / 1000)) : undefined;
+    const rawHeight = Number(queryParam(request, "MaxHeight") ?? queryParam(request, "Height"));
+    const maxHeight = Number.isFinite(rawHeight) && rawHeight >= 144 ? Math.min(4320, Math.floor(rawHeight)) : undefined;
     const session = await hlsSession(found.user, found.serving, found.target, playSessionId,
       Number.isFinite(startTicks) ? startTicks : undefined, found.user.auth.client ?? appName, context.network(request),
-      /^\d{1,4}$/.test(audio ?? "") ? Number(audio) : undefined);
+      /^\d{1,4}$/.test(audio ?? "") ? Number(audio) : undefined,
+      maxBitrateKbps !== undefined || maxHeight !== undefined ? { maxBitrateKbps, maxHeight } : undefined);
     if ("status" in session) return reply.code(session.status).send({ error: session.error });
     if (kind === "main") return sendMediaPlaylist(reply, session, found.user);
+    const bandwidth = session.maxBitrateKbps ? Math.min(2_700_000, session.maxBitrateKbps * 1000) : 2_700_000;
     const lines = [
       "#EXTM3U",
       "#EXT-X-VERSION:3",
-      "#EXT-X-STREAM-INF:BANDWIDTH=2700000,CODECS=\"avc1.640028,mp4a.40.2\"",
+      `#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth},CODECS="avc1.640028,mp4a.40.2"`,
       `/Videos/${session.itemId}/hls/${session.playSessionId}/playlist.m3u8${tokenQuery(found.user)}`,
     ];
     return reply.header("content-type", HLS_CONTENT_TYPE).header("cache-control", "no-store").send(`${lines.join("\n")}\n`);

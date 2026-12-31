@@ -12,6 +12,7 @@ import { constants } from "node:fs";
 import { access, copyFile, lstat, mkdtemp, open, readFile, readdir, realpath, rm, stat, statfs } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import Database from "better-sqlite3";
+import { isContainerInstall } from "./update-installer.js";
 
 export type StorageStatus = "ok" | "warning" | "error";
 export interface StorageIssue { code: string; message: string; remedy: string }
@@ -51,9 +52,14 @@ const LINUX_FS_MAGIC = new Map<number, string>([
   [0x6969, "nfs"], [0xff534d42, "cifs"], [0xfe534d42, "smb3"], [0x517b, "smbfs"], [0x01021997, "9p"], [0x65735546, "fuse"],
 ]);
 
-const KEEP_FILES = "Tantalar did not change any file. Stop all Tantalar containers and copy the database and its -wal and -shm files to a safe folder before you change anything.";
-const SIDECAR_REMEDY = `${KEEP_FILES} Then find the original database file and put it beside its journal files. If this is a new install with leftover files, move the leftover files away.`;
-const FOREIGN_WAL_REMEDY = `${KEEP_FILES} Then find the -wal file that belongs to this database, or restore the database from a backup.`;
+const keepFilesRemedy = (env: NodeJS.ProcessEnv = process.env): string =>
+  isContainerInstall(env)
+    ? "Tantalar did not change any file. Stop all Tantalar containers and copy the database and its -wal and -shm files to a safe folder before you change anything."
+    : "Tantalar did not change any file. Stop Tantalar and copy the database and its -wal and -shm files to a safe folder before you change anything.";
+const sidecarRemedy = () =>
+  `${keepFilesRemedy()} Then find the original database file and put it beside its journal files. If this is a new install with leftover files, move the leftover files away.`;
+const foreignWalRemedy = () =>
+  `${keepFilesRemedy()} Then find the -wal file that belongs to this database, or restore the database from a backup.`;
 const PERMISSION_REMEDY = "Give the Tantalar user read and write permission on the database files (for Docker, check PUID and PGID).";
 
 class Report {
@@ -314,7 +320,7 @@ async function inspect(sqlitePath: string, live: boolean): Promise<Inspection | 
       report.error("sqlite_missing", "The database file is missing.", "Check that the database folder is mounted, and that database.sqlite.path names the live database. Then restart Tantalar.");
     }
     if (hasSidecar) {
-      report.error("sqlite_orphan_sidecar", "The database file is missing, but its journal files are present. The database is probably on another disk or path.", SIDECAR_REMEDY);
+      report.error("sqlite_orphan_sidecar", "The database file is missing, but its journal files are present. The database is probably on another disk or path.", sidecarRemedy());
     }
     checkFreeSpace(report, 0);
     return { report, realDb: dbPath, walSize, journalSize, existing: false };
@@ -325,7 +331,7 @@ async function inspect(sqlitePath: string, live: boolean): Promise<Inspection | 
   if (db.size === 0) {
     // SQLite deletes a -wal file beside an empty database, and replays a journal onto it.
     if (walSize > 0 || journalSize > 0) {
-      report.error("sqlite_orphan_sidecar", "The database file is empty, but its journal files hold data. SQLite would discard or misapply that data.", SIDECAR_REMEDY);
+      report.error("sqlite_orphan_sidecar", "The database file is empty, but its journal files hold data. SQLite would discard or misapply that data.", sidecarRemedy());
     }
     checkFreeSpace(report, 0);
     return { report, realDb: dbPath, walSize, journalSize, existing: false };
@@ -333,7 +339,7 @@ async function inspect(sqlitePath: string, live: boolean): Promise<Inspection | 
 
   const header = await readBytes(dbPath, 100).catch(() => null);
   if (!header || header.length < 100 || !header.subarray(0, 16).equals(SQLITE_MAGIC) || ![1, 2].includes(header[18]!) || ![1, 2].includes(header[19]!)) {
-    report.error("sqlite_not_database", "The database file is not a valid SQLite database.", `${KEEP_FILES} Then restore the database from a backup.`);
+    report.error("sqlite_not_database", "The database file is not a valid SQLite database.", `${keepFilesRemedy()} Then restore the database from a backup.`);
     return report;
   }
   const rawPageSize = header.readUInt16BE(16);
@@ -344,11 +350,11 @@ async function inspect(sqlitePath: string, live: boolean): Promise<Inspection | 
     const wal = await readBytes(dbPath + "-wal", 32).catch(() => null);
     if (!wal || wal.length < 32 || !WAL_MAGIC.has(wal.readUInt32BE(0)) || wal.readUInt32BE(4) !== WAL_VERSION) {
       report.error("sqlite_wal_invalid", "The database -wal file is not a valid SQLite write-ahead log. SQLite cannot read it and would overwrite it.",
-        `${KEEP_FILES} If a matching -wal file exists, put it beside the database. Otherwise move this -wal file to the safe folder and start Tantalar again.`);
+        `${keepFilesRemedy()} If a matching -wal file exists, put it beside the database. Otherwise move this -wal file to the safe folder and start Tantalar again.`);
     } else if (walSize > 32 && wal.readUInt32BE(8) !== pageSize) {
-      report.error("sqlite_wal_mismatch", "The database -wal file belongs to a different database: its page size does not match.", FOREIGN_WAL_REMEDY);
+      report.error("sqlite_wal_mismatch", "The database -wal file belongs to a different database: its page size does not match.", foreignWalRemedy());
     } else if (walSize > 32 && !walMode) {
-      report.error("sqlite_wal_mismatch", "A -wal file with data is beside a database that is not in write-ahead mode. The -wal file is probably from another copy of the database.", FOREIGN_WAL_REMEDY);
+      report.error("sqlite_wal_mismatch", "A -wal file with data is beside a database that is not in write-ahead mode. The -wal file is probably from another copy of the database.", foreignWalRemedy());
     }
   }
   if (live && !walMode) {
@@ -415,7 +421,7 @@ export async function preflightSqlite(sqlitePath: string): Promise<StorageCheckR
         journalData
           ? "The database failed the SQLite integrity check with its journal files applied. The -wal or -journal file may belong to another copy of the database."
           : "The database failed the SQLite integrity check.",
-        `${KEEP_FILES} Then restore the database from a backup, or put the matching journal files beside it. To apply a pending configuration import instead, move the damaged files away first.`);
+        `${keepFilesRemedy()} Then restore the database from a backup, or put the matching journal files beside it. To apply a pending configuration import instead, move the damaged files away first.`);
     }
   } catch {
     report.error("storage_check_failed", "Tantalar could not make a temporary copy of the database to check it.",

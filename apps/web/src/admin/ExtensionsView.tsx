@@ -42,7 +42,7 @@ function pluginDisplayName(id: string): string {
   const slug = id.split(".plugin.").at(-1) ?? id;
   const names: Record<string, string> = {
     "indexer-torznab-newznab": "Torznab & Newznab Indexers",
-    "metadata-tmdb-tvdb": "TMDB & TVDB Metadata",
+    "metadata-tmdb-tvdb": "TMDB Metadata",
     "torrent-native": "Native Torrent",
     "usenet-native": "Native Usenet",
     serving: "Media Serving",
@@ -186,6 +186,7 @@ export function PluginsView() {
   // Phones cannot show the table's columns side by side, so they start with the list.
   const narrow = useMediaQuery("(max-width: 48em)", undefined, { getInitialValueInEffect: false });
   const [disabling, setDisabling] = useState<{ id: string; impact: string | null } | null>(null);
+  const [rollingBack, setRollingBack] = useState<{ id: string; name: string; version: string; previous: string; impact: string | null } | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: ["admin", "plugins"] });
   const openImport = (id: string | null = null) => {
     setExpectedId(id); setFile(null); setPreview(null); setAcknowledged(false); setImportError(null); setImporting(true);
@@ -218,8 +219,20 @@ export function PluginsView() {
         const detail = await api.pluginDetail(id);
         setDisabling({ id, impact: detail.serviceImpact ?? null }); return;
       }
-      // Disable keeps its earlier request shape; only uninstall sends explicit confirmation.
-      await api.pluginAction(id, action, action === "uninstall" && confirmed); setRemoving(null); setDisabling(null); show({ key: `plugin-action:${id}:${action}`, title: "Plugins", message: "Plugin action completed.", severity: "success" }); await refresh();
+      if (action === "rollback" && !confirmed) {
+        const plugin = q.data?.plugins.find((entry) => entry.manifest.id === id);
+        const detail = await api.pluginDetail(id);
+        setRollingBack({
+          id,
+          name: plugin ? nameOf(plugin) : pluginDisplayName(id),
+          version: plugin?.installed?.version ?? plugin?.manifest.version ?? "",
+          previous: plugin?.installed?.previous?.version ?? "the previous version",
+          impact: detail.serviceImpact ?? null,
+        });
+        return;
+      }
+      // Disable and rollback keep their earlier request shape; only uninstall sends explicit confirmation.
+      await api.pluginAction(id, action, action === "uninstall" && confirmed); setRemoving(null); setDisabling(null); setRollingBack(null); show({ key: `plugin-action:${id}:${action}`, title: "Plugins", message: "Plugin action completed.", severity: "success" }); await refresh();
     } catch (e) { setActionError({ id, message: (e as Error).message }); }
     finally { setActing(null); }
   };
@@ -291,7 +304,22 @@ export function PluginsView() {
     <ConfirmDialog opened={!!removing} title={`Uninstall ${removing?.id ?? "plugin"}?`} confirmLabel="Confirm uninstall" busy={!!acting}
       error={removing && actionError?.id === removing.id ? actionError.message : undefined}
       onCancel={() => setRemoving(null)} onConfirm={() => { if (removing) void act(removing.id, "uninstall", true); }}>
-      <Stack gap="xs"><Text size="sm">This removes its installed files.</Text>{removing?.impact && <Text size="sm">{removing.impact}</Text>}</Stack>
+      <Stack gap="xs">
+        <Text size="sm">This removes its installed files. Stored plugin settings and data remain in the database.</Text>
+        {removing?.impact && <Text size="sm">{removing.impact}</Text>}
+      </Stack>
+    </ConfirmDialog>
+    <ConfirmDialog opened={!!rollingBack} title={`Roll back ${rollingBack?.name ?? "plugin"}?`} confirmLabel="Roll back plugin" busy={!!acting}
+      error={rollingBack && actionError?.id === rollingBack.id ? actionError.message : undefined}
+      onCancel={() => setRollingBack(null)} onConfirm={() => { if (rollingBack) void act(rollingBack.id, "rollback", true); }}>
+      <Stack gap="xs">
+        <Text size="sm">
+          {rollingBack?.version
+            ? `This replaces version ${rollingBack.version} with ${rollingBack.previous} and restarts the plugin.`
+            : `This replaces the running version with ${rollingBack?.previous ?? "the previous version"} and restarts the plugin.`}
+        </Text>
+        {rollingBack?.impact && <Text size="sm">{rollingBack.impact}</Text>}
+      </Stack>
     </ConfirmDialog>
     <ConfirmDialog opened={!!disabling} title={`Disable ${disabling?.id ?? "plugin"}?`} confirmLabel="Disable plugin" busy={!!acting}
       error={disabling && actionError?.id === disabling.id ? actionError.message : undefined}

@@ -2,16 +2,16 @@
 .mantine-Combobox-dropdown.tantalar-folder-picker__dropdown {
   padding: 0;
   overflow: hidden;
-  border-color: var(--tantalar-color-border, #2c3143);
-  background: var(--tantalar-color-surface-raised, #222634);
-  color: var(--tantalar-color-text, #eef0f6);
+  border-color: var(--tantalar-color-border, #2d3039);
+  background: var(--tantalar-color-surface-raised, #1f222b);
+  color: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-folder-picker__dropdown .tantalar-folder-picker__header {
   padding: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 3);
   margin: 0;
-  border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.85em;
 }
 
@@ -40,23 +40,23 @@
   gap: calc(var(--tantalar-space-unit, 4px) * 2);
   min-height: calc(var(--tantalar-space-unit, 4px) * 8);
   border-radius: calc(var(--tantalar-radius-md, 8px) - var(--tantalar-space-unit, 4px));
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-folder-picker__dropdown .tantalar-folder-picker__option:hover {
-  background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 7%, transparent);
+  background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 7%, transparent);
 }
 
 .tantalar-folder-picker__dropdown .tantalar-folder-picker__option[data-combobox-selected] {
-  background: color-mix(in srgb, var(--tantalar-color-primary, #4d8df6) 14%, transparent);
-  color: var(--tantalar-color-text, #eef0f6);
+  background: color-mix(in srgb, var(--tantalar-color-primary, #c4f000) 14%, transparent);
+  color: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-folder-picker__icon {
   flex: none;
   width: 16px;
   height: 16px;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
 }
 
 .tantalar-folder-picker__name {
@@ -82,7 +82,7 @@
 }
 
 .tantalar-folder-picker__status--problem {
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-folder-picker__options:empty + .tantalar-folder-picker__status--problem {
@@ -91,7 +91,7 @@
 
 .tantalar-folder-picker__dropdown .tantalar-folder-picker__footer {
   padding: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 3);
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-library-form__row {

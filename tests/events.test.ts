@@ -105,4 +105,30 @@ describe("event bus + append-only log (ADR-0007)", () => {
     });
     expect(env.eventId).toBeTruthy();
   });
+
+  it("fanout is non-blocking so a slow subscriber does not block other subscribers or stall the producer", async () => {
+    const bus = new EventBus(db, { fanoutTimeoutMs: 50 });
+    const order: string[] = [];
+    let releaseSlow!: () => void;
+    const slowDone = new Promise<void>((resolve) => { releaseSlow = resolve; });
+    const unsubSlow = bus.subscribe("dev.tantalar.event.nonblock.", async () => {
+      order.push("slow-start");
+      await slowDone;
+      order.push("slow-end");
+    });
+    const unsubFast = bus.subscribe("dev.tantalar.event.nonblock.", () => {
+      order.push("fast");
+    });
+    const started = Date.now();
+    try {
+      await bus.publish({ type: "dev.tantalar.event.nonblock.ping", producer: "core" });
+      const elapsed = Date.now() - started;
+      expect(order).toEqual(["slow-start", "fast"]);
+      expect(elapsed).toBeLessThan(500);
+    } finally {
+      releaseSlow();
+      unsubSlow();
+      unsubFast();
+    }
+  });
 });

@@ -73,9 +73,9 @@
 
 .tantalar-display-card {
   overflow: hidden;
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
 }
 
 .tantalar-display-row {
@@ -88,7 +88,7 @@
 }
 
 .tantalar-display-row + .tantalar-display-row {
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-display-row__copy {
@@ -118,22 +118,22 @@
   display: grid;
   gap: 0.5rem;
   padding: 0.45rem 0.45rem 0.55rem;
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #191c27);
-  color: var(--tantalar-color-text, #eef0f6);
+  background: var(--tantalar-color-surface, #171920);
+  color: var(--tantalar-color-text, #f2f4ee);
   text-align: left;
   transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
 }
 
 .tantalar-preset:hover {
-  border-color: var(--tantalar-color-primary, #4d8df6);
-  background: var(--tantalar-color-surface-raised, #222634);
+  border-color: var(--tantalar-color-primary, #c4f000);
+  background: var(--tantalar-color-surface-raised, #1f222b);
   transform: translateY(-1px);
 }
 
 .tantalar-preset[data-active] {
-  border-color: var(--tantalar-color-primary, #4d8df6);
+  border-color: var(--tantalar-color-primary, #c4f000);
 }
 
 /* Selected and focus rings sit on an overlay above the sample, so the sample
@@ -156,15 +156,15 @@
 }
 
 .tantalar-preset[data-active]::after {
-  box-shadow: inset 0 0 0 2px var(--tantalar-color-primary, #4d8df6);
+  box-shadow: inset 0 0 0 2px var(--tantalar-color-primary, #c4f000);
 }
 
 .tantalar-preset:focus-visible::after {
-  box-shadow: inset 0 0 0 2px var(--tantalar-color-text, #eef0f6);
+  box-shadow: inset 0 0 0 2px var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-preset[data-active]:focus-visible::after {
-  box-shadow: inset 0 0 0 2px var(--tantalar-color-primary, #4d8df6), inset 0 0 0 4px var(--tantalar-color-text, #eef0f6);
+  box-shadow: inset 0 0 0 2px var(--tantalar-color-primary, #c4f000), inset 0 0 0 4px var(--tantalar-color-text, #f2f4ee);
 }
 
 /* Miniature interface mock. Colours come inline from each preset's tokens so
@@ -176,7 +176,7 @@
   grid-template-columns: 30% minmax(0, 1fr);
   overflow: hidden;
   border-radius: calc(var(--tantalar-radius-md, 8px) - 3px);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 12%, transparent);
 }
 
 .tantalar-preset__mock-rail {
@@ -274,17 +274,17 @@
 
 .tantalar-color-list {
   overflow: hidden;
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
 }
 
 .tantalar-color-card + .tantalar-color-card {
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-color-card[data-expanded] {
-  background: var(--tantalar-color-surface-raised, #222634);
+  background: var(--tantalar-color-surface-raised, #1f222b);
 }
 
 button.tantalar-color-row {
@@ -295,18 +295,18 @@ button.tantalar-color-row {
   align-items: center;
   gap: calc(var(--tantalar-space-unit, 4px) * 3);
   padding: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 4);
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   text-align: left;
   transition: background-color 140ms ease;
 }
 
 .tantalar-color-row:hover,
 .tantalar-color-card[data-expanded] .tantalar-color-row {
-  background: color-mix(in srgb, var(--tantalar-color-surface-raised, #222634) 74%, transparent);
+  background: color-mix(in srgb, var(--tantalar-color-surface-raised, #1f222b) 74%, transparent);
 }
 
 .tantalar-color-card[data-expanded] .tantalar-color-row {
-  border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
+  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-color-row__swatch {
@@ -314,7 +314,7 @@ button.tantalar-color-row {
   height: 2.1rem;
   flex: 0 0 auto;
   border-radius: 6px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 25%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 25%, transparent);
 }
 
 .tantalar-color-row__copy {
@@ -327,7 +327,7 @@ button.tantalar-color-row {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
 }
 
 .tantalar-color-row__value code {
@@ -374,9 +374,9 @@ button.tantalar-color-row {
   gap: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 4);
   flex-wrap: wrap;
   padding: calc(var(--tantalar-space-unit, 4px) * 4);
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
 }
 
 .tantalar-theme-savebar__name {
@@ -395,18 +395,18 @@ button.tantalar-color-row {
   display: grid;
   gap: 0.25rem;
   padding: 0.8rem 0.9rem;
-  border: 1px solid color-mix(in srgb, var(--tantalar-color-danger, #e5484d) 40%, transparent);
-  border-left: 3px solid var(--tantalar-color-danger, #e5484d);
+  border: 1px solid color-mix(in srgb, var(--tantalar-color-danger, #ff6f6a) 40%, transparent);
+  border-left: 3px solid var(--tantalar-color-danger, #ff6f6a);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: color-mix(in srgb, var(--tantalar-color-danger, #e5484d) 11%, var(--tantalar-color-surface, #191c27));
-  color: var(--tantalar-color-text, #eef0f6);
+  background: color-mix(in srgb, var(--tantalar-color-danger, #ff6f6a) 11%, var(--tantalar-color-surface, #171920));
+  color: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-advanced-editor {
   padding: 1rem;
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
 }
 
 .tantalar-advanced-editor__intro {
@@ -429,10 +429,10 @@ button.tantalar-color-row {
   align-items: center;
   gap: 0.75rem;
   padding: 0.85rem;
-  border: 1px dashed var(--tantalar-color-border, #2c3143);
+  border: 1px dashed var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
   background: var(--tantalar-color-bg, #10121a);
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   cursor: pointer;
   text-align: left;
   transition: border-color 140ms ease, background-color 140ms ease;
@@ -442,8 +442,8 @@ button.tantalar-color-row {
 .tantalar-theme-transfer:focus-visible,
 .tantalar-theme-transfer:focus-within,
 .tantalar-theme-transfer[data-dragging] {
-  border-color: var(--tantalar-color-primary, #4d8df6);
-  background: var(--tantalar-color-surface-raised, #222634);
+  border-color: var(--tantalar-color-primary, #c4f000);
+  background: var(--tantalar-color-surface-raised, #1f222b);
   outline: none;
 }
 
@@ -459,7 +459,7 @@ button.tantalar-color-row {
 .tantalar-theme-transfer__icon {
   width: 1.4rem;
   height: 1.4rem;
-  color: var(--tantalar-color-primary, #4d8df6);
+  color: var(--tantalar-color-primary, #c4f000);
 }
 
 .tantalar-theme-transfer__copy {
@@ -472,7 +472,7 @@ button.tantalar-color-row {
 
 .tantalar-saved-empty {
   padding: 1.25rem 1rem;
-  border: 1px dashed var(--tantalar-color-border, #2c3143);
+  border: 1px dashed var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
   text-align: center;
 }
@@ -490,13 +490,13 @@ button.tantalar-color-row {
   min-width: 0;
   display: grid;
   gap: 0.9rem;
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-preview-window {
   margin: 0;
   overflow: hidden;
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
   background: var(--tantalar-color-bg, #10121a);
   box-shadow: 0 12px 32px rgb(0 0 0 / 20%);
@@ -511,8 +511,8 @@ button.tantalar-color-row {
   align-items: center;
   gap: 0.3rem;
   padding: 0.45rem 0.6rem;
-  background: var(--tantalar-color-surface, #191c27);
-  border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
+  background: var(--tantalar-color-surface, #171920);
+  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-preview-chrome__dot {
@@ -520,7 +520,7 @@ button.tantalar-color-row {
   height: 0.5rem;
   flex: 0 0 auto;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 22%, transparent);
+  background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 22%, transparent);
 }
 
 .tantalar-preview-chrome__address {
@@ -530,8 +530,8 @@ button.tantalar-color-row {
   overflow: hidden;
   padding: 0.14rem 0.55rem;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--tantalar-color-bg, #10121a) 70%, var(--tantalar-color-surface-raised, #222634));
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  background: color-mix(in srgb, var(--tantalar-color-bg, #10121a) 70%, var(--tantalar-color-surface-raised, #1f222b));
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.62rem;
   text-align: center;
   text-overflow: ellipsis;
@@ -544,12 +544,12 @@ button.tantalar-color-row {
   align-items: center;
   justify-content: space-between;
   padding: 0 0.9rem;
-  background: var(--tantalar-color-surface-raised, #222634);
-  border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
+  background: var(--tantalar-color-surface-raised, #1f222b);
+  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-preview-header span {
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.75rem;
 }
 
@@ -564,20 +564,20 @@ button.tantalar-color-row {
   align-content: start;
   gap: 0.25rem;
   padding: 0.7rem 0.5rem;
-  background: var(--tantalar-color-surface, #191c27);
-  border-right: 1px solid var(--tantalar-color-border, #2c3143);
+  background: var(--tantalar-color-surface, #171920);
+  border-right: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-preview-sidebar span {
   padding: 0.45rem 0.55rem;
   border-radius: calc(var(--tantalar-radius-md, 8px) / 2);
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.75rem;
 }
 
 .tantalar-preview-sidebar .is-active {
-  background: color-mix(in srgb, var(--tantalar-color-primary, #4d8df6) 14%, var(--tantalar-color-surface, #191c27));
-  color: var(--tantalar-color-primary, #4d8df6);
+  background: color-mix(in srgb, var(--tantalar-color-primary, #c4f000) 14%, var(--tantalar-color-surface, #171920));
+  color: var(--tantalar-color-primary, #c4f000);
   font-weight: 700;
 }
 
@@ -600,7 +600,7 @@ button.tantalar-color-row {
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--tantalar-color-primary, #4d8df6);
+  color: var(--tantalar-color-primary, #c4f000);
   cursor: pointer;
   font: inherit;
   font-size: 0.8rem;
@@ -614,8 +614,8 @@ button.tantalar-color-row {
   gap: 0.55rem;
   margin-top: 0.3rem;
   padding: 0.8rem;
-  background: var(--tantalar-color-surface-raised, #222634);
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  background: var(--tantalar-color-surface-raised, #1f222b);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
 }
 
@@ -623,10 +623,10 @@ button.tantalar-color-row {
   width: 100%;
   box-sizing: border-box;
   padding: 0.5rem 0.6rem;
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: calc(var(--tantalar-radius-md, 8px) / 2);
-  background: var(--tantalar-color-surface, #191c27);
-  color: var(--tantalar-color-text, #eef0f6);
+  background: var(--tantalar-color-surface, #171920);
+  color: var(--tantalar-color-text, #f2f4ee);
   font: inherit;
   font-size: 0.75rem;
 }
@@ -642,7 +642,7 @@ button.tantalar-color-row {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   font-size: 0.7rem;
   font-weight: 650;
 }
@@ -655,15 +655,15 @@ button.tantalar-color-row {
   content: "";
 }
 
-.tantalar-preview-statuses [data-tone="success"] { --status-color: var(--tantalar-color-success, #46a758); }
-.tantalar-preview-statuses [data-tone="warning"] { --status-color: var(--tantalar-color-warning, #f5a524); }
-.tantalar-preview-statuses [data-tone="danger"] { --status-color: var(--tantalar-color-danger, #e5484d); }
+.tantalar-preview-statuses [data-tone="success"] { --status-color: var(--tantalar-color-success, #4fd394); }
+.tantalar-preview-statuses [data-tone="warning"] { --status-color: var(--tantalar-color-warning, #ffb547); }
+.tantalar-preview-statuses [data-tone="danger"] { --status-color: var(--tantalar-color-danger, #ff6f6a); }
 
 /* Filled Mantine buttons across the shell follow the themed accent. */
 .tantalar-shell .mantine-Button-root[data-variant="filled"] {
-  --button-bg: var(--tantalar-color-primary, #4d8df6);
+  --button-bg: var(--tantalar-color-primary, #c4f000);
   --button-color: var(--tantalar-color-primary-contrast, #10121a);
-  --button-hover: color-mix(in srgb, var(--tantalar-color-primary, #4d8df6) 86%, var(--tantalar-color-text, #eef0f6));
+  --button-hover: color-mix(in srgb, var(--tantalar-color-primary, #c4f000) 86%, var(--tantalar-color-text, #f2f4ee));
 }
 
 /* ---- Responsive ----------------------------------------------------------- */

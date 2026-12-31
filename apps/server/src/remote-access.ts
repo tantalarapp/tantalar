@@ -18,11 +18,22 @@ import { CLIENT_PROTOCOLS, normalizeIpAddress, type ClientProtocol, type RemoteP
 
 export type RemoteListener = "control" | ClientProtocol;
 
+export interface RemoteThrottleStatus {
+  /** Number of client/account sign-in lockouts active right now for this listener. */
+  activeLockouts: number;
+  /** Last time a proxied sign-in was refused for rate limits (ISO time). */
+  lastThrottledAt: string | null;
+  /** Scope of the most recent throttle event. */
+  lastScope: "proxy" | "account" | null;
+}
+
 export interface RemoteAccessStatus {
   enabled: boolean;
   publicUrl: string | null;
   /** Last request this process accepted from a registered proxy (ISO time). */
   lastRequestAt: string | null;
+  /** Present when remote sign-in throttling is active or has occurred. */
+  throttle?: RemoteThrottleStatus;
 }
 
 export interface ProxiedRequest {
@@ -101,8 +112,9 @@ export class RemoteAccess {
   private readonly publicHosts: ReadonlySet<string>;
   private readonly acceptedHosts: Readonly<Record<ClientProtocol, ReadonlySet<string>>>;
   private readonly proxyWindows = new Map<string, Window>();
-  private readonly accountWindows = new Map<string, Window>();
+  private readonly accountWindows = new Map<string, Window & { protocol: ClientProtocol }>();
   private readonly lastAccepted = new Map<ClientProtocol, number>();
+  private readonly lastThrottled = new Map<ClientProtocol, { at: number; scope: "proxy" | "account" }>();
 
   constructor(readonly policy: RemotePolicy, options: RemoteAccessOptions = {}) {
     this.proxies = new Map(policy.proxies.map((proxy) => [proxy.address, proxy]));
@@ -118,10 +130,33 @@ export class RemoteAccess {
 
   status(protocol: ClientProtocol): RemoteAccessStatus {
     const lastAccepted = this.lastAccepted.get(protocol);
+    const throttle = this.throttleStatus(protocol);
     return {
       enabled: this.policy[protocol].enabled,
       publicUrl: this.policy[protocol].publicUrl,
       lastRequestAt: lastAccepted === undefined ? null : new Date(lastAccepted).toISOString(),
+      ...(throttle.activeLockouts > 0 || throttle.lastThrottledAt !== null ? { throttle } : {}),
+    };
+  }
+
+  /** Current remote sign-in throttle state for a listener, safe to expose in Control status. */
+  throttleStatus(protocol: ClientProtocol): RemoteThrottleStatus {
+    const now = this.now();
+    let activeLockouts = 0;
+    for (const [key, window] of this.accountWindows) {
+      if (now - window.start >= this.limits.accountWindowMs) {
+        this.accountWindows.delete(key);
+        continue;
+      }
+      if (window.protocol === protocol && window.count >= this.limits.accountAttempts) {
+        activeLockouts += 1;
+      }
+    }
+    const last = this.lastThrottled.get(protocol);
+    return {
+      activeLockouts,
+      lastThrottledAt: last ? new Date(last.at).toISOString() : null,
+      lastScope: last?.scope ?? null,
     };
   }
 
@@ -212,6 +247,11 @@ export class RemoteAccess {
     }
   }
 
+  /** Key per-(proxy, forwarded client, account) so one remote client cannot lock out another viewer. */
+  private clientAccountKey(proxied: ProxiedRequest, username: string): string {
+    return `${proxied.proxy.address}|${proxied.client ?? "unknown"}|${accountKey(username)}`;
+  }
+
   /**
    * Call before the password check. Direct requests are not throttled here.
    * Each proxied attempt counts at once, so concurrent attempts are bounded
@@ -222,20 +262,37 @@ export class RemoteAccess {
     if (!proxied) return { allowed: true };
     const now = this.now();
     const proxyWait = this.hit(this.proxyWindows, proxied.proxy.address, this.limits.proxyAttempts, this.limits.proxyWindowMs, now);
-    if (proxyWait !== null) return this.throttled(proxied, "proxy", proxyWait);
-    const account = accountKey(username);
-    if (!this.accountWindows.has(account)) this.boundAccounts(now);
-    const accountWait = this.hit(this.accountWindows, account, this.limits.accountAttempts, this.limits.accountWindowMs, now);
-    if (accountWait !== null) return this.throttled(proxied, "account", accountWait);
+    if (proxyWait !== null) return this.throttled(proxied, "proxy", proxyWait, now);
+    const key = this.clientAccountKey(proxied, username);
+    if (!this.accountWindows.has(key)) this.boundAccounts(now);
+    const protocol: ClientProtocol = proxied.proxy.target === "emby" ? "emby" : "jellyfin";
+    let window = this.accountWindows.get(key);
+    if (window && now - window.start >= this.limits.accountWindowMs) {
+      this.accountWindows.delete(key);
+      window = undefined;
+    }
+    if (!window) {
+      window = { start: now, count: 0, protocol };
+      this.accountWindows.set(key, window);
+    }
+    if (window.count >= this.limits.accountAttempts) {
+      const accountWait = Math.max(1, Math.ceil((window.start + this.limits.accountWindowMs - now) / 1000));
+      return this.throttled(proxied, "account", accountWait, now);
+    }
+    window.count += 1;
     return { allowed: true };
   }
 
-  /** A successful proxied sign-in clears that account's attempts. */
+  /** A successful proxied sign-in clears that client + account's attempts. */
   finishSignIn(request: FastifyRequest, username: string, success: boolean): void {
-    if (success && this.proxied(request)) this.accountWindows.delete(accountKey(username));
+    const proxied = this.proxied(request);
+    if (success && proxied) this.accountWindows.delete(this.clientAccountKey(proxied, username));
   }
 
-  private throttled(proxied: ProxiedRequest, scope: "proxy" | "account", retryAfterSeconds: number): SignInDecision {
+  private throttled(proxied: ProxiedRequest, scope: "proxy" | "account", retryAfterSeconds: number, now: number): SignInDecision {
+    if (proxied.proxy.target !== "control") {
+      this.lastThrottled.set(proxied.proxy.target, { at: now, scope });
+    }
     this.log?.warn({ scope, peer: proxied.proxy.address, client: proxied.client ?? "unknown" }, "remote sign-in throttled");
     return { allowed: false, retryAfterSeconds };
   }

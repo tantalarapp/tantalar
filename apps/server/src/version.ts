@@ -54,7 +54,19 @@ export function getVersionMetadata(env: NodeJS.ProcessEnv = process.env): Versio
   };
 }
 
-export function formatStartupBanner(address: string, env: NodeJS.ProcessEnv = process.env): string {
+export function formatListenAddress(address: string, bindHost?: string): string {
+  if (!bindHost || (bindHost !== "0.0.0.0" && bindHost !== "::")) return address;
+  try {
+    const parsed = new URL(address);
+    parsed.hostname = bindHost === "::" ? "[::]" : "0.0.0.0";
+    return parsed.origin;
+  } catch {
+    return address;
+  }
+}
+
+export function formatStartupBanner(address: string, env: NodeJS.ProcessEnv = process.env, bindHost?: string): string {
   const release = getVersionMetadata(env);
-  return `Tantalar ${release.label} (${release.version}; ${release.build.commit ?? "development"}) listening on ${address}\n`;
+  const displayAddress = formatListenAddress(address, bindHost);
+  return `Tantalar ${release.label} (${release.version}; ${release.build.commit ?? "development"}) listening on ${displayAddress}\n`;
 }

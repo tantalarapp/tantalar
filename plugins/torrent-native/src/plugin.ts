@@ -86,6 +86,8 @@ interface EngineConfig {
   maxTorrentPieces: number;
   metadataTimeoutMs: number;
   progressIntervalMs: number;
+  /** Default upload speed limit in bytes/sec (0 = unlimited); persisted speed-limits override it. */
+  uploadLimitBytesPerSecond: number;
   /**
    * Test/deterministic seam: when set (>= 0), freeBytes reports exactly this
    * value instead of querying the filesystem. Ambient disk activity cannot
@@ -152,6 +154,9 @@ function loadConfig(): EngineConfig {
     // so slow magnet fetches fail cleanly instead of creating orphan jobs.
     metadataTimeoutMs: boundedNumber(raw.metadataTimeoutMs, 7_500, "metadataTimeoutMs", 1_000, 8_000),
     progressIntervalMs: boundedNumber(raw.progressIntervalMs, 1_000, "progressIntervalMs", 250, 10_000),
+    uploadLimitBytesPerSecond: raw.uploadLimitBytesPerSecond === undefined || raw.uploadLimitBytesPerSecond === null
+      ? 0
+      : validateSpeedLimit(raw.uploadLimitBytesPerSecond),
     ...(raw.freeBytesOverride !== undefined && raw.freeBytesOverride !== null
       ? { freeBytesOverride: Number(raw.freeBytesOverride) }
       : {}),
@@ -344,8 +349,11 @@ async function saveConfiguredSettings(settings: StoredSettings): Promise<void> {
  */
 const transferMeter = new TransferMeter();
 const PEERS = { id: "peers", name: "Torrent peers" } as const;
-/** Bytes per second for all peers together. 0 is no limit. */
+const UPLOAD = { id: "peers-upload", name: "Torrent upload" } as const;
+/** Download bytes per second for all peers together. 0 is no limit. */
 let speedLimit = 0;
+/** Upload bytes per second for all peers together (including finished seeding torrents). 0 is no limit. */
+let uploadSpeedLimit = 0;
 /** Two saves at the same time run in order, so the saved limit is also the one in use. */
 let limitWork: Promise<unknown> = Promise.resolve();
 
@@ -353,6 +361,7 @@ function createWebTorrentEngine(): WebTorrentEngine {
   return new WebTorrentEngine({
     onReceived: (bytes) => transferMeter.add("torrent", PEERS.id, PEERS.name, bytes),
     downloadLimitBytesPerSecond: speedLimit,
+    uploadLimitBytesPerSecond: uploadSpeedLimit,
     trackerMode: cfg.trackerMode,
     metadataTimeoutMs: cfg.metadataTimeoutMs,
     maxConnections: cfg.maxConcurrent * 20,
@@ -1253,27 +1262,53 @@ async function setDownloadSettings(
 }
 
 function providerSpeedLimits(): { providers: ProviderSpeedLimit[] } {
-  return { providers: [{ ...PEERS, bytesPerSecond: speedLimit }] };
+  return {
+    providers: [
+      { ...PEERS, bytesPerSecond: speedLimit },
+      { ...UPLOAD, bytesPerSecond: uploadSpeedLimit },
+    ],
+  };
 }
 
-async function loadPersistedSpeedLimit(): Promise<number> {
+async function loadPersistedSpeedLimits(): Promise<{ download: number; upload: number }> {
   const saved = (await storeGet?.(SPEED_LIMITS_KEY))?.doc as { limits?: Record<string, unknown> } | null | undefined;
+  let download = 0;
+  let upload = cfg.uploadLimitBytesPerSecond;
   try {
-    return validateSpeedLimit(saved?.limits?.[PEERS.id] ?? 0);
+    download = validateSpeedLimit(saved?.limits?.[PEERS.id] ?? 0);
   } catch (err) {
-    logFn?.("warn", `saved speed limit ignored: ${(err as Error).message}`);
-    return 0;
+    logFn?.("warn", `saved download speed limit ignored: ${(err as Error).message}`);
   }
+  if (saved?.limits && Object.hasOwn(saved.limits, UPLOAD.id)) {
+    try {
+      upload = validateSpeedLimit(saved.limits[UPLOAD.id]);
+    } catch (err) {
+      logFn?.("warn", `saved upload speed limit ignored: ${(err as Error).message}`);
+    }
+  }
+  return { download, upload };
 }
 
-/** Save first, then apply. Connected peers use the new limit at once. */
+/** Save first, then apply. Connected peers and seeding torrents use the new limit at once. */
 async function setSpeedLimit(payload: Record<string, unknown>): Promise<ReturnType<typeof providerSpeedLimits>> {
   const bytesPerSecond = validateSpeedLimit(payload.bytesPerSecond);
-  if (payload.id !== PEERS.id) throw new DownloadClientError("invalid_request", "unknown torrent provider");
+  if (payload.id !== PEERS.id && payload.id !== UPLOAD.id) {
+    throw new DownloadClientError("invalid_request", "unknown torrent provider");
+  }
   if (!storePut) throw new DownloadClientError("blocked", "plugin is not mounted");
-  await storePut(SPEED_LIMITS_KEY, { limits: { [PEERS.id]: bytesPerSecond } });
-  speedLimit = bytesPerSecond;
-  if (engine instanceof WebTorrentEngine) engine.updateLimits({ downloadLimitBytesPerSecond: speedLimit });
+  const nextDownload = payload.id === PEERS.id ? bytesPerSecond : speedLimit;
+  const nextUpload = payload.id === UPLOAD.id ? bytesPerSecond : uploadSpeedLimit;
+  await storePut(SPEED_LIMITS_KEY, {
+    limits: { [PEERS.id]: nextDownload, [UPLOAD.id]: nextUpload },
+  });
+  speedLimit = nextDownload;
+  uploadSpeedLimit = nextUpload;
+  if (engine instanceof WebTorrentEngine) {
+    engine.updateLimits({
+      downloadLimitBytesPerSecond: speedLimit,
+      uploadLimitBytesPerSecond: uploadSpeedLimit,
+    });
+  }
   return providerSpeedLimits();
 }
 
@@ -1292,7 +1327,7 @@ function runtimeStatus() {
     limitations.push("Only loopback trackers are reachable");
   } else {
     limitations.push("Private torrents (BEP 27) keep DHT and PEX disabled automatically");
-    limitations.push("LSD, web seeds, NAT traversal and uTP remain disabled");
+    limitations.push("LSD, NAT traversal and uTP remain disabled");
   }
   return {
     ready:
@@ -1626,7 +1661,9 @@ const plugin: PluginDefinition = definePlugin({
     if (configuredSettings?.trackerMode) cfg = { ...cfg, trackerMode: configuredSettings.trackerMode };
     const savedDownloadSettings = await loadPersistedDownloadSettings();
     if (savedDownloadSettings) cfg = { ...cfg, ...savedDownloadSettings };
-    speedLimit = await loadPersistedSpeedLimit();
+    const savedLimits = await loadPersistedSpeedLimits();
+    speedLimit = savedLimits.download;
+    uploadSpeedLimit = savedLimits.upload;
     heldTorrents.clear();
     if (!engineInjected) {
       engine = cfg.engineMode === "memory"

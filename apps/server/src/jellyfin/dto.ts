@@ -281,13 +281,20 @@ export function baseItemDto(ctx: DtoContext, node: CatalogNode, detail = false):
     if (year) dto.ProductionYear = year;
     const premiere = isoDate(snapshot?.releaseDate);
     if (premiere) dto.PremiereDate = premiere;
-    if (facts.overview) dto.Overview = facts.overview;
+    if (facts.overview) {
+      dto.Overview = facts.overview;
+    } else if (node.type === "Movie" && node.unmatched) {
+      dto.Overview = "Unmatched library file. Match this file in Tantalar Control for metadata and artwork.";
+    }
+    if (node.type === "Movie" && node.unmatched) {
+      dto.Tags = ["Unmatched"];
+    }
     dto.Taglines = snapshot?.tagline ? [snapshot.tagline] : [];
     dto.Genres = [...(snapshot?.genres ?? [])];
     if (typeof snapshot?.rating === "number") dto.CommunityRating = snapshot.rating;
     if (snapshot?.certification) dto.OfficialRating = snapshot.certification;
     if (snapshot?.originalTitle) dto.OriginalTitle = snapshot.originalTitle;
-    dto.ProviderIds = providerIds(snapshot);
+    dto.ProviderIds = node.type === "Movie" && node.unmatched ? {} : providerIds(snapshot);
   }
 
   if (node.type === "Movie" || node.type === "Episode") {

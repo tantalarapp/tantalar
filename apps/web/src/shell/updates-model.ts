@@ -5,6 +5,7 @@ import { api } from "../api";
 import { show } from "../notifications";
 
 export const UPDATES_HREF = "#/admin/system/updates";
+export const BACKUPS_HREF = "#/admin/system/backups";
 export const UPDATES_KEY = ["system-updates"];
 
 const POLL_MS = 2_000;
@@ -90,7 +91,7 @@ export interface UpdateProgressSummary {
  * omits `stage` stays honest and indeterminate instead of showing a fixed percent.
  */
 export function summarizeUpdateProgress(progress: UpdateProgress, install: InstallKind): UpdateProgressSummary {
-  const docker = install === "docker";
+  const docker = install === "docker" || install === "unraid" || install === "kubernetes";
   if (docker && progress.state === "installing" && !progress.stage) {
     return {
       stage: "installing",
@@ -183,6 +184,8 @@ export function formatUpdateElapsed(startedAt: string | undefined, now = Date.no
 export function installMethodLabel(install: InstallKind, dockerManaged?: boolean): string {
   switch (install) {
     case "docker": return dockerManaged ? "Docker (host service)" : "Docker";
+    case "unraid": return "Unraid (Docker)";
+    case "kubernetes": return "Kubernetes";
     case "mac": return "macOS app";
     case "windows": return "Windows app";
     case "linux": return "Linux service";
@@ -352,15 +355,49 @@ export function interruptions({ streams, downloads }: UpdateStatus["active"]): s
 
 export interface Command {
   readonly text: string;
-  readonly command: string;
+  readonly command?: string;
 }
 
-/** The update commands of docs/deploy.md. */
+export type DockerUpdateMode = "compose" | "run";
+
+/** Manual update steps for generic Docker without the host update service. */
+export function dockerUpdateSteps(mode: DockerUpdateMode, version: string): readonly Command[] {
+  if (mode === "run") {
+    return [
+      { text: "Pull the new image tag:", command: `docker pull ghcr.io/tantalarapp/tantalar:${version}` },
+      { text: "Stop and remove your existing container using its container name, then start a new container with the same -v volume mounts so your data stays." },
+    ];
+  }
+  return [
+    { text: "If your .env file pins TANTALAR_IMAGE_TAG, update it to this version first:", command: `TANTALAR_IMAGE_TAG=${version}` },
+    { text: "In the folder with your Compose file, pull the new image and recreate the container:", command: "docker compose pull && docker compose up -d" },
+  ];
+}
+
+/** Manual update steps for Unraid containers. */
+export function unraidUpdateSteps(version: string): readonly Command[] {
+  return [
+    { text: "Open the Docker tab in Unraid and select Check for Updates." },
+    {
+      text: "Select apply update next to Tantalar. If you pin a specific image tag in your container template or Compose Manager .env file, update it to this tag first:",
+      command: version,
+    },
+  ];
+}
+
+/** Manual update steps for Kubernetes deployments. */
+export function kubernetesUpdateSteps(version: string): readonly Command[] {
+  return [
+    { text: "Update the container image tag in your Deployment, StatefulSet, or Helm values:", command: `ghcr.io/tantalarapp/tantalar:${version}` },
+    { text: "Apply your manifest or upgrade your Helm release to roll out the updated pod." },
+  ];
+}
+
+/** Direct install commands for non-container platforms. */
 export const UPDATE_COMMANDS: Record<InstallKind, readonly Command[]> = {
-  docker: [
-    { text: "Save a copy of the database. With PostgreSQL, use pg_dump instead.", command: "docker exec tantalar tantalar-entrypoint backup" },
-    { text: "Go to the folder of your Compose file. Get the new version and start it.", command: "docker compose pull && docker compose up -d" },
-  ],
+  docker: [],
+  unraid: [],
+  kubernetes: [],
   mac: [{ text: "Run this command in Terminal. Your data and settings stay.", command: "curl -fsSL https://tantalar.app/install.sh | sh" }],
   linux: [{ text: "Run this command again, as the same user as before. Your data and settings stay.", command: "curl -fsSL https://tantalar.app/install.sh | sh" }],
   windows: [{ text: "Run this command in PowerShell. Your data and settings stay.", command: "irm https://tantalar.app/install.ps1 | iex" }],
@@ -373,9 +410,24 @@ export const NO_ANSWER: Record<InstallKind, string> = {
   windows: "On the computer that runs Tantalar, look for its icon next to the clock. If it is not there, open Tantalar from the Start menu. If the icon is there and Tantalar does not answer, choose Open log in its menu.",
   linux: "On the computer that runs Tantalar, look at the service with systemctl --user status tantalar. If you installed it as root, use systemctl status tantalar.",
   docker: "Check the Docker update service log on the host.",
+  unraid: "Open the Docker tab in Unraid and check the log of your Tantalar container.",
+  kubernetes: "Check the Tantalar pod status and container logs in your cluster.",
   source: "Look at the terminal that runs Tantalar.",
 };
 
-export const GUIDE_HREF = "https://github.com/tantalarapp/tantalar/blob/main/docs/deploy.md";
+export const GUIDE_HREF = "https://docs.tantalar.app/install/update/";
+export const UNRAID_UPDATE_HREF = "https://docs.tantalar.app/install/unraid/#update";
+export const DOCKER_COMPOSE_UPDATE_HREF = "https://docs.tantalar.app/install/update/#with-docker-compose";
+export const DOCKER_RUN_UPDATE_HREF = "https://docs.tantalar.app/install/update/#with-docker-without-a-compose-file";
 export const RELEASES_HREF = "https://github.com/tantalarapp/tantalar/releases";
-export const GO_BACK_HREF = `${GUIDE_HREF}#go-back-to-the-version-before`;
+export const GO_BACK_HREF = "https://docs.tantalar.app/install/update/#if-the-new-version-does-not-work";
+
+export function updateGuideFor(install: InstallKind, dockerMode: DockerUpdateMode = "compose"): { readonly href: string; readonly label: string } {
+  if (install === "unraid") return { href: UNRAID_UPDATE_HREF, label: "Unraid update guide" };
+  if (install === "docker") {
+    return dockerMode === "run"
+      ? { href: DOCKER_RUN_UPDATE_HREF, label: "Docker update guide" }
+      : { href: DOCKER_COMPOSE_UPDATE_HREF, label: "Docker Compose update guide" };
+  }
+  return { href: GUIDE_HREF, label: "update guide" };
+}

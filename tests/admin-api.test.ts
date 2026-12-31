@@ -173,9 +173,12 @@ describe("users + preferences + themes", () => {
     expect((await adminFetch(`${path}/${picture.id}`, { method: "DELETE", headers: { "x-csrf-token": "" } })).status).toBe(403);
     expect((await adminFetch(`${path}/${picture.id}`, { method: "DELETE" })).status).toBe(204);
     expect(await db.selectFrom("users").select("avatar").where("id", "=", viewerId).executeTakeFirstOrThrow()).toEqual(before);
-    expect((await adminFetch(`${path}/default:octopus`, { method: "DELETE" })).status).toBe(204);
+    expect((await adminFetch(`${path}/default:octopus`, { method: "DELETE" })).status).toBe(400);
+    // Legacy hidden-default markers can be restored cleanly by an administrator.
+    await db.insertInto("plugin_documents").values({ pluginId: "core.profile-album", docKey: "default:octopus", doc: "{}", updatedAt: new Date().toISOString() }).execute();
     expect(await (await adminFetch(path)).json()).toMatchObject({ canManage: true, pictures: [], hiddenDefaults: ["default:octopus"] });
-    expect(await db.selectFrom("plugin_documents").select("docKey").where("pluginId", "=", "core.profile-album").execute()).toEqual([{ docKey: "default:octopus" }]);
+    expect((await adminFetch(`${path}/restore-defaults`, { method: "POST" })).status).toBe(200);
+    expect(await (await adminFetch(path)).json()).toMatchObject({ canManage: true, pictures: [], hiddenDefaults: [] });
   });
   it("stores private profile pictures, rejects unsafe uploads, and pages people", async () => {
     const path = `/api/v1/users/${viewerId}/avatar`;

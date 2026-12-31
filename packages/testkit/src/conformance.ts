@@ -159,9 +159,15 @@ export async function runConformanceSuite(opts: ConformanceOptions): Promise<Con
       await record("capability: declared handler answers an invocation", async () => {
         for (const cap of manifest.provides) {
           const provider = container.resolve(cap);
-          const out = await provider.invoke("conformance-probe", {});
-          if (out === undefined) {
-            // Handlers may legitimately return nothing; require no throw only.
+          try {
+            const out = await provider.invoke("conformance-probe", {});
+            if (out === undefined) {
+              // Handlers may legitimately return nothing; require no throw only.
+            }
+          } catch (err) {
+            throw new Error(
+              `capability "${cap}" rejected the required "conformance-probe" operation (every capability handler must accept "conformance-probe" as part of the plugin conformance contract): ${(err as Error).message}`,
+            );
           }
         }
       });

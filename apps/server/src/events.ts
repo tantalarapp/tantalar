@@ -19,13 +19,22 @@ export interface PublishInput {
 
 type Subscriber = (envelope: EventEnvelope) => void | Promise<void>;
 
+export interface EventBusOptions {
+  /** Max time `fanout` waits for slow subscribers before returning to the producer. */
+  fanoutTimeoutMs?: number;
+}
+
+const DEFAULT_FANOUT_TIMEOUT_MS = 1_000;
+
 export class EventBus {
   readonly #db: Kysely<Db>;
   readonly #subscribers = new Set<{ prefix: string; fn: Subscriber }>();
+  readonly #fanoutTimeoutMs: number;
   #sqliteInsertStmt: { run: (...params: unknown[]) => unknown } | null | undefined = undefined;
 
-  constructor(db: Kysely<Db>) {
+  constructor(db: Kysely<Db>, options: EventBusOptions = {}) {
     this.#db = db;
+    this.#fanoutTimeoutMs = Math.max(0, options.fanoutTimeoutMs ?? DEFAULT_FANOUT_TIMEOUT_MS);
   }
 
   /** Append to the log first; then fan out to subscribers. */
@@ -105,13 +114,30 @@ export class EventBus {
   }
 
   async fanout(envelope: EventEnvelope): Promise<void> {
+    const tasks: Array<Promise<void>> = [];
     for (const sub of [...this.#subscribers]) {
       if (!envelope.type.startsWith(sub.prefix)) continue;
-      try {
-        await sub.fn(envelope);
-      } catch {
-        // A slow/failing subscriber must not block the producer.
-      }
+      // Dispatch every matching subscriber concurrently so a slow or failing
+      // subscriber never delays other subscribers or blocks the producer.
+      const task = Promise.resolve()
+        .then(() => sub.fn(envelope))
+        .catch(() => undefined);
+      tasks.push(task);
+    }
+    if (tasks.length === 0) return;
+    const allDone = Promise.all(tasks).then(() => undefined);
+    if (this.#fanoutTimeoutMs === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        allDone,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, this.#fanoutTimeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 

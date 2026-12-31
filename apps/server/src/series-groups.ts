@@ -15,6 +15,38 @@ import { seriesOfItemKey, type VideoCodecName } from "@tantalar/contracts";
 import { remuxField } from "./file-sources.js";
 import { videoCodecsOf } from "./media-probe.js";
 import { catalogIdentity, SEASON_FOLDER } from "./catalog-identification.js";
+import { showExtra } from "./movie-evidence.js";
+import { parseFileEpisodes } from "./episode-resolution.js";
+
+const TRAILER_FOLDER_RE = /^trailers?$/i;
+const TRAILER_STEM_RE = /(?:^|\S)-(?:trailer|teaser)s?\d*$|\b(?:trailer|teaser)s?\b/i;
+
+/**
+ * True when an unmatched file inside a show folder is a trailer or teaser
+ * (either inside a `Trailers/` subfolder or named with a trailer/teaser extra
+ * pattern recognised by `showExtra`). Episodes titled e.g. "The Trailer" or
+ * "Trailer Trash" return false because `showExtra` rejects them.
+ */
+export function isShowTrailerPath(relativePath: string): boolean {
+  const parts = relativePath.split("/").filter(Boolean);
+  if (parts.length < 2) return false;
+  const file = parts.pop() ?? "";
+  const stem = file.replace(/\.[^.]+$/, "");
+  if (parts.length >= 2 && parts.slice(1).some((folder) => TRAILER_FOLDER_RE.test(folder))) return true;
+  const plain = (text: string) => text.replace(/[._]+/g, " ").toLowerCase();
+  const plainStem = plain(stem);
+  const marker = parseFileEpisodes(stem);
+  if (marker && marker.season > 0) {
+    const tail = stem.slice(marker.end);
+    return showExtra([], tail) === "name" && TRAILER_STEM_RE.test(tail);
+  }
+  const shows = parts
+    .filter((folder) => !SEASON_FOLDER.test(folder))
+    .map((folder) => plain(catalogIdentity(folder, "", "series").title || folder));
+  const show = shows.findLast((name) => name.length > 0 && plainStem.startsWith(name)) ?? "";
+  const tail = plainStem.slice(show.length);
+  return showExtra([], tail) === "name" && TRAILER_STEM_RE.test(tail);
+}
 
 export interface SeriesFile {
   readonly libraryId: string;
@@ -52,6 +84,8 @@ export interface SeriesMember<T extends Item = Item> {
   readonly episodeEnd?: number;
   /** File name without its extension, for imported files only. */
   readonly fileName?: string;
+  /** True for unmatched trailers/teasers inside a show folder so they do not count as episodes or start on Play. */
+  readonly isTrailer?: boolean;
 }
 
 export interface SeriesGroup<T extends Item = Item> {
@@ -146,21 +180,26 @@ export function groupSeries<T extends Item>(items: readonly T[], files: Readonly
   const place = (item: T) => {
     const file = files.get(item.fileId);
     if (!file) return null;
+    const isTrailer = !MANAGED.test(item.itemKey) && isShowTrailerPath(file.relativePath);
     const parts = file.relativePath.split("/").filter(Boolean);
     const name = parts.pop() ?? "";
+    while (parts.length > 1 && (SEASON_FOLDER.test(parts.at(-1)!) || TRAILER_FOLDER_RE.test(parts.at(-1)!))) parts.pop();
     while (parts.length > 0 && SEASON_FOLDER.test(parts.at(-1)!)) parts.pop();
     const identity = catalogIdentity(name, "", "series");
-    const marker = /^S(\d+)E(\d+)$/.exec(identity.episodeKey ?? "");
+    const marker = !isTrailer ? /^S(\d+)E(\d+)$/.exec(identity.episodeKey ?? "") : null;
     // A season folder can contain bare episode keys and a show folder can
     // contain extras. Explicit show titles still separate files in flat folders.
     const folder = words(parts.at(-1) ?? "");
     const title = words(identity.title) || folder;
     const suffix = title.startsWith(folder) ? title.slice(folder.length) : title;
-    const show = !marker && folder && /^(behindthescenes|extras?|bonus|featurette|trailer)/.test(suffix)
-      ? folder : title;
+    const show = isTrailer && folder
+      ? folder
+      : !marker && folder && /^(behindthescenes|extras?|bonus|featurette|trailer)/.test(suffix)
+        ? folder : title;
     return {
       at: show ? `${file.libraryId}\0${parts.join("/")}\0${show}` : null,
       fileName: name.replace(/\.[^.]+$/, ""),
+      ...(isTrailer ? { isTrailer: true } : {}),
       ...(marker ? { season: Number(marker[1]), episode: Number(marker[2]) } : {}),
     };
   };
@@ -189,6 +228,7 @@ export function groupSeries<T extends Item>(items: readonly T[], files: Readonly
       const member: SeriesMember<T> = {
         item,
         ...(where ? { fileName: where.fileName } : {}),
+        ...(where?.isTrailer ? { isTrailer: true } : {}),
         ...(where?.season !== undefined ? { season: where.season, episode: where.episode } : {}),
       };
       if (!where?.at) { add(`file\0${item.fileId}`, member); continue; }
@@ -223,24 +263,28 @@ export const showFiles = (files: readonly ShowFile[], plays: ShowFile, shown: { 
  * when every visible file is, and `watchedCount` counts watched files.
  */
 export function seriesRow<T extends Item>(group: SeriesGroup<T>): Record<string, unknown> & { fileId: string; episodeCount: number; metadataFileId?: string } {
-  const files = group.members.map(member => member.item);
+  const episodes = group.members.filter(member => !member.isTrailer);
+  const active = episodes.length > 0 ? episodes : group.members;
+  const files = active.map(member => member.item);
   const first = playsFirst(files);
-  const named = group.members.find(member => MANAGED.test(member.item.itemKey))?.item ?? first;
-  const poster = group.members.find(member => member.item.artworkUrl)?.item.artworkUrl;
-  const backdrop = group.members.find(member => member.item.backdropUrl)?.item.backdropUrl;
+  const named = active.find(member => MANAGED.test(member.item.itemKey))?.item ?? first;
+  const poster = active.find(member => member.item.artworkUrl)?.item.artworkUrl
+    ?? group.members.find(member => member.item.artworkUrl)?.item.artworkUrl;
+  const backdrop = active.find(member => member.item.backdropUrl)?.item.backdropUrl
+    ?? group.members.find(member => member.item.backdropUrl)?.item.backdropUrl;
   const { episode: _episode, artworkUrl: _poster, backdropUrl: _backdrop, watched: _watched, watchedAt: _at, unwatchedAt: _unwatchedAt, videoCodec: _codec, bluRayRemux: _remux, ...rest } = named;
-  const tracked = group.members.some(member => typeof member.item.watched === "boolean");
-  const watchedCount = group.members.filter(member => member.item.watched === true).length;
+  const tracked = active.some(member => typeof member.item.watched === "boolean");
+  const watchedCount = active.filter(member => member.item.watched === true).length;
   return {
     ...rest,
     fileId: first.fileId,
     ...showFiles(files, first, named),
     ...(poster ? { artworkUrl: poster } : {}),
     ...(backdrop ? { backdropUrl: backdrop } : {}),
-    episodeCount: group.members.length,
+    episodeCount: episodes.length,
     ...videoCodecsOf(files.map(file => file.videoCodec as VideoCodecName | undefined)),
     ...remuxField(files.some(file => file.bluRayRemux === true)),
-    ...(tracked ? { watched: watchedCount === group.members.length, watchedCount } : {}),
+    ...(tracked ? { watched: watchedCount === active.length, watchedCount } : {}),
   };
 }
 

@@ -117,14 +117,16 @@ export interface LibraryServiceOptions {
   onFilesScanned?: (libraryId: string) => Promise<string[]>;
   onScanEnd?: () => Promise<void>;
   onCatalogRemove?: (fileId: string) => Promise<void>;
-  /** Rows that a completed scan removed because their files are deleted. */
-  onFilesDeleted?: (deleted: readonly MediaCatalogRecord[], elsewhere: readonly DiskFile[]) => Promise<void>;
+  /** Rows that a completed scan removed because their files are deleted. `confirmed` is true when the user confirmed "Remove missing titles". */
+  onFilesDeleted?: (deleted: readonly MediaCatalogRecord[], elsewhere: readonly DiskFile[], confirmed?: boolean) => Promise<void>;
   /** Facts that the last scan saved of a file. They show that a file with a new name has the same content. */
   savedMedia?: { size(fileId: string): number | undefined; same(fileId: string, path: string): Promise<boolean> };
   /** Keeps the notes of the last scan of each library (ScanNotes). Without it, each scan knows only the files that are there now. */
   documents?: Pick<PluginDocumentStore, "get" | "put" | "delete">;
   /** Measured duration of a file, such as from ffprobe. Without it, a file named as a sample stays in the catalog. */
   mediaDurationMs?: (path: string) => Promise<number | undefined>;
+  /** Logger for skipped symlinks, disc images (.iso) and scan diagnostics. */
+  log?: { info?(fields: object, message: string): void; warn?(fields: object, message: string): void };
 }
 
 /**
@@ -442,6 +444,7 @@ export class LibraryService {
   readonly #mediaDurationMs?: LibraryServiceOptions["mediaDurationMs"];
   readonly #savedMedia?: LibraryServiceOptions["savedMedia"];
   readonly #documents?: LibraryServiceOptions["documents"];
+  readonly #log?: LibraryServiceOptions["log"];
 
   constructor(opts: LibraryServiceOptions) {
     this.#bus = opts.bus;
@@ -456,6 +459,7 @@ export class LibraryService {
     this.#mediaDurationMs = opts.mediaDurationMs;
     this.#savedMedia = opts.savedMedia;
     this.#documents = opts.documents;
+    this.#log = opts.log;
   }
 
   /** Confirmed AppleDouble files and samples are not media. Without proof, a file stays. */
@@ -841,6 +845,8 @@ export class LibraryService {
     const planned = folderMoves(rows, earlierRoots(rows, root), root);
     const notMedia = new Set<string>();
     const errors: string[] = [];
+    const skippedSymlinks: string[] = [];
+    const skippedIsoFiles: string[] = [];
     let skipped = 0;
 
     // Scan-wide limits, so nested directories never multiply in-flight IO or probes.
@@ -851,8 +857,9 @@ export class LibraryService {
     /** Reads a file only when its name says that it can be a sample or a resource fork. Null for a file that is a link now. */
     const readsAsMedia = async (path: string, name: string, directory: string): Promise<boolean | null> => {
       // A matched row stays in the scan: its match was a choice.
-      if (!(appleDoubleName(name, directory) || sampleName(name, directory))
-        || (byPath.get(path) ?? planned.get(path)?.row)?.itemKey.startsWith("existing:") === false) return true;
+      const known = byPath.get(path) ?? planned.get(path)?.row;
+      if (known?.itemKey.startsWith("existing:") === false) return true;
+      if (!(appleDoubleName(name, directory) || sampleName(name, directory))) return true;
       return oneProbe(async () => !(await lstat(path)).isFile() || await isLink(path) ? null : !await this.#notMedia(path, name, directory));
     };
 
@@ -865,14 +872,37 @@ export class LibraryService {
       } catch (err) {
         return failed(directory, err);
       }
-      const candidates = entries.filter((entry) => entry.name !== ".tantalar-recycle" && !entry.isSymbolicLink() && (!entry.isFile() || isVideoName(entry.name)))
-        .map((entry) => entry.name).sort((a, b) => a.localeCompare(b));
-      skipped += entries.length - candidates.length;
+      const candidates: string[] = [];
+      for (const entry of entries) {
+        if (entry.name === ".tantalar-recycle") {
+          skipped += 1;
+          continue;
+        }
+        if (entry.isSymbolicLink()) {
+          skipped += 1;
+          skippedSymlinks.push(relative(root, join(directory, entry.name)).split(sep).join("/"));
+          continue;
+        }
+        if (entry.isFile() && !isVideoName(entry.name)) {
+          skipped += 1;
+          if (extname(entry.name).toLowerCase() === ".iso") {
+            skippedIsoFiles.push(relative(root, join(directory, entry.name)).split(sep).join("/"));
+          }
+          continue;
+        }
+        candidates.push(entry.name);
+      }
+      candidates.sort((a, b) => a.localeCompare(b));
       const found = await Promise.all(candidates.map(async (name): Promise<{ files: string[]; errors: string[] }> => {
         let path = join(directory, name);
         try {
           // Look again, so that a file that became a link after the directory was read is still rejected.
           const info = await io(() => lstat(path));
+          if (info.isSymbolicLink()) {
+            skipped += 1;
+            skippedSymlinks.push(relative(root, path).split(sep).join("/"));
+            return { files: [], errors: [] };
+          }
           // A disk can list a name with accents in another form than the catalog has.
           if (info.isDirectory() || !/^[ -~]+$/.test(name)) path = await io(() => realpath(path));
           const inside = isInside(root, path);
@@ -899,11 +929,24 @@ export class LibraryService {
       try {
         if (byPath.has(path) || !await isLink(path)) return [path];
         skipped += 1;
+        skippedSymlinks.push(relative(root, path).split(sep).join("/"));
       } catch (err) {
         errors.push(`${relative(root, path)}: ${(err as Error).message}`);
       }
       return [];
     }))).flat();
+    if (skippedSymlinks.length > 0) {
+      this.#log?.info?.(
+        { libraryId: lib.id, count: skippedSymlinks.length, examples: skippedSymlinks.slice(0, 10) },
+        `library scan skipped ${skippedSymlinks.length} symbolic ${skippedSymlinks.length === 1 ? "link" : "links"} (symlinks are not followed)`,
+      );
+    }
+    if (skippedIsoFiles.length > 0) {
+      this.#log?.info?.(
+        { libraryId: lib.id, count: skippedIsoFiles.length, examples: skippedIsoFiles.slice(0, 10) },
+        `library scan skipped ${skippedIsoFiles.length} .iso disc ${skippedIsoFiles.length === 1 ? "image" : "images"} (disc images are not supported)`,
+      );
+    }
     const seen = new Set(files);
     progress.phase = "cataloguing";
     progress.total = files.length;
@@ -1092,9 +1135,23 @@ export class LibraryService {
       }
       if (current) {
         existing += 1;
-        // Unchanged files catalogued before detection existed get a clear label once.
-        if (current.method === "existing" && current.quality === "unknown" && quality !== "unknown") {
-          current = await this.#mediaCatalog.fillExistingQuality(current.fileId, quality) ?? current;
+        // Re-read quality from the filename when a file was renamed or when an
+        // existing file's filename quality label changed.
+        if (quality !== "unknown" && current.quality !== quality && (current.method === "existing" || moved.has(current.fileId))) {
+          if (current.method === "existing" && current.quality === "unknown") {
+            current = await this.#mediaCatalog.fillExistingQuality(current.fileId, quality) ?? current;
+          } else {
+            current = (await this.#mediaCatalog.put({
+              fileId: current.fileId,
+              libraryId: current.libraryId,
+              itemKey: current.itemKey,
+              versionId: current.versionId,
+              path: current.path,
+              quality,
+              method: current.method,
+              sourceHash: current.sourceHash,
+            })).record;
+          }
         }
         try {
           await this.#onCatalogUpsert?.(current, lib, true, files);
@@ -1128,8 +1185,22 @@ export class LibraryService {
           // The new name gives no other title, so the file keeps its match and its positions.
           await this.#mediaCatalog.delete(inserted.fileId);
           await this.#mediaCatalog.movePaths([{ fileId: row.fileId, from: row.path, to: path }]);
+          const renamedQuality = detectFileQuality(relative(root, path).split(sep).join("/"));
+          let updatedRow: MediaCatalogRecord = { ...row, path };
+          if (renamedQuality !== "unknown" && renamedQuality !== row.quality) {
+            updatedRow = (await this.#mediaCatalog.put({
+              fileId: row.fileId,
+              libraryId: row.libraryId,
+              itemKey: row.itemKey,
+              versionId: row.versionId,
+              path,
+              quality: renamedQuality,
+              method: row.method,
+              sourceHash: row.sourceHash,
+            })).record;
+          }
           await this.#onCatalogRemove?.(inserted.fileId);
-          await this.#onCatalogUpsert?.({ ...row, path }, lib, true, files);
+          await this.#onCatalogUpsert?.(updatedRow, lib, true, files);
           // A name with a year, an ID or an episode states a title. The person does not see that the match is still the old one.
           const file = relative(root, path);
           const [, ...yearsAndIds] = JSON.parse(nameClaim(path, root, lib.kind)) as unknown[];
@@ -1149,21 +1220,26 @@ export class LibraryService {
         errors.push(`${relative(root, path)}: ${(err as Error).message}`);
       }
     }
-    // A person who confirms many missing titles does not start a download of each one.
-    if (deleted.length && this.#onFilesDeleted && confirmed === undefined) {
-      const left = new Set((await this.#mediaCatalog.listByLibrary(lib.id)).map((row) => seriesOfItemKey(row.itemKey)));
-      const lost = new Set<string>();
-      for (const row of deleted) {
-        const title = seriesOfItemKey(row.itemKey);
-        if (!left.has(title) || !existsSync(dirname(pathResolve(row.path)))) lost.add(title);
-      }
-      if (lost.size > MAX_LOST_TITLES) {
-        errors.push(`${lost.size} titles lost a folder or all their files in this library. A disk can be absent, so Tantalar does not search for them again. `
-          + "If you deleted the files and want a title again, remove the title and add it again.");
+    // When a person confirms "Remove missing titles", release the deleted files' acquired status
+    // AND unmonitor them so they neither stay falsely "Available (No file)" nor re-download.
+    if (deleted.length && this.#onFilesDeleted) {
+      if (confirmed !== undefined) {
+        await this.#onFilesDeleted(deleted, [], true);
       } else {
-        const missing = await withoutAbsentDisks(root, deleted);
-        // A file that moved to another library can wait there for the next scan of that library.
-        if (missing.length) await this.#onFilesDeleted(missing, (await lookElsewhere()).filter((file) => !catalogued.has(file.path)));
+        const left = new Set((await this.#mediaCatalog.listByLibrary(lib.id)).map((row) => seriesOfItemKey(row.itemKey)));
+        const lost = new Set<string>();
+        for (const row of deleted) {
+          const title = seriesOfItemKey(row.itemKey);
+          if (!left.has(title) || !existsSync(dirname(pathResolve(row.path)))) lost.add(title);
+        }
+        if (lost.size > MAX_LOST_TITLES) {
+          errors.push(`${lost.size} titles lost a folder or all their files in this library. A disk can be absent, so Tantalar does not search for them again. `
+            + "If you deleted the files and want a title again, remove the title and add it again.");
+        } else {
+          const missing = await withoutAbsentDisks(root, deleted);
+          // A file that moved to another library can wait there for the next scan of that library.
+          if (missing.length) await this.#onFilesDeleted(missing, (await lookElsewhere()).filter((file) => !catalogued.has(file.path)), false);
+        }
       }
     }
     await this.#documents?.put(notesOwner(lib.id), SCAN_NOTES, { at: missing.length ? notes.at : new Date().toISOString(), missing, emptied: missing.length ? emptied : [] } satisfies ScanNotes);

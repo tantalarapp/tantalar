@@ -27,9 +27,14 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const LOCK_PATH = "docs-site/docs-lock.json";
+export const RELEASE_NOTES_PATH = "docs/release-notes.md";
 export const DOCS_REPOSITORY = "tantalarapp/tantalar-docs";
 export const IMAGE_REPOSITORY = "ghcr.io/tantalarapp/tantalar";
 export const TARGETS = ["production", "staging"];
+const RECENT_CHANGELOG_COUNT = 3;
+const CHANGELOG_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const CHANGELOG_SECTION_PATTERN = /<section\b[^>]*\bdata-tantalar-changelog="true"[^>]*>[\s\S]*?<\/section>/g;
+const CHANGELOG_ALLOWED_FILES = new Set(["src/content/docs/overview/releases.md", "overview/releases/index.html"]);
 
 // User-facing app source that the docs describe. A change here, a new
 // version or a new docs commit needs a new docs review. Every path must be
@@ -162,6 +167,10 @@ function walkText(dir) {
   return files;
 }
 
+function stripAllowedChangelog(name, text) {
+  return CHANGELOG_ALLOWED_FILES.has(name) ? text.replace(CHANGELOG_SECTION_PATTERN, "") : text;
+}
+
 function staleText(root, dirs, release) {
   const problems = [];
   // The guides can name this release, or only its line: "0.1.0 Alpha" for 0.1.0 alpha.20261225.1307.
@@ -169,13 +178,531 @@ function staleText(root, dirs, release) {
   for (const dir of dirs) {
     if (!existsSync(join(root, dir))) continue;
     for (const file of walkText(join(root, dir))) {
-      const text = readFileSync(file, "utf8");
       const name = posixRelative(root, file);
+      const text = stripAllowedChangelog(name, readFileSync(file, "utf8"));
       for (const match of text.matchAll(VERSION_TEXT)) if (match[0] !== release.version) problems.push(`${name} names version ${match[0]}`);
       for (const match of text.matchAll(LABEL_TEXT)) if (!labels.includes(match[0].toLowerCase())) problems.push(`${name} names release ${match[0]}`);
     }
   }
   return problems;
+}
+
+function escapeHtml(text) {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function extractReleaseDate(version) {
+  const match = /(?:^|[.-])((?:20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01]))(?:[.-]|$)/.exec(version);
+  if (!match) return { isoDate: null, displayDate: null };
+  const raw = match[1];
+  const year = Number(raw.slice(0, 4));
+  const month = Number(raw.slice(4, 6));
+  const day = Number(raw.slice(6, 8));
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    return { isoDate: null, displayDate: null };
+  }
+  return {
+    isoDate: `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`,
+    displayDate: `${day} ${CHANGELOG_MONTHS[month - 1]} ${year}`,
+  };
+}
+
+function sentenceCaseAfterTopic(text) {
+  const trimmed = text.trim();
+  if (!trimmed || !/^[a-z]/.test(trimmed)) return trimmed;
+  if (/^(?:https?:\/\/|macOS\b|iOS\b|iPadOS\b|tvOS\b|npm\b|pnpm\b)/.test(trimmed)) return trimmed;
+  return `${trimmed[0].toUpperCase()}${trimmed.slice(1)}`;
+}
+
+function splitChangePoint(point) {
+  const match = /^([^:`\n]{1,42}):\s+(.+)$/.exec(point);
+  if (match && !/^https?$/i.test(match[1].trim())) {
+    return { topic: match[1].trim(), text: sentenceCaseAfterTopic(match[2]) };
+  }
+  return { topic: null, text: point.trim() };
+}
+
+function renderInlineMarkdown(text) {
+  const tokenPattern = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
+  let out = "";
+  let cursor = 0;
+  for (const match of text.matchAll(tokenPattern)) {
+    const start = match.index ?? 0;
+    if (start > cursor) out += escapeHtml(text.slice(cursor, start));
+    if (match[1] !== undefined) {
+      out += `<code>${escapeHtml(match[1])}</code>`;
+    } else if (match[2] !== undefined) {
+      out += `<strong>${escapeHtml(match[2])}</strong>`;
+    } else if (match[3] !== undefined && match[4] !== undefined) {
+      const href = match[4];
+      if (/^(?:https?:\/\/|\/(?!\/))/i.test(href)) {
+        out += `<a href="${escapeHtml(href)}">${escapeHtml(match[3])}</a>`;
+      } else {
+        out += escapeHtml(match[0]);
+      }
+    }
+    cursor = start + match[0].length;
+  }
+  if (cursor < text.length) out += escapeHtml(text.slice(cursor));
+  return out;
+}
+
+/** Parses docs/release-notes.md into structured changelog entries, skipping "Unreleased". */
+export function parseReleaseNotes(markdown) {
+  const sections = [];
+  let list = null;
+  let open = false;
+  for (const line of markdown.split(/\r?\n/)) {
+    if (line.startsWith("## ")) {
+      const heading = /^## (\d\S*) · (\S.*?)\s*$/.exec(line);
+      if (!heading && line.trim() !== "## Unreleased") {
+        fail(`${RELEASE_NOTES_PATH}: write "${line}" as "## <version> · <label>"`);
+      }
+      list = null;
+      open = Boolean(heading);
+      if (heading) {
+        if (sections.some((section) => section.version === heading[1])) {
+          fail(`${RELEASE_NOTES_PATH} has two sections for ${heading[1]}`);
+        }
+        const { isoDate, displayDate } = extractReleaseDate(heading[1]);
+        sections.push({ version: heading[1], label: heading[2], isoDate, displayDate, rawChanges: [] });
+      }
+    } else if (open && line.startsWith("### ")) {
+      if (line.trim() !== "### Changes") {
+        fail(`${RELEASE_NOTES_PATH}: unknown subsection "${line.slice(4).trim()}"; use "Changes"`);
+      }
+      list = sections.at(-1).rawChanges;
+    } else if (list && line.startsWith("- ")) {
+      list.push(line.slice(2).trim());
+    } else if (open && line.trim()) {
+      if (!/^\s/.test(line) || !list?.length) {
+        fail(`${RELEASE_NOTES_PATH}: "${line.slice(0, 60)}" is not a list item`);
+      }
+      list.push(`${list.pop()} ${line.trim()}`);
+    }
+  }
+  return sections
+    .filter((section) => section.rawChanges.length > 0)
+    .map(({ rawChanges, ...section }) => ({
+      ...section,
+      changes: rawChanges.map(splitChangePoint),
+    }));
+}
+
+function releaseAnchorId(version) {
+  return `release-${version.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}`;
+}
+
+function renderReleaseEntry(entry, { isLatest }) {
+  const anchorId = releaseAnchorId(entry.version);
+  const headingId = `${anchorId}-heading`;
+  const distinctLabel = entry.label.toLowerCase() !== entry.version.toLowerCase()
+    && entry.label.toLowerCase() !== entry.version.replace("-", " ").toLowerCase();
+  const latestBadge = isLatest ? ' <span class="release-entry__badge">Latest</span>' : "";
+  const labelHtml = distinctLabel ? `<span class="release-entry__label">${escapeHtml(entry.label)}</span>` : "";
+  const dateHtml = entry.isoDate && entry.displayDate
+    ? `<time class="release-entry__date" datetime="${escapeHtml(entry.isoDate)}">${escapeHtml(entry.displayDate)}</time>`
+    : "";
+  const items = entry.changes.map((change) => {
+    const topicHtml = change.topic
+      ? `<span class="release-entry__topic">${escapeHtml(change.topic)}</span>`
+      : "";
+    return `<li class="release-entry__item">${topicHtml}<span class="release-entry__text">${renderInlineMarkdown(change.text)}</span></li>`;
+  }).join("");
+  return [
+    `<article id="${anchorId}" class="release-entry${isLatest ? " release-entry--latest" : ""}" aria-labelledby="${headingId}">`,
+    `<div class="release-entry__body">`,
+    `<header class="release-entry__header">`,
+    `<div class="release-entry__identity">`,
+    `<h3 id="${headingId}" class="release-entry__version">${escapeHtml(entry.version)}</h3>${latestBadge}${labelHtml}`,
+    `</div>`,
+    dateHtml,
+    `</header>`,
+    `<ul class="release-entry__list">${items}</ul>`,
+    `</div>`,
+    `</article>`,
+  ].join("");
+}
+
+/** Renders parsed release notes as a self-contained semantic changelog block for overview/releases.md. */
+export function renderChangelog(entries, currentVersion, { recentCount = RECENT_CHANGELOG_COUNT } = {}) {
+  if (!entries.length) return "";
+  const hasCurrent = entries.some((entry) => entry.version === currentVersion);
+  const isLatestEntry = (entry, index) => entry.version === currentVersion || (!hasCurrent && index === 0);
+  const recent = entries.slice(0, recentCount);
+  const older = entries.slice(recentCount);
+  const recentHtml = recent.map((entry, index) => renderReleaseEntry(entry, { isLatest: isLatestEntry(entry, index) })).join("\n");
+  let archiveHtml = "";
+  if (older.length) {
+    const olderHtml = older.map((entry, index) => renderReleaseEntry(entry, { isLatest: isLatestEntry(entry, index + recent.length) })).join("\n");
+    const countLabel = `${older.length} ${older.length === 1 ? "release" : "releases"}`;
+    const chevron = '<svg class="release-changelog__chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    archiveHtml = [
+      `<details class="release-changelog__archive">`,
+      `<summary class="release-changelog__summary">`,
+      `<span class="release-changelog__summary-label">Earlier releases</span>`,
+      `<span class="release-changelog__summary-meta"><span class="release-changelog__count">${countLabel}</span>${chevron}</span>`,
+      `</summary>`,
+      `<div class="release-changelog__archive-list">`,
+      olderHtml,
+      `</div>`,
+      `</details>`,
+    ].join("\n");
+  }
+  return [
+    `<section class="release-changelog not-content" data-tantalar-changelog="true" aria-label="Release changelog">`,
+    `<div class="release-changelog__list">`,
+    recentHtml,
+    `</div>`,
+    archiveHtml,
+    `</section>`,
+  ].filter(Boolean).join("\n");
+}
+
+const CHANGELOG_CSS = `
+/* Release changelog vertical timeline styles injected during docs release preparation. */
+.release-changelog {
+  --timeline-gutter: 1.75rem;
+  --timeline-rail-x: 0.4375rem;
+  --timeline-node-size: 0.6875rem;
+  --timeline-node-top: 0.375rem;
+  --timeline-node-center: calc(var(--timeline-node-top) + var(--timeline-node-size) / 2);
+  --timeline-rail: var(--sl-color-gray-5);
+  --timeline-node-ring: #686d7a;
+  --timeline-topic-ink: #7fb3e8;
+  margin-block: 1.5rem 2rem;
+  color: var(--sl-color-gray-1);
+}
+:root[data-theme='light'] .release-changelog {
+  --timeline-node-ring: #7c8290;
+  --timeline-topic-ink: #2c5b8f;
+}
+.release-changelog__list,
+.release-changelog__archive-list {
+  display: block;
+  margin: 0;
+  padding: 0;
+}
+.release-entry {
+  position: relative;
+  margin: 0;
+  padding-inline-start: var(--timeline-gutter);
+  padding-bottom: 1.5rem;
+}
+.release-entry::before {
+  content: "";
+  position: absolute;
+  left: var(--timeline-rail-x);
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--timeline-rail);
+}
+.release-changelog__list > .release-entry:first-child::before {
+  top: var(--timeline-node-center);
+}
+.release-changelog:not(:has(.release-changelog__archive)) .release-changelog__list > .release-entry:last-child::before,
+.release-changelog__archive-list > .release-entry:last-child::before {
+  bottom: auto;
+  height: var(--timeline-node-center);
+}
+.release-changelog:not(:has(.release-changelog__archive)) .release-changelog__list > .release-entry:first-child:last-child::before {
+  display: none;
+}
+.release-changelog:not(:has(.release-changelog__archive)) .release-changelog__list > .release-entry:last-child,
+.release-changelog__archive-list > .release-entry:last-child {
+  padding-bottom: 0;
+}
+.release-entry::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--timeline-rail-x) - var(--timeline-node-size) / 2 + 0.5px);
+  top: var(--timeline-node-top);
+  width: var(--timeline-node-size);
+  height: var(--timeline-node-size);
+  border-radius: 50%;
+  background: var(--sl-color-bg);
+  border: 1.5px solid var(--timeline-node-ring);
+  box-sizing: border-box;
+}
+.release-entry--latest::after {
+  background: var(--tantalar-lime);
+  border-color: var(--tantalar-lime);
+}
+:root[data-theme='light'] .release-entry--latest::after {
+  background: var(--tantalar-lime);
+  border: 1.5px solid rgba(16, 18, 26, 0.34);
+}
+.release-entry__body {
+  padding-bottom: 1.5rem;
+  border-bottom: 1px solid var(--sl-color-hairline-light);
+}
+.release-changelog:not(:has(.release-changelog__archive)) .release-changelog__list > .release-entry:last-child .release-entry__body,
+.release-changelog__archive-list > .release-entry:last-child .release-entry__body {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.release-entry__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.375rem 1rem;
+}
+.release-entry__identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.625rem;
+  min-width: 0;
+}
+.release-entry__version {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  color: var(--sl-color-white);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.release-entry__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.5rem;
+  border-radius: 4px;
+  background: var(--tantalar-lime);
+  color: var(--tantalar-graphite);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid transparent;
+}
+:root[data-theme='light'] .release-entry__badge {
+  border-color: rgba(16, 18, 26, 0.18);
+}
+.release-entry__label {
+  font-size: 0.875rem;
+  color: var(--sl-color-gray-3);
+}
+.release-entry__date {
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: var(--sl-color-gray-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.release-entry__list {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.625rem;
+}
+.release-entry__item {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.6;
+  color: var(--sl-color-gray-2);
+  max-width: 68ch;
+}
+.release-entry__topic {
+  display: block;
+  margin: 0 0 0.125rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 0.84375rem;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.005em;
+  color: var(--timeline-topic-ink);
+  overflow-wrap: anywhere;
+}
+@media (min-width: 44rem) {
+  .release-entry__item:has(.release-entry__topic) {
+    display: grid;
+    grid-template-columns: 11.5rem minmax(0, 1fr);
+    align-items: baseline;
+    column-gap: 1rem;
+    max-width: none;
+  }
+  .release-entry__item:has(.release-entry__topic) .release-entry__topic {
+    margin: 0;
+  }
+  .release-entry__text {
+    max-width: 64ch;
+  }
+}
+.release-entry__text {
+  color: var(--sl-color-gray-1);
+}
+.release-entry__text code {
+  font-family: var(--sl-font-mono);
+  font-size: 0.875em;
+  padding: 0.125rem 0.375rem;
+  border-radius: 4px;
+  background: var(--sl-color-bg-inline-code);
+  color: var(--sl-color-white);
+  overflow-wrap: anywhere;
+}
+.release-entry__text a {
+  color: var(--sl-color-text-accent);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.release-changelog__archive {
+  position: relative;
+  margin: 0;
+  padding: 0;
+}
+.release-changelog__summary {
+  position: relative;
+  list-style: none;
+  margin-inline-start: var(--timeline-gutter);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  padding: 0.625rem 1rem;
+  border-radius: 8px;
+  border: 1px solid var(--sl-color-gray-5);
+  background: var(--sl-color-gray-6);
+  color: var(--sl-color-gray-1);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.release-changelog__summary::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--timeline-rail-x) - var(--timeline-gutter) - 1px);
+  top: -1px;
+  height: calc(50% + 1px);
+  width: 1px;
+  background: var(--timeline-rail);
+  pointer-events: none;
+}
+.release-changelog__archive[open] > .release-changelog__summary::before {
+  bottom: -1px;
+  height: auto;
+}
+.release-changelog__summary::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--timeline-rail-x) - var(--timeline-gutter) - 1px - 0.21875rem + 0.5px);
+  top: 50%;
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  background: var(--timeline-node-ring);
+  pointer-events: none;
+}
+.release-changelog__summary::-webkit-details-marker {
+  display: none;
+}
+:root[data-theme='light'] .release-changelog__summary {
+  background: var(--sl-color-gray-7);
+}
+@media (hover: hover) and (pointer: fine) {
+  .release-changelog__summary:hover {
+    border-color: var(--sl-color-gray-4);
+    background: color-mix(in srgb, var(--sl-color-gray-5) 35%, var(--sl-color-gray-6));
+  }
+  :root[data-theme='light'] .release-changelog__summary:hover {
+    background: var(--sl-color-gray-6);
+  }
+}
+.release-changelog__summary:focus-visible {
+  outline: 2px solid var(--sl-color-accent);
+  outline-offset: 2px;
+}
+.release-changelog__summary-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--sl-color-gray-3);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.release-changelog__chevron {
+  flex-shrink: 0;
+  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.release-changelog__archive[open] .release-changelog__chevron {
+  transform: rotate(180deg);
+}
+.release-changelog__archive-list {
+  position: relative;
+  padding-top: 1.25rem;
+}
+.release-changelog__archive-list::before {
+  content: "";
+  position: absolute;
+  left: var(--timeline-rail-x);
+  top: 0;
+  height: 1.25rem;
+  width: 1px;
+  background: var(--timeline-rail);
+}
+@media (max-width: 40rem) {
+  .release-changelog {
+    --timeline-gutter: 1.5rem;
+    --timeline-rail-x: 0.375rem;
+    --timeline-node-size: 0.625rem;
+  }
+  .release-entry {
+    padding-bottom: 1.25rem;
+  }
+  .release-entry__body {
+    padding-bottom: 1.25rem;
+  }
+  .release-entry__version {
+    font-size: 0.96875rem;
+  }
+}
+`;
+
+/** Replaces or inserts the "See what changed" section in overview/releases.md with the rendered changelog. */
+export function injectChangelogIntoReleasesPage(markdown, changelogHtml) {
+  if (!changelogHtml) return markdown;
+  const sectionBody = [
+    "## See what changed",
+    "",
+    "Also in **Control → System → Updates** and on [GitHub Releases](https://github.com/tantalarapp/tantalar/releases).",
+    "",
+    changelogHtml,
+  ].join("\n");
+  const lines = markdown.split(/\r?\n/);
+  const cleaned = [];
+  let skipping = false;
+  for (const line of lines) {
+    if (line.trim() === "## See what changed") {
+      skipping = true;
+      continue;
+    }
+    if (skipping && /^## /.test(line)) {
+      skipping = false;
+    }
+    if (!skipping) cleaned.push(line);
+  }
+  const withoutOldChanged = cleaned.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
+  const firstHeading = /\n## /;
+  if (firstHeading.test(withoutOldChanged)) {
+    return `${withoutOldChanged.replace(firstHeading, `\n\n${sectionBody}\n\n## `)}\n`;
+  }
+  return `${withoutOldChanged}\n\n${sectionBody}\n`;
 }
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -252,6 +779,24 @@ export function prepare({ appRoot, docsRoot, outDir, target, appCommit, now = ne
       }
     }
   }
+  const releaseNotesPath = join(appRoot, RELEASE_NOTES_PATH);
+  if (existsSync(releaseNotesPath)) {
+    const entries = parseReleaseNotes(readFileSync(releaseNotesPath, "utf8"));
+    const changelogHtml = renderChangelog(entries, release.version);
+    const releasesDocPath = join(outDir, "src/content/docs/overview/releases.md");
+    if (changelogHtml && existsSync(releasesDocPath)) {
+      const updated = injectChangelogIntoReleasesPage(readFileSync(releasesDocPath, "utf8"), changelogHtml);
+      writeFileSync(releasesDocPath, updated);
+      const customCssPath = join(outDir, "src/styles/custom.css");
+      if (existsSync(customCssPath)) {
+        const css = readFileSync(customCssPath, "utf8");
+        if (!css.includes(".release-changelog")) {
+          writeFileSync(customCssPath, `${css.trimEnd()}\n${CHANGELOG_CSS}`);
+        }
+      }
+    }
+  }
+
   problems.push(...staleText(outDir, ["src", "public"], release));
   problems.push(...checkExamples(outDir, appRoot));
   if (problems.length) fail(`Docs are not ready for ${release.version}:\n  - ${problems.join("\n  - ")}`);

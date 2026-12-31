@@ -360,3 +360,22 @@ it("fills the time of a hidden tab, a failed poll and another page with the samp
   expect(speedCall).toHaveBeenLastCalledWith(iso(120));
   expect(screen.getAllByTestId("usage-chart-run")).toHaveLength(1);
 }, 20_000);
+
+it("shows friendly names for excluded client plugins and flags active speed limits", async () => {
+  vi.spyOn(api, "downloadSpeed").mockResolvedValue({
+    ...answer([sample(0, 2 * 1_048_576)]),
+    excludedClients: ["dev.tantalar.plugin.fixture-download-client", "dev.tantalar.plugin.qbittorrent"],
+  });
+  vi.spyOn(api, "downloadUsage").mockResolvedValue(usage);
+  vi.spyOn(api, "downloadSpeedLimits").mockResolvedValue({
+    providers: [
+      { engine: "usenet", id: "primary", name: "Example News", bytesPerSecond: 10 * 1_048_576 },
+      { engine: "torrent", id: "native", name: "Torrents", bytesPerSecond: 0 },
+    ],
+  });
+  mount();
+  expect(await screen.findByText(/Excludes Fixture Download Client, qBittorrent\./)).toBeTruthy();
+  expect(screen.queryByText(/dev\.tantalar\.plugin\./)).toBeNull();
+  const limitBanner = await screen.findByTestId("active-speed-limits");
+  expect(limitBanner.textContent).toContain("Speed limit active: Example News (10 MB/s)");
+});

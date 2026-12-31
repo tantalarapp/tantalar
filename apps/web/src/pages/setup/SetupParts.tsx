@@ -12,7 +12,7 @@ export interface ChoiceOption<T extends string> {
 /** One-of-many choice. Each option is one full button; the selected one changes colour. */
 export function SetupChoice<T extends string>({ label, value, options, onChange, disabled = false }: {
   readonly label: string;
-  readonly value: T;
+  readonly value: T | "";
   readonly options: ReadonlyArray<ChoiceOption<T>>;
   readonly onChange: (value: T) => void;
   readonly disabled?: boolean;

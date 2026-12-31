@@ -63,4 +63,38 @@ describe("watch history artwork", () => {
       expect(history.map(entry => entry.artworkUrl)).toEqual([null, null]);
     } finally { await app.close(); }
   });
+
+  it("includes episode code and episode title on series rows in My activity", async () => {
+    const app = Fastify();
+    registerServingRoutes(app, {
+      requireAuth: async () => ({ kind: "session", scopes: [], userId: "viewer", role: "viewer" }),
+      invoke: async (operation: string) => {
+        if (operation === "history") {
+          return {
+            history: [
+              { fileId: "ep-1", itemKey: "series-harbour:S01E01", title: "Harbour Nights · S01E01", kind: "series", positionMs: 60_000, durationMs: 1_800_000, completed: false, lastWatchedAt: "2026-12-15T20:52:00.000Z", artworkUrl: null },
+              { fileId: "ep-2", itemKey: "series-harbour:S01E02", title: "Harbour Nights · S01E02", kind: "series", positionMs: 1_800_000, durationMs: 1_800_000, completed: true, lastWatchedAt: "2026-12-15T20:10:00.000Z", artworkUrl: null },
+            ],
+          };
+        }
+        throw new Error(`unexpected ${operation}`);
+      },
+      enrichItems: (async (items: Array<{ fileId: string; itemKey: string; kind?: string }>) => items.map((item) => ({
+        ...item,
+        title: "Harbour Nights",
+        episode: item.fileId === "ep-1"
+          ? { episodeKey: "S01E01", title: "First Watch" }
+          : { episodeKey: "S01E02", title: "Fog Signal" },
+      }))) as never,
+      resolvePath: () => null,
+      mediaRoots: [],
+    } as never);
+    try {
+      const { history } = (await app.inject("/api/v1/history")).json() as { history: Array<{ fileId: string; title: string }> };
+      expect(history.map((entry) => entry.title)).toEqual([
+        "Harbour Nights · S01E01 · First Watch",
+        "Harbour Nights · S01E02 · Fog Signal",
+      ]);
+    } finally { await app.close(); }
+  });
 });

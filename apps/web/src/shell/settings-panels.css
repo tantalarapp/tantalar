@@ -3,9 +3,9 @@
   display: grid;
   width: min(100%, 52rem);
   min-width: 0;
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
 }
 
 /* Matches the policy form below it in Playback. */
@@ -33,7 +33,7 @@
   max-width: 65ch;
   margin: -8px 0 0;
   padding: 0 20px 16px;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.875rem;
   line-height: 1.5;
   text-wrap: pretty;
@@ -51,12 +51,12 @@
   gap: 4px 24px;
   margin: 0;
   padding: 12px 20px;
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-settings-row > dt {
   margin: 0;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.8125rem;
   line-height: 1.5;
 }
@@ -66,7 +66,7 @@
   gap: 4px;
   min-width: 0;
   margin: 0;
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   font-size: 0.875rem;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -75,7 +75,7 @@
 .tantalar-settings-help {
   max-width: 65ch;
   margin: 0;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.8125rem;
   line-height: 1.5;
   text-wrap: pretty;
@@ -85,7 +85,7 @@
   display: grid;
   gap: 12px;
   padding: 16px 20px;
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-settings-panel__foot {
@@ -94,7 +94,7 @@
   align-items: center;
   gap: 8px 12px;
   padding: 12px 20px;
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-settings-mono {
@@ -113,10 +113,10 @@
 
 .tantalar-settings-address code {
   padding: 4px 8px;
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: 6px;
-  background: var(--tantalar-color-surface-raised, #222634);
-  color: var(--tantalar-color-text, #eef0f6);
+  background: var(--tantalar-color-surface-raised, #1f222b);
+  color: var(--tantalar-color-text, #f2f4ee);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.875rem;
   line-height: 1.5;
@@ -129,19 +129,19 @@
   max-width: 65ch;
   margin: 0;
   padding: 0 20px 16px 40px;
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   font-size: 0.875rem;
   line-height: 1.5;
 }
 
 .tantalar-settings-steps li::marker {
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-variant-numeric: tabular-nums;
 }
 
 .tantalar-settings-attribution {
   margin: 0;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.8125rem;
 }
 

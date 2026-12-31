@@ -24,7 +24,16 @@ const REASONS: Record<DuplicateReason, string> = {
 };
 
 const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
-const folderOf = (path: string) => path.split(/[\\/]/).slice(0, -1).join("/") || "/";
+const isTopLevelLibraryFile = (path: string) => !path.includes("/") && !path.includes("\\");
+const folderOf = (path: string) => isTopLevelLibraryFile(path) ? "" : (path.split(/[\\/]/).slice(0, -1).join("/") || "/");
+const folderText = (path: string) => {
+  const folder = folderOf(path);
+  return folder === "" ? "Top folder of library" : folder;
+};
+const folderSentence = (path: string) => {
+  const folder = folderOf(path);
+  return folder === "" ? "the top folder of the library" : <span translate="no">{folder}</span>;
+};
 const retention = (days: number) => days === 0 ? "Automatic cleanup is off."
   : `The recycle bin keeps the file for ${days} day${days === 1 ? "" : "s"}.`;
 /** Two sizes that differ never read the same: "18.42 GB" and "18.83 GB", not "18 GB" twice. */
@@ -174,7 +183,7 @@ export function DuplicateCompare({ fileId, keepFileId, onRecycled, onCancel }: {
   };
   return <Stack ref={comparison} gap="sm" className="duplicate-compare">
     <Text size="sm">{REASONS[current.reason] ?? "The server counts these files as copies."} Check which file to keep.</Text>
-    {sameFolder ? <Text size="sm" c="dimmed" className="duplicate-compare__folder">Both files are in <span translate="no">{folderOf(current.keep.path)}</span></Text> : null}
+    {sameFolder ? <Text size="sm" c="dimmed" className="duplicate-compare__folder">Both files are in {folderSentence(current.keep.path)}</Text> : null}
     <div className="duplicate-compare__files" role="radiogroup" aria-label="File to keep" aria-busy={busy || undefined}>
       {cards.map(file => <CompareFile key={file.fileId} group={group} file={file} other={files.find(other => other.fileId !== file.fileId) ?? file}
         showFolder={!sameFolder} fullName={sameName} keep={file.fileId === kept} onChoose={() => choose(file.fileId)} />)}
@@ -200,8 +209,8 @@ export function DuplicateCompare({ fileId, keepFileId, onRecycled, onCancel }: {
     {value ? <ConfirmDialog opened={confirming} title={`Move ${removeName} to the recycle bin?`} confirmLabel="Move to recycle bin"
       busy={recycle.isPending} onCancel={() => setConfirming(false)} onConfirm={() => recycle.mutate(value)}>
       <Stack gap="xs" className="duplicate-compare__confirm">
-        <Text size="sm"><span translate="no">{keepName}</span> stays in <span translate="no">{folderOf(value.keep.path)}</span>{value.transfer ? " and becomes the movie's file" : ""}.</Text>
-        {!sameFolder ? <Text size="sm">Move <span translate="no">{removeName}</span> from <span translate="no">{folderOf(value.remove.path)}</span>.</Text> : null}
+        <Text size="sm"><span translate="no">{keepName}</span> stays in {folderSentence(value.keep.path)}{value.transfer ? " and becomes the movie's file" : ""}.</Text>
+        {!sameFolder ? <Text size="sm">Move <span translate="no">{removeName}</span> from {folderSentence(value.remove.path)}.</Text> : null}
         <Text size="sm">{retention(value.recycleBinDays)}</Text>
       </Stack>
     </ConfirmDialog> : null}
@@ -230,7 +239,7 @@ function CompareFile({ group, file, other, showFolder, fullName, keep, onChoose 
       {codec || otherCodec ? <span data-changed={codec !== otherCodec || undefined}><span>Codec</span><span>{codec ?? "Unknown"}</span></span> : null}
       {file.bluRayRemux || other.bluRayRemux ? <span data-changed={!file.bluRayRemux !== !other.bluRayRemux || undefined}><span>Release type</span><span>{file.bluRayRemux ? REMUX_LABEL : "No label"}</span></span> : null}
       <span data-changed={file.sizeBytes !== other.sizeBytes || undefined}><span>Size</span><span>{sizeLabel(file.sizeBytes, other.sizeBytes)}</span></span>
-      {showFolder ? <span data-changed data-stacked><span>Folder</span><span translate="no">{folder}</span></span> : null}
+      {showFolder ? <span data-changed data-stacked><span>Folder</span><span translate={folder === "" ? undefined : "no"}>{folderText(file.path)}</span></span> : null}
     </span>
   </label>;
 }
@@ -266,9 +275,9 @@ export function CopyConflict({ copy, title, busy, fileId, onKeep, onCancel, onRe
     <dl className="local-file-identify__files">
       <div><dt>Already matched</dt><dd translate="no" title={copy.installedPath}>{baseName(copy.installedPath)}</dd></div>
       <div><dt>This file</dt><dd translate="no" title={copy.sourcePath}>{baseName(copy.sourcePath)}</dd></div>
-      {sameFolder ? <div><dt>Both files in</dt><dd translate="no">{folderOf(copy.sourcePath)}</dd></div> : <>
-        <div><dt>Matched folder</dt><dd translate="no">{folderOf(copy.installedPath)}</dd></div>
-        <div><dt>This folder</dt><dd translate="no">{folderOf(copy.sourcePath)}</dd></div>
+      {sameFolder ? <div><dt>Both files in</dt><dd translate={folderOf(copy.sourcePath) === "" ? undefined : "no"}>{folderText(copy.sourcePath)}</dd></div> : <>
+        <div><dt>Matched folder</dt><dd translate={folderOf(copy.installedPath) === "" ? undefined : "no"}>{folderText(copy.installedPath)}</dd></div>
+        <div><dt>This folder</dt><dd translate={folderOf(copy.sourcePath) === "" ? undefined : "no"}>{folderText(copy.sourcePath)}</dd></div>
       </>}
     </dl>
     <Group gap="xs">

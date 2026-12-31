@@ -211,12 +211,13 @@ export function MediaListsProvider({ userId, children }: { userId: string | null
     else value.rename(dialog.playlist, name);
     setDialog(null);
   };
+  const showInlineSuccess = Boolean(notice && notice.includes("Only this episode was added"));
 
   return (
     <MediaListsContext.Provider value={value}>
       {children}
       <PlaylistNameDialog dialog={dialog} onClose={() => setDialog(null)} onSubmit={submitName} />
-      <ActionNotice message={notice} title="Media lists" severity={severity} revision={revision} />
+      <ActionNotice message={notice} title="Media lists" severity={severity} revision={revision} inlineSuccess={showInlineSuccess} className="tantalar-inline-notice--floating" />
     </MediaListsContext.Provider>
   );
 }

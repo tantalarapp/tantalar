@@ -18,6 +18,7 @@ const OVERRIDABLE_REASONS: ReadonlySet<string> = new Set([
   "seeders_below_minimum",
   "seeders_not_reported",
   "language_not_allowed",
+  "release_is_from_another_country",
 ]);
 
 /** The importer replaces a file only with a higher known resolution, so any other download could not finish. */

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  formatListenAddress,
   formatStartupBanner,
   getVersionMetadata,
   TANTALAR_RELEASE,
@@ -38,6 +39,16 @@ describe("Tantalar release version", () => {
       }),
     ).toBe(
       `Tantalar ${TANTALAR_RELEASE.label} (${TANTALAR_RELEASE.version}; 0123456789abcdef) listening on http://127.0.0.1:8790\n`,
+    );
+    expect(formatListenAddress("http://127.0.0.1:8790", "0.0.0.0")).toBe("http://0.0.0.0:8790");
+    expect(formatListenAddress("http://127.0.0.1:8790", "::")).toBe("http://[::]:8790");
+    expect(
+      formatStartupBanner("http://127.0.0.1:8790", {
+        TANTALAR_BUILD_VERSION: TANTALAR_RELEASE.version,
+        TANTALAR_BUILD_COMMIT: "0123456789abcdef",
+      }, "0.0.0.0"),
+    ).toBe(
+      `Tantalar ${TANTALAR_RELEASE.label} (${TANTALAR_RELEASE.version}; 0123456789abcdef) listening on http://0.0.0.0:8790\n`,
     );
   });
 

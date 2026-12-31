@@ -118,6 +118,26 @@ describe("header search results", () => {
       ["provider", "managed"],
     ]);
   });
+
+  it("excludes scanned-file typo fallback matches when managed titles match the query directly", () => {
+    const typoScanned: CatalogItem = {
+      ...scannedFile,
+      fileId: "existing:typo",
+      itemKey: "existing:typo",
+      path: "/media/Movies/Observatroy (2020)/Observatroy.mkv",
+    };
+    const exactCatalog: CatalogItem = {
+      ...scannedFile,
+      fileId: "existing:exact",
+      itemKey: "existing:exact",
+      path: "/media/Movies/Observatory Nights (1999)/Observatory Nights (1999).mkv",
+    };
+    const titles = localTitles([managedNoFile], [typoScanned, exactCatalog], "Observatory");
+    expect(titles.map(item => item.title)).toEqual(["The Last Observatory", "Observatory Nights (1999)"]);
+    // Without a direct managed match, scanned typo fallbacks still appear.
+    const fuzzyOnly = localTitles([], [typoScanned], "Observatory");
+    expect(fuzzyOnly.map(item => item.title)).toEqual(["Observatroy"]);
+  });
 });
 
 describe("GlobalSearch", () => {

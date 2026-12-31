@@ -127,11 +127,31 @@ describe(real ? "a real SABnzbd" : "SABnzbd", () => {
     expect(existsSync(files[0].path)).toBe(true);
   }, 40_000);
 
-  it("gives the reason of a failed download, and starts it again as the same download", async () => {
+  it("gives the reason of a failed download, emits download.failed once, and starts it again as the same download", async () => {
     const id = article("gone");
-    const { downloadId } = await add(id);
+    const { downloadId } = await client("add", {
+      itemKey: "movie-example",
+      title: "Example 2020 1080p",
+      kind: "nzb",
+      sourceUrl: `${indexerUrl}/${id}?key=private`,
+      correlationId: "sab-fail-1",
+    });
     await reaches(downloadId, "failed");
     expect(await client("status", { downloadId })).toMatchObject({ state: "failed", error: expect.stringMatching(/^SABnzbd: Download failed - Not on your server/) });
+    // Repeated status/list reads must not emit duplicate DownloadFailed events.
+    await client("status", { downloadId });
+    await client("list");
+    const failedEvents = (await kernel.bus.read({ correlationId: "sab-fail-1" }))
+      .filter((event) => event.type === "dev.tantalar.event.download.failed");
+    expect(failedEvents).toHaveLength(1);
+    expect(failedEvents[0]!.payload).toMatchObject({
+      downloadId,
+      itemKey: "movie-example",
+      state: "failed",
+      error: expect.stringMatching(/^SABnzbd: Download failed - Not on your server/),
+    });
+    expect(JSON.stringify(failedEvents)).not.toContain(apiKey);
+
     articles.set(id, { name: "Example.2020.1080p.mkv", data: randomBytes(40_000) });
     expect(await client("retry", { downloadId })).toMatchObject({ downloadId, itemKey: "movie-example" });
     await reaches(downloadId, "completed");

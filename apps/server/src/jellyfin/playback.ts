@@ -145,6 +145,7 @@ export interface PlaybackRequest {
   enableDirectPlay: boolean;
   enableTranscoding: boolean;
   maxStreamingBitrate?: number;
+  maxHeight?: number;
   startTimeTicks?: number;
   audioStreamIndex?: number;
   subtitleStreamIndex?: number;
@@ -178,8 +179,12 @@ export function playbackMediaSources(
       && (profiles.length === 0 || profileAllowsDirectPlay(profiles, file.container, probe, request.audioStreamIndex))
       && !(ctx.emby && cannotSwitchAudio(request.profile, probe, request.audioStreamIndex));
     const auth = `api_key=${encodeURIComponent(request.token)}`;
-    const streams = (source.MediaStreams as Array<Record<string, unknown>>).map((stream) =>
-      stream.Type === "Subtitle" ? { ...stream, DeliveryMethod: "Embed" } : stream);
+    const rawStreams = (source.MediaStreams as Array<Record<string, unknown>>);
+    // HLS transcodes do not carry embedded subtitle tracks inside the stream, so
+    // only expose embedded subtitles on direct play and external subtitles always.
+    const streams = rawStreams
+      .filter((stream) => direct || stream.Type !== "Subtitle")
+      .map((stream) => (stream.Type === "Subtitle" ? { ...stream, DeliveryMethod: "Embed" } : stream));
     for (const track of externalSubtitles.get(file.fileId) ?? []) {
       streams.push({
         Index: track.index,
@@ -224,8 +229,12 @@ export function playbackMediaSources(
         + `&PlaySessionId=${request.playSessionId}&${auth}`;
     } else if (request.enableTranscoding) {
       const start = request.startTimeTicks && request.startTimeTicks > 0 ? `&StartTimeTicks=${Math.floor(request.startTimeTicks)}` : "";
+      const bitrateParam = request.maxStreamingBitrate && request.maxStreamingBitrate > 0
+        ? `&VideoBitrate=${Math.floor(request.maxStreamingBitrate)}` : "";
+      const heightParam = request.maxHeight && request.maxHeight > 0
+        ? `&MaxHeight=${Math.floor(request.maxHeight)}` : "";
       info.TranscodingUrl = `/Videos/${request.itemId}/master.m3u8?MediaSourceId=${sourceId}`
-        + `&PlaySessionId=${request.playSessionId}${start}${audio ? `&AudioStreamIndex=${String(audio.Index)}` : ""}&${auth}`;
+        + `&PlaySessionId=${request.playSessionId}${start}${audio ? `&AudioStreamIndex=${String(audio.Index)}` : ""}${bitrateParam}${heightParam}&${auth}`;
       info.TranscodingSubProtocol = "hls";
       info.TranscodingContainer = "ts";
     }
@@ -247,6 +256,10 @@ export interface PlaySession {
   mode: "direct" | "hls";
   /** Sound track that the app chose for an HLS session. */
   audioStreamIndex?: number;
+  /** Requested maximum output video height for a transcoded HLS session. */
+  maxHeight?: number;
+  /** Requested maximum output bitrate (kbps) for a transcoded HLS session. */
+  maxBitrateKbps?: number;
   /** Source offset applied to an HLS transcode session (ms). */
   streamOffsetMs?: number;
   /** The app sees the full title and may ask for any segment. Its positions need no offset. */

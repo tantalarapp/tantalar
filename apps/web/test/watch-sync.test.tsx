@@ -78,6 +78,8 @@ describe("watch history panel", () => {
     const trakt = await screen.findByTestId("watch-sync-trakt");
     expect(within(trakt).getByText("Not set up on this server")).toBeTruthy();
     expect(within(trakt).getByText("TANTALAR_SECRET_TRAKT_CLIENT_ID")).toBeTruthy();
+    const guideLink = within(trakt).getByRole("link", { name: "watch history guide" });
+    expect(guideLink.getAttribute("href")).toBe("https://docs.tantalar.app/use/watch-history/");
     expect(within(trakt).queryByRole("button")).toBeNull();
   });
 

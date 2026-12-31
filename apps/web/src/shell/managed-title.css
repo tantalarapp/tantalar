@@ -21,9 +21,9 @@
   gap: calc(var(--u) * 6);
   align-items: end;
   padding: calc(var(--u) * 6);
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: calc(var(--tantalar-radius-md, 8px) + 4px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
 }
 /* The backdrop fades in from the right, so text on the left keeps full contrast. */
 .manage-hero__backdrop {
@@ -59,7 +59,7 @@
   display: grid;
   gap: calc(var(--u) * 2);
   padding: calc(var(--u) * 4);
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
 }
 
@@ -81,7 +81,7 @@
   border: 0;
   border-radius: var(--tantalar-radius-md, 8px);
   background: transparent;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font: inherit;
   font-size: 0.875rem;
   text-align: start;
@@ -89,8 +89,8 @@
   transition-property: background-color, color;
   transition-duration: 150ms;
 }
-.manage-nav__link:hover { background: var(--tantalar-color-surface-raised, #222634); color: var(--tantalar-color-text, #eef0f6); }
-.manage-nav__link[aria-current] { background: var(--tantalar-color-surface-raised, #222634); color: var(--tantalar-color-text, #eef0f6); font-weight: 600; }
+.manage-nav__link:hover { background: var(--tantalar-color-surface-raised, #1f222b); color: var(--tantalar-color-text, #f2f4ee); }
+.manage-nav__link[aria-current] { background: var(--tantalar-color-surface-raised, #1f222b); color: var(--tantalar-color-text, #f2f4ee); font-weight: 600; }
 .manage-nav__link:focus-visible { outline: 2px solid var(--tantalar-color-primary); outline-offset: 2px; }
 
 .manage-content { min-width: 0; display: grid; gap: calc(var(--u) * 8); }
@@ -103,7 +103,7 @@
 }
 .manage-section + .manage-section, .manage-savebar + .manage-section {
   padding-top: calc(var(--u) * 8);
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 .manage-section .mantine-Title-root[data-order="2"] { font-weight: 600; }
 
@@ -126,7 +126,7 @@
   font-size: 0.875rem;
   font-variant-numeric: tabular-nums;
 }
-.manage-facts dt { color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.manage-facts dt { color: var(--tantalar-color-text-dimmed, #a3a8b3); }
 .manage-facts dd { margin: 0; overflow-wrap: anywhere; }
 
 .manage-artwork {
@@ -166,9 +166,9 @@
   justify-content: space-between;
   gap: calc(var(--u) * 3);
   padding: calc(var(--u) * 3) calc(var(--u) * 4);
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: calc(var(--tantalar-radius-md, 8px) + 4px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
 }
 .manage-savebar:not([data-dirty]) { border-color: transparent; background: transparent; padding-inline: 0; }
 .manage-savebar[data-dirty] {
@@ -188,16 +188,16 @@
   grid-template-columns: subgrid;
   align-items: center;
   padding-block: calc(var(--u) * 3);
-  border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
+  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
   font-size: 0.875rem;
 }
 .manage-files > div > :not(.manage-files__name) { justify-self: start; }
 /* The move button keeps the last column, also in a row without a version tag. */
 .manage-files > div > button { grid-column: -2 / -1; }
 .manage-files__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.manage-files__library { color: var(--tantalar-color-text-dimmed, #9aa0b4); font-variant-numeric: tabular-nums; }
+.manage-files__library { color: var(--tantalar-color-text-dimmed, #a3a8b3); font-variant-numeric: tabular-nums; }
 
-.manage-section--danger .mantine-Title-root { color: var(--tantalar-color-text, #eef0f6); }
+.manage-section--danger .mantine-Title-root { color: var(--tantalar-color-text, #f2f4ee); }
 
 @media (max-width: 64em) {
   .manage-layout { grid-template-columns: minmax(0, 1fr); gap: calc(var(--u) * 4); }

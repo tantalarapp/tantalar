@@ -1529,8 +1529,28 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
             <Button variant="default" onClick={onOpenAudit}>Open MCP Audit</Button>
           </Group>
         </Group>
-        <Text size="sm" mt="md">{status.healthy && status.endpoint ? "Server ready" : "Server needs attention"} · {hasWriteTools && status.mutatingToolsEnabled ? "Scoped mutations enabled" : "Read-only access"}</Text>
-        <Text size="sm" ff="monospace">{status.endpoint ?? "No active endpoint. Open Server settings to enable MCP."}</Text>
+        {(() => {
+          const mcpModuleDisabled = !status.mounted && status.state === "disabled";
+          const mcpHttpDisabled = !status.configuration.http.enabled;
+          const headline = status.healthy && status.endpoint
+            ? "Server ready"
+            : mcpModuleDisabled
+              ? "Module disabled"
+              : mcpHttpDisabled
+                ? "Server disabled"
+                : "Server needs attention";
+          const endpointText = status.endpoint ?? (
+            mcpModuleDisabled
+              ? "The MCP module is disabled in Plugins. Enable it there or apply settings below."
+              : mcpHttpDisabled
+                ? "Streamable HTTP is turned off. Open Server settings to enable it."
+                : "No active endpoint. Open Server settings to enable MCP."
+          );
+          return <>
+            <Text size="sm" mt="md">{headline} · {hasWriteTools && status.mutatingToolsEnabled ? "Scoped mutations enabled" : "Read-only access"}</Text>
+            <Text size="sm" ff="monospace">{endpointText}</Text>
+          </>;
+        })()}
         <Disclosure label="Server diagnostics">
 
         <SimpleGrid cols={{ base: 1, sm: 2 }} mt="md">
@@ -1545,7 +1565,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
           <div><Text size="xs" c="dimmed">Rate limit</Text><Text size="sm">{status.limits.rateLimitPerMinute.toLocaleString()} requests/minute</Text></div>
         </SimpleGrid>
         </Disclosure>
-        {status.recovery ? (
+        {status.recovery && status.configuration.http.enabled && !(!status.mounted && status.state === "disabled") ? (
           <Alert color="yellow" title="Recovery required" mt="md">
             <Text size="sm">{status.recovery.action}</Text>
           </Alert>
@@ -1696,7 +1716,7 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
             <TextInput label="Key name" value={keyName} onChange={(event) => setKeyName(event.currentTarget.value)} />
             <TextInput
               type="date"
-              label="Expiry (optional)"
+              label="Expires (optional)"
               value={keyExpiry}
               onChange={(event) => setKeyExpiry(event.currentTarget.value)}
             />
@@ -1927,7 +1947,7 @@ export function SettingsPage({ adminId, isAdmin }: { adminId: string | null; isA
           <PlaceholderSection
             title="Metadata"
             testId="settings-metadata"
-            description="Artwork and details come from TMDB/TVDB through the metadata module when it is mounted."
+            description="Artwork and details come from TMDB through the metadata module when it is mounted."
           />
         </Tabs.Panel>
         <Tabs.Panel value="playback" pt="sm">
@@ -1946,7 +1966,7 @@ export function SettingsPage({ adminId, isAdmin }: { adminId: string | null; isA
             <PlaceholderSection
               title="VPN"
               testId="settings-vpn"
-              description="Download traffic routes through an OpenVPN or WireGuard tunnel. A kill switch halts downloads before any leak when the tunnel drops."
+              description="Download traffic routes through a WireGuard tunnel. A kill switch halts downloads before any leak when the tunnel drops."
             />
           </AdminOnly>
         </Tabs.Panel>

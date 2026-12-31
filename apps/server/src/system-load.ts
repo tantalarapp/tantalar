@@ -117,6 +117,36 @@ export interface SystemLoadMonitorOptions {
   recoverMs?: number;
   thresholds?: Partial<SystemLoadThresholds>;
   log?: (message: string) => void;
+  /** Restored alert state from the event log across a server restart. */
+  initialState?: {
+    readonly level: SystemLoadLevel;
+    readonly reasons?: readonly SystemLoadSignal[];
+    readonly since?: string | null;
+    readonly summary?: string | null;
+  };
+}
+
+const VALID_SIGNALS = new Set<SystemLoadSignal>(["cpu_load", "io_wait", "memory", "event_loop"]);
+
+/** Parse the payload of the last `SystemLoadChanged` event to restore alert state on boot. */
+export function parseSystemLoadEvent(
+  payload: Record<string, unknown> | null | undefined,
+  occurredAt?: string | null,
+): SystemLoadMonitorOptions["initialState"] | undefined {
+  if (!payload) return undefined;
+  const level = payload.level;
+  if (level !== "normal" && level !== "high" && level !== "critical") return undefined;
+  if (level === "normal") return undefined;
+  const reasons = Array.isArray(payload.reasons)
+    ? payload.reasons.filter((value): value is SystemLoadSignal => typeof value === "string" && VALID_SIGNALS.has(value as SystemLoadSignal))
+    : [];
+  const summary = typeof payload.summary === "string" && payload.summary.trim() ? payload.summary : null;
+  return {
+    level,
+    reasons,
+    since: typeof occurredAt === "string" && Number.isFinite(Date.parse(occurredAt)) ? occurredAt : null,
+    summary,
+  };
 }
 
 interface ProcStatCpuTotals {
@@ -443,6 +473,7 @@ export class SystemLoadMonitor {
   #sinceMs: number | null = null;
   #elevatedSinceMs: number | null = null;
   #criticalSinceMs: number | null = null;
+  #deescalateSinceMs: number | null = null;
   #normalSinceMs: number | null = null;
   #lastElevatedSummary = "The server is under heavy load.";
   #lastElevatedLagMs: number | null = null;
@@ -460,7 +491,29 @@ export class SystemLoadMonitor {
     this.#recoverMs = Math.max(0, options.recoverMs ?? 30_000);
     this.#thresholds = { ...DEFAULT_SYSTEM_LOAD_THRESHOLDS, ...options.thresholds };
     this.#log = options.log;
-    this.#lastSnapshot = defaultSynchronousSnapshot(this.#now(), this.#platform);
+    const baseSnapshot = defaultSynchronousSnapshot(this.#now(), this.#platform);
+    const restored = options.initialState;
+    if (restored && (restored.level === "high" || restored.level === "critical")) {
+      const reasons = [...new Set(restored.reasons ?? [])];
+      const sinceMs = restored.since && Number.isFinite(Date.parse(restored.since)) ? Date.parse(restored.since) : this.#now();
+      const summary = restored.summary
+        || (restored.level === "critical" ? "The server is severely overloaded." : "The server is under heavy load.");
+      this.#level = restored.level;
+      this.#activeReasons = new Set(reasons);
+      this.#sinceMs = sinceMs;
+      this.#elevatedSinceMs = sinceMs;
+      this.#criticalSinceMs = restored.level === "critical" ? sinceMs : null;
+      this.#lastElevatedSummary = summary;
+      this.#lastSnapshot = {
+        ...baseSnapshot,
+        level: restored.level,
+        reasons,
+        summary,
+        since: new Date(sinceMs).toISOString(),
+      };
+    } else {
+      this.#lastSnapshot = baseSnapshot;
+    }
   }
 
   start(): void {
@@ -620,6 +673,7 @@ export class SystemLoadMonitor {
 
     if (prevLevel === "normal") {
       this.#normalSinceMs = null;
+      this.#deescalateSinceMs = null;
       if (evaluated.immediateLevel !== null) {
         nextLevel = evaluated.immediateLevel;
         this.#elevatedSinceMs = nowMs;
@@ -648,6 +702,7 @@ export class SystemLoadMonitor {
       // Currently elevated ("high" or "critical").
       if (evaluated.belowRecovery) {
         this.#criticalSinceMs = null;
+        this.#deescalateSinceMs = null;
         if (this.#normalSinceMs === null) this.#normalSinceMs = nowMs;
         if (nowMs - this.#normalSinceMs >= this.#recoverMs) {
           nextLevel = "normal";
@@ -657,6 +712,7 @@ export class SystemLoadMonitor {
       } else {
         this.#normalSinceMs = null;
         if (prevLevel === "high") {
+          this.#deescalateSinceMs = null;
           if (evaluated.immediateLevel === "critical") {
             nextLevel = "critical";
             this.#criticalSinceMs = nowMs;
@@ -667,6 +723,19 @@ export class SystemLoadMonitor {
             }
           } else {
             this.#criticalSinceMs = null;
+          }
+        } else if (prevLevel === "critical") {
+          // Step down from critical to high after sustained moderate (non-critical) load
+          // rather than staying critical until full recovery to normal.
+          if (evaluated.rawLevel === "critical" || evaluated.immediateLevel === "critical") {
+            this.#deescalateSinceMs = null;
+          } else {
+            this.#criticalSinceMs = null;
+            if (this.#deescalateSinceMs === null) this.#deescalateSinceMs = nowMs;
+            if (nowMs - this.#deescalateSinceMs >= this.#recoverMs) {
+              nextLevel = "high";
+              this.#deescalateSinceMs = null;
+            }
           }
         }
       }

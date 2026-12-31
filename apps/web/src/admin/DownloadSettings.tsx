@@ -169,7 +169,7 @@ function SpeedLimits() {
     <form className="tantalar-download-settings__engine tantalar-download-settings__wide" aria-labelledby={`${id}-title`} onSubmit={(event) => void save(event)} noValidate>
       <header>
         <Title order={2} id={`${id}-title`} className="tantalar-download-settings__title">Speed limits</Title>
-        <Text size="sm" c="dimmed">The highest download speed of each provider. Use 0 for no limit.</Text>
+        <Text size="sm" c="dimmed">The highest download speed of each provider, in binary MB/s (1 MB = 1,024 KB) to match the live speed chart. Use 0 for no limit.</Text>
       </header>
       <div className="tantalar-download-settings__fields">
         <div className="tantalar-download-settings__speeds">
@@ -379,7 +379,7 @@ function EngineForm({ engine, settings, maxLimit, onOpenSetup }: {
           id={`${id}-free`}
           name={`${engine}.minFreeBytes`}
           label="Minimum free space"
-          description="A download does not start when the download folder has less free space than this."
+          description="A download does not start when the download folder has less free space than this. Sizes use decimal units (1 GB = 1,000 MB)."
           zeroMeaning="0 bytes: no reserve"
           draft={draft.minFree}
           error={minFree.ok ? null : minFree.error}
@@ -423,7 +423,7 @@ function UnavailableEngine({ engine, onRetry, onOpenSetup, retrying }: {
         <Title order={2} id={`${id}-title`} className="tantalar-download-settings__title">{engine.label}</Title>
       </header>
       <div className="tantalar-download-settings__unavailable" role="status">
-        <Text size="sm">{engine.error} Nothing was changed.</Text>
+        <Text size="sm">{engine.error} Nothing was changed. If you use an external download client, set its limits in that app.</Text>
         <div className="tantalar-download-settings__actions">
           {onOpenSetup ? <Button type="button" variant="default" onClick={onOpenSetup}>{engine.label} setup</Button> : null}
           <Button type="button" variant="default" loading={retrying} onClick={onRetry}>Retry</Button>

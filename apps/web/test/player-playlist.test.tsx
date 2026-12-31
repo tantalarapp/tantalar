@@ -251,4 +251,63 @@ describe("next episode", () => {
     expect(adjacentEpisodes(withSpecials, "sp1")).toMatchObject({ previous: null, next: { fileId: "sp2" } });
     expect(adjacentEpisodes(withSpecials, "sp2")).toMatchObject({ previous: { fileId: "sp1" }, next: null });
   });
+
+  it("reserves previous and next episode buttons while the episode list is still loading", async () => {
+    const items = [
+      { ...episode("e1", "series-clock:S01E01", 1, 1), episode: { episodeKey: "S01E01", title: "Pilot" } },
+      { ...episode("e2", "series-clock:S01E02", 1, 2), episode: { episodeKey: "S01E02", title: "Second" } },
+    ];
+    library(items);
+    let resolveEpisodes!: (value: { items: SeriesEpisode[] }) => void;
+    vi.spyOn(api, "seriesEpisodes").mockReturnValue(new Promise(resolve => { resolveEpisodes = resolve; }));
+    await open(undefined, "e1");
+    // Buttons are already rendered in place (disabled) before seriesEpisodes resolves, preventing transport shift.
+    const prevBtn = await screen.findByRole("button", { name: "Previous episode" }) as HTMLButtonElement;
+    const nextBtn = screen.getByRole("button", { name: "Next episode" }) as HTMLButtonElement;
+    expect(prevBtn.disabled).toBe(true);
+    expect(nextBtn.disabled).toBe(true);
+    await act(async () => { resolveEpisodes({ items }); });
+    await waitFor(() => expect(nextBtn.disabled).toBe(false));
+    expect(prevBtn.disabled).toBe(true);
+  });
+
+  it("keeps keyboard focus inside the player when stepping to the next episode", async () => {
+    const items = [
+      { ...episode("e1", "series-clock:S01E01", 1, 1), episode: { episodeKey: "S01E01", title: "Pilot" } },
+      { ...episode("e2", "series-clock:S01E02", 1, 2), episode: { episodeKey: "S01E02", title: "Second" } },
+      { ...episode("e3", "series-clock:S01E03", 1, 3), episode: { episodeKey: "S01E03", title: "Third" } },
+    ];
+    library(items);
+    vi.spyOn(api, "seriesEpisodes").mockResolvedValue({ items });
+    let resolveSecond!: (value: PlaybackNegotiation) => void;
+    vi.spyOn(api, "negotiate").mockImplementation((fileId) =>
+      fileId === "e2" ? new Promise(resolve => { resolveSecond = resolve; }) : Promise.resolve(negotiation(fileId)),
+    );
+    const { rerender } = render(
+      <MantineProvider env="test"><QueryClientProvider client={client}><MediaListsProvider userId="u1">
+        <PlayerPage fileId="e1" />
+      </MediaListsProvider></QueryClientProvider></MantineProvider>,
+    );
+    const nextBtn = await screen.findByRole("button", { name: "Next episode" }) as HTMLButtonElement;
+    await waitFor(() => expect(nextBtn.disabled).toBe(false));
+    nextBtn.focus();
+    expect(document.activeElement).toBe(nextBtn);
+    fireEvent.click(nextBtn);
+    expect(window.location.hash).toBe("#/watch/e2");
+    // Host router updates fileId prop to e2 while e2 negotiation is still pending.
+    rerender(
+      <MantineProvider env="test"><QueryClientProvider client={client}><MediaListsProvider userId="u1">
+        <PlayerPage fileId="e2" />
+      </MediaListsProvider></QueryClientProvider></MantineProvider>,
+    );
+    const stage = document.querySelector(".tantalar-player-stage")!;
+    await waitFor(() => expect(stage.contains(document.activeElement)).toBe(true));
+    expect(document.activeElement).not.toBe(document.body);
+    await act(async () => { resolveSecond(negotiation("e2")); });
+    await waitFor(() => {
+      const next = screen.getByRole("button", { name: "Next episode" }) as HTMLButtonElement;
+      expect(next.disabled).toBe(false);
+      expect(document.activeElement).toBe(next);
+    });
+  });
 });

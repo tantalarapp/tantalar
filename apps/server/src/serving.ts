@@ -21,8 +21,10 @@ import { collectionFacets, filterByInitial, filterByWatched, mediaCollectionFiel
 import { KeptLists } from "./kept-lists.js";
 import { compareMembers, groupSeries, seriesFields, seriesRow, SHOW_FILES, type SeriesFile } from "./series-groups.js";
 import { createReadStream, statSync, existsSync, readFileSync, realpathSync } from "node:fs";
-import { open, realpath } from "node:fs/promises";
-import { extname, resolve as pathResolve, sep } from "node:path";
+import { open, realpath, stat } from "node:fs/promises";
+import { basename, extname, resolve as pathResolve, sep } from "node:path";
+import type { MediaEpisodeInput, MediaSegmentStore } from "./media-segments.js";
+import { formatSeekPreviewVtt, type SeekPreviewService } from "./seek-previews.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type { createMovieMetadataService, TaggedImage } from "./movie-metadata.js";
 import { registerWatchSyncRoutes, type WatchSyncOptions } from "./watch-sync/routes.js";
@@ -90,7 +92,7 @@ export interface ServingDeps {
    */
   resolveSegmentPath?: (sessionId: string, segment: string) => string | null;
   /** Replaced in tests. */
-  wakeDisk?: (filePath: string) => Promise<void>;
+  wakeDisk?: (filePath: string) => Promise<boolean | void>;
   /** Root that contains all resolved HLS output files. */
   hlsRoot?: string;
   /**
@@ -99,6 +101,12 @@ export interface ServingDeps {
   segmentPayload?: () => Buffer;
   /** Opt-in Trakt and Simkl watch history sync for the signed-in account. */
   watchSync?: WatchSyncOptions;
+  /** On-demand intro/recap/credits segment store (never scans idle disks automatically). */
+  mediaSegments?: MediaSegmentStore;
+  /** Resolve sibling episodes in the same show/season for on-demand audio segment analysis. */
+  resolveSeasonEpisodes?: (fileId: string) => Promise<ReadonlyArray<{ fileId: string; filePath: string; durationSec?: number | null }>>;
+  /** On-demand seek-bar preview thumbnail sprite generator and local cache. */
+  seekPreviews?: SeekPreviewService;
 }
 
 const RANGE_RE = /^bytes=(\d*)-(\d*)$/;
@@ -293,8 +301,24 @@ export interface HlsTranscodeDeps {
   mediaRoots: () => Promise<readonly string[]>;
   hlsRoot?: string;
   resolveSegmentPath?: (sessionId: string, segment: string) => string | null;
-  /** Replaced in tests. */
-  wakeDisk?: (filePath: string) => Promise<void>;
+  /** Replaced in tests. Returns false if the wake timed out before storage responded. */
+  wakeDisk?: (filePath: string) => Promise<boolean | void>;
+}
+
+/** Safe user-facing storage name derived from the matching library root folder (never a raw full path). */
+function storageLabelFor(roots: readonly string[], realSource: string): string {
+  for (const root of roots) {
+    try {
+      const realRoot = realpathSync(pathResolve(root));
+      if (isInside(realRoot, realSource)) {
+        const name = basename(realRoot);
+        if (name) return `"${name}"`;
+      }
+    } catch {
+      // Ignore unreadable roots while searching for a label.
+    }
+  }
+  return "media storage";
 }
 
 /** The real path of a media file, or null when it is missing or outside the media roots. */
@@ -310,15 +334,23 @@ const DISK_WAKE_LIMIT_MS = 20_000;
 /**
  * Wait until the disk of a media file answers. A hard disk that sleeps needs about 10 seconds to start, and the time
  * limits of FFmpeg must not count them. The system can hold the start of a file in memory while its disk sleeps, so
- * this reads at a random place. An error is left to FFmpeg, which names the cause.
+ * this reads at a random place. Returns true when storage answered before `limitMs`, false on timeout.
  */
-export async function wakeDisk(filePath: string, limitMs = DISK_WAKE_LIMIT_MS, read = readSomewhere): Promise<void> {
+async function wakeDiskWithStatus(filePath: string, limitMs = DISK_WAKE_LIMIT_MS, read = readSomewhere): Promise<boolean> {
   const limit = new AbortController();
-  await Promise.race([
-    read(filePath).catch(() => undefined),
-    delay(limitMs, undefined, { signal: limit.signal }).catch(() => undefined),
+  const outcome = await Promise.race([
+    read(filePath).then(() => "ok" as const, () => "ok" as const),
+    delay(limitMs, "timeout" as const, { signal: limit.signal }).catch(() => "ok" as const),
   ]);
   limit.abort();
+  return outcome !== "timeout";
+}
+
+/**
+ * Wait until the disk of a media file answers. Gives up after `limitMs` and leaves unreadable files to FFmpeg.
+ */
+export async function wakeDisk(filePath: string, limitMs = DISK_WAKE_LIMIT_MS, read = readSomewhere): Promise<void> {
+  await wakeDiskWithStatus(filePath, limitMs, read);
 }
 
 /** Reads that the title pages may have open. Each one holds a file thread of the process, which has four, until its disk answers. */
@@ -355,7 +387,10 @@ export async function startHlsTranscode(
   if (!playlistPath || !isInside(pathResolve(deps.hlsRoot), pathResolve(playlistPath))) {
     return { ok: false, status: 503, error: "HLS output path is not configured safely" };
   }
-  await (deps.wakeDisk ?? wakeDisk)(realSource);
+  const startedAt = Date.now();
+  const diskAwoke = deps.wakeDisk
+    ? (await deps.wakeDisk(realSource)) !== false
+    : await wakeDiskWithStatus(realSource);
   const started = await deps.invoke("start-worker", {
     sessionId, inputPath: realSource, ...(startPositionMs !== undefined ? { startPositionMs } : {}),
   }) as Record<string, unknown>;
@@ -365,7 +400,12 @@ export async function startHlsTranscode(
     // A jump far into a large file can take longer. The caller waits for its segment, and the session continues.
     if (startPositionMs !== undefined) return { ok: true, started };
     await deps.invoke("cancel-session", { sessionId }).catch(() => undefined);
-    return { ok: false, status: 503, error: "FFmpeg did not produce a playable HLS stream within 12 seconds" };
+    const elapsedSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+    const storageLabel = storageLabelFor(await deps.mediaRoots(), realSource);
+    const error = diskAwoke === false
+      ? `Storage (${storageLabel}) did not respond within ${elapsedSeconds} seconds. Check that the disk or network share is connected and awake, then try again.`
+      : `FFmpeg did not produce a playable HLS stream from ${storageLabel} within ${elapsedSeconds} seconds. Check that the storage is responding and try again.`;
+    return { ok: false, status: 503, error };
   }
   const realPlaylist = realpathSync(pathResolve(playlistPath));
   if (!isInHlsRoot(deps.hlsRoot, realPlaylist)) {
@@ -778,7 +818,9 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
           .filter(member => member.item.kind === "series")
           .sort(compareMembers);
         if (!sortedMembers.some(member => member.item.fileId === seriesOf)) return reply.code(404).send({ error: "series not found" });
-        return { items: sortedMembers.map(({ item, season, episode, episodeEnd, fileName }) => ({
+        const nonTrailerMembers = sortedMembers.filter(member => !member.isTrailer);
+        const visibleMembers = nonTrailerMembers.length > 0 ? nonTrailerMembers : sortedMembers;
+        return { items: visibleMembers.map(({ item, season, episode, episodeEnd, fileName }) => ({
           ...item,
           ...(season !== undefined ? { seasonNumber: season } : {}),
           ...(episode !== undefined ? { episodeNumber: episode } : {}),
@@ -898,14 +940,24 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
     if (!viewer) return;
     const body = (request.body ?? {}) as Record<string, unknown>;
     return guard(
-      () =>
-        deps.invoke("set-resume", {
+      async () => {
+        const result = await deps.invoke("set-resume", {
           userId: viewer.userId,
           fileId: request.params.fileId,
           positionMs: body.positionMs,
           durationMs: body.durationMs,
           allowRewind: body.allowRewind,
-        }),
+        }) as { resumePoint?: { positionMs?: number; durationMs?: number; dismissedAt?: string } };
+        const pt = result?.resumePoint;
+        const completed = Boolean(
+          pt && typeof pt.durationMs === "number" && pt.durationMs > 0
+          && typeof pt.positionMs === "number" && pt.positionMs / pt.durationMs >= 0.9,
+        );
+        if (completed || pt?.dismissedAt || (body.allowRewind === true && body.positionMs === 0)) {
+          keptLists.invalidate(viewer.userId);
+        }
+        return result;
+      },
       reply,
     );
   });
@@ -916,7 +968,11 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
     if (!viewer) return;
     const watched = ((request.body ?? {}) as Record<string, unknown>).watched;
     if (typeof watched !== "boolean") return reply.code(400).send({ error: "watched must be a boolean" });
-    return guard(() => deps.invoke("set-watched", { userId: viewer.userId, fileId: request.params.fileId, watched }), reply);
+    return guard(async () => {
+      const result = await deps.invoke("set-watched", { userId: viewer.userId, fileId: request.params.fileId, watched });
+      keptLists.invalidate(viewer.userId);
+      return result;
+    }, reply);
   });
 
   app.get("/api/v1/library/:fileId/resume", async (request: any, reply: any) => {
@@ -983,20 +1039,48 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
     if (!viewer) return;
     return guard(async () => {
       const { history } = await deps.invoke("history", { userId: viewer.userId }) as {
-        history: Array<{ fileId: string; itemKey?: string; kind?: string; artworkUrl?: string | null }>;
+        history: Array<{ fileId: string; itemKey?: string; title?: string; kind?: string; artworkUrl?: string | null }>;
       };
-      // The plugin holds no metadata. Use the authorized poster proxy that Home cards use.
+      // The plugin holds no metadata. Use the authorized poster proxy that Home cards use,
+      // and enrich series entries with episode code + episode title so two episodes are distinct.
       const posters = new Map<string, string>();
+      const episodeLabels = new Map<string, string>();
       const keyed = history.flatMap(({ fileId, itemKey, kind }) => typeof itemKey === "string" ? [{ fileId, itemKey, kind }] : []);
       if (deps.enrichItems && keyed.length > 0) {
-        const enriched = await deps.enrichItems(keyed).catch(() => []) as Array<{ fileId: string; artworkUrl?: unknown }>;
+        const enriched = await deps.enrichItems(keyed).catch(() => []) as Array<{
+          fileId: string;
+          kind?: string;
+          title?: unknown;
+          artworkUrl?: unknown;
+          episode?: { episodeKey?: unknown; title?: unknown } | null;
+        }>;
         for (const item of enriched) {
           const proxy = `/api/v1/library/${encodeURIComponent(item.fileId)}/artwork/poster`;
           // A custom poster adds `?v=` so browsers load the new image.
           if (typeof item.artworkUrl === "string" && item.artworkUrl.split("?")[0] === proxy) posters.set(item.fileId, item.artworkUrl);
+          if (item.kind === "series" && item.episode && typeof item.episode === "object") {
+            const show = typeof item.title === "string" && item.title.trim() ? item.title.trim() : null;
+            const code = typeof item.episode.episodeKey === "string" && item.episode.episodeKey.trim()
+              ? item.episode.episodeKey.trim().toUpperCase()
+              : null;
+            const epTitle = typeof item.episode.title === "string" && item.episode.title.trim()
+              ? item.episode.title.trim()
+              : null;
+            const parts: string[] = [];
+            if (show) parts.push(show);
+            if (code) parts.push(code);
+            if (epTitle && (!code || epTitle.toUpperCase() !== code)) parts.push(epTitle);
+            if (parts.length > 0) episodeLabels.set(item.fileId, parts.join(" · "));
+          }
         }
       }
-      return { history: history.map(({ itemKey: _itemKey, ...entry }) => ({ ...entry, artworkUrl: posters.get(entry.fileId) ?? null })) };
+      return {
+        history: history.map(({ itemKey: _itemKey, ...entry }) => ({
+          ...entry,
+          ...(entry.kind === "series" && episodeLabels.has(entry.fileId) ? { title: episodeLabels.get(entry.fileId) } : {}),
+          artworkUrl: posters.get(entry.fileId) ?? null,
+        })),
+      };
     }, reply);
   });
 
@@ -1051,7 +1135,7 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
           inputPaths[id] = source;
         }
         // FFmpeg has 8 seconds to name the keyframe. Serving chooses the version later, so each disk must be awake.
-        await Promise.all(Object.values(inputPaths).map(deps.wakeDisk ?? (path => wakeDisk(path))));
+        await Promise.all(Object.values(inputPaths).map((path) => (deps.wakeDisk ?? wakeDisk)(path)));
       }
       const { policySubtitleLanguage, ...out } = (await deps.invoke("negotiate", {
         ...(deps.prepareProbe ? { prepared, inputPaths } : {}),
@@ -1116,7 +1200,10 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
       for (const root of [...await mediaRoots()].sort((a, b) => other(a) - other(b))) {
         const realRoot = await realpath(root).catch(() => null);
         // The same read as `wakeDisk`, without its limit: a read that is still open must keep its place.
-        if (realRoot && isInside(realRoot, real)) return await (deps.wakeDisk ?? readSomewhere)(real);
+        if (realRoot && isInside(realRoot, real)) {
+          await (deps.wakeDisk ?? readSomewhere)(real);
+          return;
+        }
       }
     } finally {
       waking.delete(fileId);
@@ -1330,10 +1417,14 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
     const state = await authorizedSession(request, reply, true);
     if (!state) return;
     airplayGrants.revokeSession(String(request.params.sessionId));
-    return guard(() => deps.invoke("close-session", {
-      sessionId: request.params.sessionId,
-      reason: "client_close",
-    }), reply);
+    return guard(async () => {
+      const result = await deps.invoke("close-session", {
+        sessionId: request.params.sessionId,
+        reason: "client_close",
+      });
+      if (typeof state.userId === "string") keptLists.invalidate(state.userId);
+      return result;
+    }, reply);
   };
 
   app.delete("/api/v1/transcode-session/:sessionId", closeOwnedSession);
@@ -1603,4 +1694,196 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
       ...(deps.enrichItems ? { enrichItems: deps.enrichItems } : {}),
     });
   }
+
+  // ---- Media segments (skip intro, recap, credits) ----
+
+  app.get("/api/v1/media/:id/segments", async (request: any, reply: any) => {
+    const viewer = await actingViewer(request, reply, "serving.read");
+    if (!viewer) return;
+    const fileId = String(request.params?.id ?? "");
+    if (!fileId) return reply.code(400).send({ error: "media id required" });
+    return guard(async () => {
+      await deps.invoke("authorize", { userId: viewer.userId, fileId });
+      if (!deps.mediaSegments) {
+        return { mediaItemId: fileId, segments: [], durationSec: null, analyzedAt: null };
+      }
+      const probeRequested = request.query?.probe === "1" || request.query?.probe === "true";
+      if (!probeRequested) {
+        // Cache-only read so idle media disks stay asleep.
+        const cached = await deps.mediaSegments.get(fileId);
+        return cached
+          ? { mediaItemId: fileId, segments: cached.segments, durationSec: cached.durationSec, analyzedAt: cached.analyzedAt }
+          : { mediaItemId: fileId, segments: [], durationSec: null, analyzedAt: null };
+      }
+      const rawPath = await deps.resolvePath(fileId);
+      if (!rawPath) return reply.code(404).send({ error: "media file not found" });
+      const real = assertContained(rawPath);
+      if (!(await inMediaRoot(real))) return reply.code(403).send({ error: "media path outside roots" });
+      const info = await stat(real);
+      const fingerprint = { sizeBytes: info.size, mtimeMs: info.mtimeMs };
+      const cached = await deps.mediaSegments.get(fileId, fingerprint);
+      if (cached) {
+        return { mediaItemId: fileId, segments: cached.segments, durationSec: cached.durationSec, analyzedAt: cached.analyzedAt };
+      }
+      const durationMs = deps.probeDetail?.(fileId)?.durationMs;
+      const durationSec = typeof durationMs === "number" && durationMs > 0 ? durationMs / 1000 : null;
+      const record = await deps.mediaSegments.analyzeEpisodeChapters({
+        mediaItemId: fileId,
+        filePath: real,
+        fingerprint,
+        durationSec,
+      });
+      return { mediaItemId: fileId, segments: record.segments, durationSec: record.durationSec, analyzedAt: record.analyzedAt };
+    }, reply);
+  });
+
+  app.post("/api/v1/media/:id/segments/analyze", async (request: any, reply: any) => {
+    const viewer = await actingViewer(request, reply, "serving.write");
+    if (!viewer) return;
+    if (!viewer.isAdmin) return reply.code(403).send({ error: "administrator required" });
+    const fileId = String(request.params?.id ?? "");
+    if (!fileId) return reply.code(400).send({ error: "media id required" });
+    if (!deps.mediaSegments) return reply.code(503).send({ error: "Media segment analysis is unavailable." });
+    const body = (request.body ?? {}) as { force?: boolean; includeCredits?: boolean };
+    return guard(async () => {
+      const rawPath = await deps.resolvePath(fileId);
+      if (!rawPath) return reply.code(404).send({ error: "media file not found" });
+      const real = assertContained(rawPath);
+      if (!(await inMediaRoot(real))) return reply.code(403).send({ error: "media path outside roots" });
+      const siblingList = deps.resolveSeasonEpisodes
+        ? await deps.resolveSeasonEpisodes(fileId)
+        : [{ fileId, filePath: real, durationSec: (deps.probeDetail?.(fileId)?.durationMs ?? 0) / 1000 || null }];
+      const episodes: MediaEpisodeInput[] = [];
+      for (const sibling of siblingList) {
+        try {
+          const siblingReal = assertContained(sibling.filePath);
+          if (!(await inMediaRoot(siblingReal))) continue;
+          const info = await stat(siblingReal);
+          const durationMs = deps.probeDetail?.(sibling.fileId)?.durationMs;
+          const durationSec = sibling.durationSec
+            ?? (typeof durationMs === "number" && durationMs > 0 ? durationMs / 1000 : null);
+          episodes.push({
+            mediaItemId: sibling.fileId,
+            filePath: siblingReal,
+            fingerprint: { sizeBytes: info.size, mtimeMs: info.mtimeMs },
+            durationSec,
+          });
+        } catch {
+          // Skip unavailable sibling files on disk.
+        }
+      }
+      if (episodes.length === 0) return reply.code(404).send({ error: "media file not found on disk" });
+      const records = await deps.mediaSegments!.analyzeSeason(episodes, {
+        force: body.force === true,
+        includeCredits: body.includeCredits !== false,
+      });
+      const current = records.find((entry) => entry.mediaItemId === fileId) ?? records[0] ?? null;
+      return {
+        mediaItemId: fileId,
+        analyzedCount: records.length,
+        record: current,
+        records,
+      };
+    }, reply);
+  });
+
+  // ---- Seek-bar preview thumbnails (sprite sheets + WebVTT) ----
+
+  app.get("/api/v1/media/:id/seek-previews", async (request: any, reply: any) => {
+    const viewer = await actingViewer(request, reply, "serving.read");
+    if (!viewer) return;
+    const fileId = String(request.params?.id ?? "");
+    if (!fileId) return reply.code(400).send({ error: "media id required" });
+    return guard(async () => {
+      await deps.invoke("authorize", { userId: viewer.userId, fileId });
+      if (!deps.seekPreviews) {
+        return { status: "idle", mediaItemId: fileId, manifest: null };
+      }
+      const cached = await deps.seekPreviews.readManifest(fileId);
+      if (cached) {
+        return {
+          status: "ready",
+          mediaItemId: fileId,
+          manifest: cached,
+          vttUrl: `/api/v1/media/${encodeURIComponent(fileId)}/seek-previews/thumbnails.vtt`,
+          spriteUrlTemplate: `/api/v1/media/${encodeURIComponent(fileId)}/seek-previews/sprite/{index}`,
+        };
+      }
+      const currentStatus = await deps.seekPreviews.getStatus(fileId);
+      if (currentStatus === "generating") {
+        return { status: "generating", mediaItemId: fileId, manifest: null };
+      }
+      const prepare = request.query?.prepare === "1" || request.query?.prepare === "true";
+      if (prepare) {
+        const rawPath = await deps.resolvePath(fileId);
+        if (rawPath) {
+          const real = assertContained(rawPath);
+          if (await inMediaRoot(real)) {
+            let durationMs = deps.probeDetail?.(fileId)?.durationMs;
+            if (!durationMs && deps.prepareProbe) {
+              await deps.prepareProbe(fileId).catch(() => undefined);
+              durationMs = deps.probeDetail?.(fileId)?.durationMs;
+            }
+            const durationSeconds = typeof durationMs === "number" && durationMs > 0 ? durationMs / 1000 : 0;
+            if (durationSeconds > 0) {
+              // Fire-and-forget single-flight generation bound strictly to service shutdown.
+              void deps.seekPreviews.ensureGenerated({
+                mediaItemId: fileId,
+                filePath: real,
+                durationSeconds,
+              }).catch(() => undefined);
+              return { status: "generating", mediaItemId: fileId, manifest: null };
+            }
+          }
+        }
+      }
+      return { status: "idle", mediaItemId: fileId, manifest: null };
+    }, reply);
+  });
+
+  app.get("/api/v1/media/:id/seek-previews/thumbnails.vtt", async (request: any, reply: any) => {
+    const viewer = await actingViewer(request, reply, "serving.read");
+    if (!viewer) return;
+    const fileId = String(request.params?.id ?? "");
+    if (!fileId) return reply.code(400).send({ error: "media id required" });
+    return guard(async () => {
+      await deps.invoke("authorize", { userId: viewer.userId, fileId });
+      if (!deps.seekPreviews) return reply.code(404).send({ error: "seek previews unavailable" });
+      const manifest = await deps.seekPreviews.readManifest(fileId);
+      if (!manifest) return reply.code(404).send({ error: "seek previews not ready" });
+      const vtt = formatSeekPreviewVtt(
+        manifest.cues,
+        (idx) => `/api/v1/media/${encodeURIComponent(fileId)}/seek-previews/sprite/${idx}`,
+      );
+      return reply
+        .code(200)
+        .header("Content-Type", "text/vtt; charset=utf-8")
+        .header("Cache-Control", "private, max-age=3600")
+        .send(vtt);
+    }, reply);
+  });
+
+  app.get("/api/v1/media/:id/seek-previews/sprite/:index", async (request: any, reply: any) => {
+    const viewer = await actingViewer(request, reply, "serving.read");
+    if (!viewer) return;
+    const fileId = String(request.params?.id ?? "");
+    const rawIndex = String(request.params?.index ?? "");
+    if (!fileId) return reply.code(400).send({ error: "media id required" });
+    if (!/^\d{1,6}$/.test(rawIndex)) return reply.code(400).send({ error: "invalid sprite index" });
+    const index = Number(rawIndex);
+    return guard(async () => {
+      await deps.invoke("authorize", { userId: viewer.userId, fileId });
+      if (!deps.seekPreviews) return reply.code(404).send({ error: "seek previews unavailable" });
+      const spritePath = await deps.seekPreviews.resolveSpritePath(fileId, index);
+      if (!spritePath) return reply.code(404).send({ error: "sprite sheet not found" });
+      const size = statSync(spritePath).size;
+      reply
+        .code(200)
+        .header("Content-Type", "image/jpeg")
+        .header("Content-Length", String(size))
+        .header("Cache-Control", "private, max-age=86400")
+        .header("X-Content-Type-Options", "nosniff");
+      return reply.send(createReadStream(spritePath));
+    }, reply);
+  });
 }

@@ -4,7 +4,7 @@
 }
 
 .tantalar-version-table {
-  --table-border-color: var(--tantalar-color-border, #2c3143);
+  --table-border-color: var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-version-table :is(th, td) {
@@ -16,7 +16,7 @@
 }
 
 .tantalar-version-table thead th {
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.8125rem;
   font-weight: 500;
 }
@@ -34,7 +34,7 @@
 
 .tantalar-version-library[data-inherited],
 .tantalar-version-library--folded {
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
 }
 
 .tantalar-version-library--folded {

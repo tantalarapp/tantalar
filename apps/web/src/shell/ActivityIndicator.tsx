@@ -11,6 +11,7 @@ import { Button, Group, Modal, Popover, Progress, Stack, Text, VisuallyHidden } 
 import { useReducedMotion } from "@mantine/hooks";
 import { IconCheckmarkCircle, IconExclamationmarkTriangle, IconXmark, IconXmarkCircle } from "symbols-react";
 import { api, type CatalogRematchStatus, type ActiveImport, type ActiveDownload, type JobRun, type OpenIssue, type LibraryScanStatus, type ViewerPlaybackSession } from "../api";
+import { serverNow } from "../server-clock";
 import { titleHref } from "../media/title-link";
 import { matchingLabel, useSeriesMatches, type SeriesMatchState } from "../media/series-match";
 import { useLibraryScans } from "../library-scans";
@@ -100,7 +101,7 @@ function remainingLabel(etaAt: string | null, now: number): string | null {
 
 const clampPercent = (value: number) => Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
 
-export function downloadDetail(job: ActiveDownload, now = Date.now()): string {
+export function downloadDetail(job: ActiveDownload, now = serverNow()): string {
   // Verification, repair and extraction have no transfer: the phase replaces the byte count and the estimate.
   if (job.activity && job.activity.phase !== "waiting") return `${activityLine(job.activity)} · ${durationLabel(job.activity.elapsedMs)} elapsed`;
   const parts = [`${Math.round(clampPercent(job.progressPercent))}%`];
@@ -621,7 +622,7 @@ export function ActivityIndicator({ links = true, playbackPage = false }: { link
         {summary.downloads.length ? <>
           <ul className="tantalar-activity__list" aria-label="Downloads">
             {summary.downloads.map(job => <ActivityRow key={job.jobId} onOpen={close} href={links ? DOWNLOADS_HREF : undefined}
-              title={job.title} detail={downloadDetail(job, now)}
+              title={job.title} detail={downloadDetail(job, serverNow(now))}
               {...downloadBar(job)}
               action={quick.available ? <CancelButton job={job} quick={quick} /> : undefined}
               error={quick.errors[job.jobId]} />)}

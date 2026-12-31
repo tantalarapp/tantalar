@@ -100,7 +100,7 @@ describe.skipIf(!hasCompose)("compose.tailscale.yml renders safely for every pla
           expect(config(app)).toEqual(config(original));
           expect(config(app)?.source).toBe("/mnt/user/appdata/tantalar/config");
         } else {
-          expect(config(original)).toBeUndefined();
+          expect(config(original)).toMatchObject({ type: "volume", source: "tantalar-config", target: "/config" });
           expect(config(app)).toMatchObject({ type: "bind", source: SETTINGS.TANTALAR_CONFIG_HOST_PATH });
           // Compose prints a true value in every version, but older versions leave a false one out.
           expect(config(app)?.bind?.create_host_path ?? false).toBe(false);

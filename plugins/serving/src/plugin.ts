@@ -116,9 +116,20 @@ function removeFromSetMap(map: Map<string, Set<string>>, key: string, value: str
   if (set.size === 0) map.delete(key);
 }
 
-function isSeriesEntry(entry: LibraryEntry): boolean {
-  return entry.kind === "series" || entry.itemKey.startsWith("series-");
+const EPISODE_SUFFIX_RE = /:(S\d{1,3}E\d{1,4}(?:-E\d{1,4})?)$/i;
+
+/** Include the episode code on series history rows so episodes of one show are distinct even without metadata enrichment. */
+function historyTitle(entry: LibraryEntry): string {
+  if (entry.kind !== "series") return entry.title;
+  const code = EPISODE_SUFFIX_RE.exec(entry.itemKey)?.[1]?.toUpperCase();
+  if (code && !entry.title.toUpperCase().includes(code)) {
+    return `${entry.title} · ${code}`;
+  }
+  return entry.title;
 }
+
+const isSeriesEntry = (entry: LibraryEntry): boolean =>
+  entry.kind === "series" || entry.itemKey.startsWith("series-");
 
 function indexEntry(entry: LibraryEntry): void {
   addToSetMap(entriesByLibrary, entry.libraryId, entry.fileId);
@@ -230,9 +241,17 @@ const clearWatchChanges = () => { for (const keys of Object.values(watchChanges)
 
 function setResume(key: string, point: ResumePoint): void {
   const prev = resumes.get(key);
-  // Only a completed point marks a title watched. An unfinished position is not in a browse row.
-  if ([prev, point].some(item => item && isComplete(item.positionMs, item.durationMs))) touchViewer(point.userId);
-  else changed();
+  const completedNow = isComplete(point.positionMs, point.durationMs);
+  const completedBefore = Boolean(prev && isComplete(prev.positionMs, prev.durationMs));
+  const dismissedChanged = prev?.dismissedAt !== point.dismissedAt;
+  const resetToStart = Boolean(prev && prev.positionMs > 0 && point.positionMs === 0);
+  // Advance viewer revision when completion, dismissal, or explicit reset changes so
+  // Show, Home and Favourites invalidate promptly without busting kept lists on mid-playback ticks.
+  if (completedNow !== completedBefore || dismissedChanged || resetToStart) {
+    touchViewer(point.userId);
+  } else {
+    changed();
+  }
   if (prev && prev.userId !== point.userId) {
     const prevBucket = resumesByUser.get(prev.userId);
     prevBucket?.delete(key);
@@ -248,8 +267,7 @@ function setResume(key: string, point: ResumePoint): void {
 function deleteResume(key: string): void {
   const prev = resumes.get(key);
   if (!prev) return;
-  if (isComplete(prev.positionMs, prev.durationMs)) touchViewer(prev.userId);
-  else changed();
+  touchViewer(prev.userId);
   resumes.delete(key);
   watchChanges.resumes.add(key);
   const bucket = resumesByUser.get(prev.userId);
@@ -478,6 +496,8 @@ function enqueuePersist(targetGen: number): Promise<boolean> {
     const capturedGen = stateWriteGen;
     writeLegacyStateFile();
     if (!storeBridge) {
+      stateChanged = false;
+      clearWatchChanges();
       if (capturedGen > statePersistedGen) statePersistedGen = capturedGen;
       return true;
     }
@@ -499,7 +519,15 @@ function enqueuePersist(targetGen: number): Promise<boolean> {
       }
       if (capturedGen > statePersistedGen) statePersistedGen = capturedGen;
       return true;
-    } catch {
+    } catch (err) {
+      // When mounted with a legacy stateFile and no durable document store, the file write above is the persisted state.
+      if (stateFile && err instanceof Error && err.message.includes("durable storage unavailable")) {
+        storeBridge = null;
+        stateChanged = false;
+        clearWatchChanges();
+        if (capturedGen > statePersistedGen) statePersistedGen = capturedGen;
+        return true;
+      }
       return false;
     }
   };
@@ -1292,6 +1320,17 @@ async function negotiate(
   }
   const encode = planFor(entry, caps, selection, network, preferences, start);
   const copy = start > 0 && inputPath ? planFor(entry, caps, selection, network, preferences, 0) : null;
+  const effectiveLadder = (plan: TranscodePlan | null): readonly string[] => {
+    if (!plan?.heightLimitReason) return config.qualityLadder;
+    // Do not offer misleading higher quality tiers (e.g. 2160p/1080p) when software
+    // HDR tone mapping caps the transcoded output at maxHeight (720p).
+    const filtered = config.qualityLadder.filter((label) => {
+      const parsed = Number(/(?:^|x)(\d{3,4})p?$/i.exec(label)?.[1]);
+      return !Number.isFinite(parsed) || parsed <= plan.maxHeight;
+    });
+    return filtered.length > 0 ? filtered : [`${plan.maxHeight}p`];
+  };
+  const finalReason = encode?.heightLimitReason ? `${reason} ${encode.heightLimitReason}` : reason;
   if (encode && inputPath && copy?.videoEncoder === "copy" && !(forReceiver && !browserOnly(copy))) {
     const audioMap = selection.audioStreamIndex === null ? "0:a:0?" : `0:${selection.audioStreamIndex}?`;
     const startMs = await copyStartMs(config.ffmpegCommand, inputPath, entry.videoCodec, audioMap, start, config.maxWorkers, copy.fmp4);
@@ -1301,7 +1340,7 @@ async function negotiate(
       return openSession(entry.fileId, "hls", reason, config.qualityLadder, userId, client, network, selection, startMs, copy, false,
         { positionMs: start, encode }, takesSlidingStream(caps));
   }
-  return openSession(entry.fileId, "hls", reason, config.qualityLadder, userId, client, network, selection, start, encode, false, undefined, takesSlidingStream(caps));
+  return openSession(entry.fileId, "hls", finalReason, effectiveLadder(encode), userId, client, network, selection, start, encode, false, undefined, takesSlidingStream(caps));
 }
 
 /** Unknown duration cannot validate an upper bound, so retain the zero-start fallback. */
@@ -1566,11 +1605,24 @@ function openSession(
 }
 
 /** Encoder, height and bitrate limits of an HLS session, as far as the server knows them. */
-function renditionFacts(session: Session): { videoEncoder?: string; maxHeight?: number; maxBitrateKbps?: number; browserOnly?: boolean } {
+function renditionFacts(session: Session): {
+  videoEncoder?: string;
+  maxHeight?: number;
+  maxBitrateKbps?: number;
+  heightLimitReason?: string;
+  bitrateLimitReason?: string;
+  browserOnly?: boolean;
+} {
   if (session.mode !== "hls") return {};
   if (session.plan) {
-    return { videoEncoder: session.plan.videoEncoder, maxHeight: session.plan.maxHeight, maxBitrateKbps: session.plan.maxBitrateKbps,
-      ...(browserOnly(session.plan) ? { browserOnly: true } : {}) };
+    return {
+      videoEncoder: session.plan.videoEncoder,
+      maxHeight: session.plan.maxHeight,
+      maxBitrateKbps: session.plan.maxBitrateKbps,
+      ...(session.plan.heightLimitReason ? { heightLimitReason: session.plan.heightLimitReason } : {}),
+      ...(session.plan.bitrateLimitReason ? { bitrateLimitReason: session.plan.bitrateLimitReason } : {}),
+      ...(browserOnly(session.plan) ? { browserOnly: true } : {}),
+    };
   }
   const encoder = templateVideoEncoder(config.ffmpegArgs);
   return {
@@ -1916,12 +1968,15 @@ const plugin: PluginDefinition = definePlugin({
         clearInterval(watchdogTimer);
         watchdogTimer = null;
       }
-      if (stateFile) {
-        writeLegacyStateFile();
-      }
       await persistChain;
-      if (storeBridge && (statePersistedGen < stateWriteGen || pendingScanEntries > 0)) {
-        await persistStateAsync();
+      if (statePersistedGen < stateWriteGen || pendingScanEntries > 0) {
+        if (storeBridge) {
+          await persistStateAsync();
+        } else if (stateFile) {
+          pendingScanEntries = 0;
+          writeLegacyStateFile();
+          statePersistedGen = stateWriteGen;
+        }
       }
       emitFn = null;
       storeBridge = null;
@@ -1977,7 +2032,18 @@ const plugin: PluginDefinition = definePlugin({
         }
         case "preview-decision": {
           const entry = requireEntry(String(payload.fileId ?? ""));
-          const caps = payload.capabilities as BrowserCapabilities;
+          const rawCaps = payload.capabilities as BrowserCapabilities;
+          // Fill in standard HLS copy formats when a compatibility preview declares
+          // browser HEVC/AV1 support without listing per-pixel-format arrays explicitly.
+          const canVideo = Array.isArray(rawCaps?.canPlayVideo) ? rawCaps.canPlayVideo : [];
+          const supportsHevc = canVideo.includes("hevc");
+          const supportsAv1 = canVideo.includes("av1");
+          const caps: BrowserCapabilities = {
+            ...rawCaps,
+            ...(rawCaps?.hlsFmp4 === undefined && (supportsHevc || supportsAv1) ? { hlsFmp4: true } : {}),
+            ...(rawCaps?.hlsHevcFormats === undefined && supportsHevc ? { hlsHevcFormats: ["yuv420p", "yuv420p10le", "yuv420p10le/hdr10", "yuv420p10le/hlg"] } : {}),
+            ...(rawCaps?.hlsAv1Formats === undefined && supportsAv1 ? { hlsAv1Formats: ["yuv420p", "yuv420p10le", "yuv420p10le/hdr10", "yuv420p10le/hlg"] } : {}),
+          };
           const network = payload.network === "local" ? "local" : "remote";
           const selection = selectTracks(entry, caps);
           const preferences = playbackPreferences(caps);
@@ -1988,15 +2054,19 @@ const plugin: PluginDefinition = definePlugin({
               : `${entry.videoCodec} to H.264${plan ? ` (${plan.videoEncoder})` : ""}`;
           const audio = mode === "direct" ? `${entry.audioCodec} passthrough`
             : plan?.audio === "copy" ? `${entry.audioCodec} remux` : `${entry.audioCodec} to AAC`;
+          const baseReason = playbackReason(entry, caps, mode, preferences, network);
+          const notes = [plan?.heightLimitReason, plan?.bitrateLimitReason].filter((note): note is string => Boolean(note));
           return {
             fileId: entry.fileId,
             title: entry.title,
             mode,
-            reason: playbackReason(entry, caps, mode, preferences, network),
+            reason: notes.length ? `${baseReason} ${notes.join(" ")}` : baseReason,
             video,
             audio: `${selection.audioLanguage ?? "default"} · ${audio}`,
             subtitles: selection.subtitleTrackId ?? playbackPolicy.subtitleMode,
             maxBitrateKbps: plan?.maxBitrateKbps ?? policyCeilingKbps(network),
+            ...(plan?.bitrateLimitReason ? { bitrateLimitReason: plan.bitrateLimitReason } : {}),
+            ...(plan?.heightLimitReason ? { heightLimitReason: plan.heightLimitReason } : {}),
             ...(plan ? { videoEncoder: plan.videoEncoder, maxHeight: plan.maxHeight } : {}),
             network,
           };
@@ -2512,7 +2582,7 @@ const plugin: PluginDefinition = definePlugin({
                 fileId: point.fileId,
                 // The server route uses itemKey to find poster artwork, then removes it.
                 itemKey: entry.itemKey,
-                title: entry.title,
+                title: historyTitle(entry),
                 kind: entry.kind,
                 positionMs: point.positionMs,
                 durationMs: point.durationMs,
@@ -2529,7 +2599,7 @@ const plugin: PluginDefinition = definePlugin({
             const entry = requested ?? visibleOf(entriesByWatchedIdentity.get(identity), isVisible)[0];
             if (!entry) continue;
             out.push({
-              fileId: entry.fileId, itemKey: entry.itemKey, title: entry.title, kind: entry.kind,
+              fileId: entry.fileId, itemKey: entry.itemKey, title: historyTitle(entry), kind: entry.kind,
               positionMs: 0, durationMs: 0, completed: true, lastWatchedAt: watchedAt, artworkUrl: null,
             });
           }

@@ -15,7 +15,8 @@ if (dumpIdx >= 0) {
 
 const kernel = await boot(options);
 const addr = await kernel.listen();
-process.stdout.write(formatStartupBanner(addr));
+const bindHost = (kernel.config.config.server as { host?: string } | undefined)?.host;
+process.stdout.write(formatStartupBanner(addr, process.env, bindHost));
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => {

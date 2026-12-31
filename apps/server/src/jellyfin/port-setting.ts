@@ -39,14 +39,27 @@ export async function setAppPort(db: Kysely<Db>, protocol: ClientProtocol, port:
   await new PluginDocumentStore(db).put(owner(protocol), APP_PORT, { port });
 }
 
-/** Saved listener port. The latest change wins: a later edit of the port in the file replaces it. */
+/** Saved listener port. The latest change wins: a later edit of the port in the file clears the saved override. */
 export async function getListenerPort(db: Kysely<Db>, protocol: ClientProtocol, configPort: number): Promise<number> {
-  const doc = (await new PluginDocumentStore(db).get(owner(protocol), LISTENER_PORT))?.doc as { port?: unknown; configPort?: unknown } | null | undefined;
-  return doc?.configPort === configPort ? validPort(doc.port) ?? configPort : configPort;
+  const store = new PluginDocumentStore(db);
+  const doc = (await store.get(owner(protocol), LISTENER_PORT))?.doc as { port?: unknown; configPort?: unknown } | null | undefined;
+  if (!doc) return configPort;
+  if (doc.configPort !== configPort) {
+    // The configuration file changed since Control saved this port, so remove the stale override
+    // rather than letting it resurface if the file is later reverted.
+    await store.delete(owner(protocol), LISTENER_PORT).catch(() => undefined);
+    return configPort;
+  }
+  return validPort(doc.port) ?? configPort;
 }
 
 export async function setListenerPort(db: Kysely<Db>, protocol: ClientProtocol, port: number, configPort: number): Promise<void> {
-  await new PluginDocumentStore(db).put(owner(protocol), LISTENER_PORT, { port, configPort });
+  const store = new PluginDocumentStore(db);
+  if (port === configPort) {
+    await store.delete(owner(protocol), LISTENER_PORT);
+    return;
+  }
+  await store.put(owner(protocol), LISTENER_PORT, { port, configPort });
 }
 
 export function clientListenProblem(error: unknown, address: { host: string; port: number }): string {

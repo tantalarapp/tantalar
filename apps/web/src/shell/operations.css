@@ -1,8 +1,8 @@
 .tantalar-indexer-advanced {
   padding: 0.75rem;
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
 }
 
 .tantalar-media-search {
@@ -20,12 +20,12 @@
   justify-content: space-between;
   gap: 1rem;
   padding-block: 0.25rem 0.75rem;
-  border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
+  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .playback-section {
   padding-block: 0.25rem 1.25rem;
-  border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
+  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 /* Acquisition panels fill the page column; the page sets the width. */
@@ -39,7 +39,7 @@
   gap: calc(var(--tantalar-space-unit, 4px) * 3);
   margin: calc(var(--tantalar-space-unit, 4px) * 4) 0 0;
   padding-top: calc(var(--tantalar-space-unit, 4px) * 4);
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-torrent-facts > div {
@@ -61,24 +61,24 @@
 .tantalar-torrent-toggle {
   margin-top: calc(var(--tantalar-space-unit, 4px) * 4);
   padding-top: calc(var(--tantalar-space-unit, 4px) * 4);
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-torrent-notice {
   margin-top: calc(var(--tantalar-space-unit, 4px) * 4);
   padding: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 4);
   border-radius: var(--tantalar-radius-sm, 4px);
-  border: 1px solid var(--tantalar-color-border, #2c3143);
-  background: var(--tantalar-color-surface, #191c27);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  background: var(--tantalar-color-surface, #171920);
 }
 
 .tantalar-torrent-notice[data-tone="warning"] {
-  border-color: color-mix(in srgb, var(--tantalar-color-warning, #f5a524) 45%, var(--tantalar-color-border, #2c3143));
-  background: color-mix(in srgb, var(--tantalar-color-warning, #f5a524) 10%, transparent);
+  border-color: color-mix(in srgb, var(--tantalar-color-warning, #ffb547) 45%, var(--tantalar-color-border, #2d3039));
+  background: color-mix(in srgb, var(--tantalar-color-warning, #ffb547) 10%, transparent);
 }
 
 .tantalar-torrent-notice[data-tone="danger"] {
-  border-color: color-mix(in srgb, var(--tantalar-color-danger, #ef4444) 45%, var(--tantalar-color-border, #2c3143));
+  border-color: color-mix(in srgb, var(--tantalar-color-danger, #ef4444) 45%, var(--tantalar-color-border, #2d3039));
   background: color-mix(in srgb, var(--tantalar-color-danger, #ef4444) 10%, transparent);
 }
 
@@ -130,20 +130,20 @@
   width: 100%;
   min-width: 0;
   padding: 16px 20px;
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #191c27);
-  --module-notice-tone: var(--tantalar-color-text-dimmed, #9aa0b4);
+  background: var(--tantalar-color-surface, #171920);
+  --module-notice-tone: var(--tantalar-color-text-dimmed, #a3a8b3);
 }
 
 .tantalar-module-notice[data-tone="warning"] {
-  --module-notice-tone: var(--tantalar-color-warning, #f5a524);
-  border-color: color-mix(in srgb, var(--module-notice-tone) 35%, var(--tantalar-color-border, #2c3143));
+  --module-notice-tone: var(--tantalar-color-warning, #ffb547);
+  border-color: color-mix(in srgb, var(--module-notice-tone) 35%, var(--tantalar-color-border, #2d3039));
 }
 
 .tantalar-module-notice[data-tone="error"] {
-  --module-notice-tone: var(--tantalar-color-danger, #e5484d);
-  border-color: color-mix(in srgb, var(--module-notice-tone) 35%, var(--tantalar-color-border, #2c3143));
+  --module-notice-tone: var(--tantalar-color-danger, #ff6f6a);
+  border-color: color-mix(in srgb, var(--module-notice-tone) 35%, var(--tantalar-color-border, #2d3039));
 }
 
 .tantalar-module-notice__copy {
@@ -158,7 +158,7 @@
   align-items: flex-start;
   gap: 8px;
   margin: 0;
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   font-size: 1rem;
   font-weight: 600;
   line-height: 1.4;
@@ -180,7 +180,7 @@
   max-width: 65ch;
   margin: 0;
   padding-left: 16px;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.875rem;
   line-height: 1.5;
   text-wrap: pretty;
@@ -194,7 +194,7 @@
 
 /* The result of a VPN retry. Errors use the notice tone; progress stays dimmed. */
 .tantalar-module-notice__result[data-tone="error"] {
-  color: var(--tantalar-color-danger, #e5484d);
+  color: var(--tantalar-color-danger, #ff6f6a);
 }
 
 /* A failed refresh of the Usenet list: the message and Retry share one row. */
@@ -205,7 +205,7 @@
   justify-content: space-between;
   gap: 8px 16px;
   padding: 12px 20px;
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 @media (min-width: 48rem) {
@@ -250,7 +250,7 @@
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0;
   margin: 1rem 0 0;
-  border-block: 1px solid var(--tantalar-color-border, #2c3143);
+  border-block: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .playback-preview > div {
@@ -278,7 +278,7 @@
 
 .playback-advanced__details {
   width: 100%;
-  border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
+  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .playback-advanced__details .tantalar-settings-row {
@@ -312,6 +312,13 @@
   }
 }
 
+@media (max-width: 47.99em), (pointer: coarse) {
+  .playback-toolbar .mantine-Button-root,
+  .playback-section .mantine-Button-root {
+    min-height: 40px;
+  }
+}
+
 .tantalar-managed-file:focus-visible { outline: 2px solid var(--tantalar-color-primary); outline-offset: var(--tantalar-space-unit); }
 
 @media (max-width: 47.99em) {
@@ -330,16 +337,16 @@
 
 /* Overall VPN state: text-only pill with a restrained tone border and fill. */
 .tantalar-vpn .tantalar-inline-state.tantalar-status-pill {
-  --tantalar-status-tone: var(--tantalar-color-text-dimmed, #9aa0b4);
+  --tantalar-status-tone: var(--tantalar-color-text-dimmed, #a3a8b3);
   display: inline-flex;
   align-items: center;
   width: max-content;
   min-height: 20px;
   padding: 2px calc(var(--tantalar-space-unit, 4px) * 2);
-  border: 1px solid color-mix(in srgb, var(--tantalar-status-tone) 45%, var(--tantalar-color-border, #2c3143));
+  border: 1px solid color-mix(in srgb, var(--tantalar-status-tone) 45%, var(--tantalar-color-border, #2d3039));
   border-radius: 999px;
-  background: color-mix(in srgb, var(--tantalar-status-tone) 8%, var(--tantalar-color-surface, #191c27));
-  color: var(--tantalar-color-text, #eef0f6);
+  background: color-mix(in srgb, var(--tantalar-status-tone) 8%, var(--tantalar-color-surface, #171920));
+  color: var(--tantalar-color-text, #f2f4ee);
   font-size: 0.75rem;
   font-weight: 600;
   line-height: 1;
@@ -352,16 +359,16 @@
 }
 
 .tantalar-vpn .tantalar-status-pill[data-tone="success"] {
-  --tantalar-status-tone: var(--tantalar-color-success, #46a758);
+  --tantalar-status-tone: var(--tantalar-color-success, #4fd394);
 }
 
 .tantalar-vpn .tantalar-status-pill[data-tone="warning"] {
-  --tantalar-status-tone: var(--tantalar-color-warning, #f5a524);
+  --tantalar-status-tone: var(--tantalar-color-warning, #ffb547);
 }
 
 .tantalar-vpn .tantalar-status-pill[data-tone="error"],
 .tantalar-vpn .tantalar-status-pill[data-tone="danger"] {
-  --tantalar-status-tone: var(--tantalar-color-danger, #e5484d);
+  --tantalar-status-tone: var(--tantalar-color-danger, #ff6f6a);
 }
 
 .tantalar-vpn .tantalar-status-pill[data-tone="primary"] {
@@ -382,7 +389,7 @@
 }
 
 .tantalar-vpn__missing li::marker {
-  color: var(--tantalar-color-warning, #f5a524);
+  color: var(--tantalar-color-warning, #ffb547);
 }
 
 .tantalar-vpn__steps {
@@ -406,9 +413,9 @@
   gap: calc(var(--tantalar-space-unit, 4px) * 2);
   margin-top: calc(var(--tantalar-space-unit, 4px) * 2);
   padding: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 3);
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-sm, 4px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
 }
 
 .tantalar-vpn__command > button {
@@ -431,12 +438,12 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-vpn__client {
   padding-block: calc(var(--tantalar-space-unit, 4px) * 3);
-  border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
+  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-vpn .mantine-Switch-input:not(:checked, :disabled) + .mantine-Switch-track {
@@ -455,14 +462,14 @@
   margin-top: calc(var(--tantalar-space-unit, 4px) * 3);
   padding: calc(var(--tantalar-space-unit, 4px) * 3);
   border-radius: var(--tantalar-radius-sm, 4px);
-  border: 1px solid color-mix(in srgb, var(--tantalar-color-danger, #ef4444) 45%, var(--tantalar-color-border, #2c3143));
+  border: 1px solid color-mix(in srgb, var(--tantalar-color-danger, #ef4444) 45%, var(--tantalar-color-border, #2d3039));
   background: color-mix(in srgb, var(--tantalar-color-danger, #ef4444) 8%, transparent);
 }
 
 .tantalar-vpn__advanced {
   margin-top: calc(var(--tantalar-space-unit, 4px) * 5);
   padding-top: calc(var(--tantalar-space-unit, 4px) * 4);
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-vpn__facts {
@@ -492,7 +499,7 @@
 /* Quick panel of a managed title. Edit opens the full page. */
 .managed-quick__tags { display: flex; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
 .managed-quick__facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 6); margin: 0; font-size: 0.875rem; font-variant-numeric: tabular-nums; }
-.managed-quick__facts dt { color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.managed-quick__facts dt { color: var(--tantalar-color-text-dimmed, #a3a8b3); }
 .managed-quick__facts dd { margin: 0; overflow-wrap: anywhere; }
 
 /* Editor fields as one group, so a save in progress can lock them. No visual frame. */
@@ -523,8 +530,8 @@
 .tantalar-pane-result:empty { margin-block-end: calc(var(--mantine-spacing-xs, 10px) * -1); }
 .tantalar-pane-result[data-tone="pending"] { color: var(--tantalar-color-text-dimmed, #a3a8b3); }
 .tantalar-pane-result__icon { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 2px; fill: currentColor; }
-.tantalar-pane-result[data-tone="success"] .tantalar-pane-result__icon { color: var(--tantalar-color-success, #46a758); }
-.tantalar-pane-result[data-tone="error"] .tantalar-pane-result__icon { color: var(--tantalar-color-danger, #e5484d); }
+.tantalar-pane-result[data-tone="success"] .tantalar-pane-result__icon { color: var(--tantalar-color-success, #4fd394); }
+.tantalar-pane-result[data-tone="error"] .tantalar-pane-result__icon { color: var(--tantalar-color-danger, #ff6f6a); }
 
 .playback-stale:empty { position: absolute; }
 

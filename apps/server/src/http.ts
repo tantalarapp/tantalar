@@ -121,6 +121,17 @@ const SetupPreferencesBody = Type.Object({
   acquisitionMode: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("usenet"), Type.Literal("torrent")])),
 }, { additionalProperties: false });
 
+function isSecureRequest(request: any): boolean {
+  if (request.protocol === "https" || request.raw?.socket?.encrypted === true) return true;
+  const xfp = request.headers?.["x-forwarded-proto"];
+  const proto = Array.isArray(xfp) ? xfp[0] : xfp;
+  if (typeof proto === "string" && proto.split(",")[0]?.trim().toLowerCase() === "https") return true;
+  const forwarded = request.headers?.["forwarded"];
+  const fwd = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  if (typeof fwd === "string" && /(?:^|[;,\s])proto=https(?=$|[;,\s])/i.test(fwd)) return true;
+  return false;
+}
+
 function bearerToken(header: unknown): string | undefined {
   if (typeof header !== "string") return undefined;
   const m = /^Bearer (.+)$/.exec(header);
@@ -462,18 +473,19 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       }
       await auditSession("auth.login.succeeded", verified.userId, body?.username ?? null, request.ip);
       const { token, csrfToken, expiresAt, ttlSeconds } = session;
+      const secure = isSecureRequest(request);
       const persistence = rememberMe ? { maxAge: Math.max(0, Math.floor(ttlSeconds)), expires: expiresAt } : {};
       reply.setCookie("tantalar_session", token, {
         httpOnly: true,
         sameSite: "lax",
-        secure: false, // TLS terminates at the reverse proxy (architecture §5)
+        secure,
         path: "/",
         ...persistence,
       });
       reply.setCookie("tantalar_csrf", csrfToken, {
         httpOnly: false,
         sameSite: "lax",
-        secure: false,
+        secure,
         path: "/",
         ...persistence,
       });
@@ -506,8 +518,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       }
       await deps.auth.destroySession(token);
     }
-    reply.clearCookie("tantalar_session", { path: "/", httpOnly: true, sameSite: "lax", secure: false });
-    reply.clearCookie("tantalar_csrf", { path: "/", httpOnly: false, sameSite: "lax", secure: false });
+    const secure = isSecureRequest(request);
+    reply.clearCookie("tantalar_session", { path: "/", httpOnly: true, sameSite: "lax", secure });
+    reply.clearCookie("tantalar_csrf", { path: "/", httpOnly: false, sameSite: "lax", secure });
     return { ok: true };
   });
 

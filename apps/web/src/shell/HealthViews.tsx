@@ -5,6 +5,7 @@ import { useId, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Group, Skeleton, Stack, Text, Title } from "@mantine/core";
 import { api, type ActiveDownload, type OpenIssue, type DiagnosticsReport, type PlaybackAdminSession } from "../api";
+import { serverNow } from "../server-clock";
 import { formatBytes } from "../format-bytes";
 import { STORAGE_STATUS_LABEL, StorageIssues, storageSummary, useStorageCheck, type StorageCheckView } from "../components/DatabaseStorage";
 import { SupportBundle } from "../components/SupportBundle";
@@ -484,8 +485,8 @@ function percentOf(value: number): number {
   return Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
 }
 
-function etaText(etaAt: string | null): string | null {
-  return remainingTimeLabel(etaAt ? Date.parse(etaAt) - Date.now() : null);
+function etaText(etaAt: string | null, now = serverNow()): string | null {
+  return remainingTimeLabel(etaAt ? Date.parse(etaAt) - now : null);
 }
 
 function downloadFacts(job: ActiveDownload): string {
@@ -1181,7 +1182,9 @@ export function SystemHealthDashboard({ onNavigate }: { onNavigate: Navigate }) 
   const cpuDetail = hostLoad
     ? hostLoad.reasons.includes("cpu_load")
       ? cpuPercent !== null && cpuPercent < 75
-        ? `${cpuLabel} · Heavy task queue`
+        ? hostLoad.loadPerCpu !== null && hostLoad.loadPerCpu >= 1.2
+          ? `${cpuLabel} · Heavy task queue`
+          : `${cpuLabel} · Recovering`
         : `${cpuLabel} · ${hostLoad.level === "critical" ? "Overloaded" : "Heavy load"}`
       : cpuLabel
     : "1 minute average";

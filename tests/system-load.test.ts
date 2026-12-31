@@ -12,6 +12,7 @@ import type { Supervisor } from "../apps/server/src/supervisor.js";
 import { buildServer } from "../apps/server/src/http.js";
 import {
   SystemLoadMonitor,
+  parseSystemLoadEvent,
   computeLinuxCpuUsage,
   computeOsCpuUsage,
   parseProcMemInfo,
@@ -409,6 +410,73 @@ describe("SystemLoadMonitor", () => {
     await monitor.tick();
     expect(emitted).toHaveLength(0);
     expect(monitor.snapshot().level).toBe("normal");
+  });
+
+  it("steps down from critical to high after sustained moderate load", async () => {
+    let clock = 1_700_000_000_000;
+    let current = baseSample({ cpuUsagePercent: 97, load1m: null });
+    const emitted: SystemLoadChangedPayload[] = [];
+    const monitor = new SystemLoadMonitor({
+      now: () => clock,
+      sample: async () => current,
+      publish: (payload) => { emitted.push(payload); },
+      sustainMs: 30_000,
+      escalateMs: 15_000,
+      recoverMs: 30_000,
+    });
+
+    await monitor.tick();
+    clock += 30_000;
+    await monitor.tick();
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]).toMatchObject({ level: "critical", previous: "normal" });
+
+    // Load drops into the high band (88% < 95% critical, >= 85% high).
+    current = baseSample({ cpuUsagePercent: 88, load1m: null });
+    clock += 10_000;
+    await monitor.tick();
+    expect(monitor.snapshot().level).toBe("critical");
+
+    // Still moderate after 30s -> steps down from critical to high.
+    clock += 30_000;
+    await monitor.tick();
+    expect(emitted).toHaveLength(2);
+    expect(emitted[1]).toMatchObject({ level: "high", previous: "critical" });
+    expect(monitor.snapshot().level).toBe("high");
+
+    // Drops below recovery -> transitions from high to normal.
+    current = baseSample({ cpuUsagePercent: 40, load1m: null });
+    clock += 10_000;
+    await monitor.tick();
+    clock += 30_000;
+    await monitor.tick();
+    expect(emitted).toHaveLength(3);
+    expect(emitted[2]).toMatchObject({ level: "normal", previous: "high" });
+  });
+
+  it("restores the last elevated alert level on restart so recovery alerts still fire", async () => {
+    let clock = 1_700_000_000_000;
+    const restored = parseSystemLoadEvent(
+      { level: "critical", previous: "high", reasons: ["cpu_load"], summary: "CPU at 98%." },
+      new Date(clock - 60_000).toISOString(),
+    );
+    expect(restored).toMatchObject({ level: "critical", reasons: ["cpu_load"], summary: "CPU at 98%." });
+    expect(parseSystemLoadEvent({ level: "normal", previous: "high", reasons: [] })).toBeUndefined();
+
+    const emitted: SystemLoadChangedPayload[] = [];
+    const monitor = new SystemLoadMonitor({
+      now: () => clock,
+      sample: async () => baseSample({ cpuUsagePercent: 20, load1m: 0.5 }),
+      publish: (payload) => { emitted.push(payload); },
+      recoverMs: 30_000,
+      initialState: restored,
+    });
+    expect(monitor.snapshot().level).toBe("critical");
+    await monitor.tick();
+    clock += 30_000;
+    await monitor.tick();
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]).toMatchObject({ level: "normal", previous: "critical" });
   });
 });
 

@@ -10,14 +10,6 @@ const DEFAULT_PORT = 8642;
 
 afterAll(() => cleanupTempDirectories());
 
-async function portFree(port: number): Promise<boolean> {
-  const server = createNetServer();
-  return new Promise((resolve) => {
-    server.once("error", () => resolve(false));
-    server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
-  });
-}
-
 describe("MCP desired state at boot", () => {
   const persisted = (enabled: number, desiredConfig: unknown) => ({
     enabled,
@@ -84,24 +76,21 @@ describe("MCP desired state at boot", () => {
     }
   });
 
-  it("reports a healthy module with no recovery on a stock install, without Apply", async (ctx) => {
+  it("reports a healthy module with no recovery on a stock install, without Apply", async () => {
     const dir = mkdtempSync(join(tmpdir(), "tantalar-mcp-stock-"));
+    // Use ephemeral port 0 so parallel test suites never contend on port 8642.
     const kernel = await boot({
       env: {},
       cliOverrides: {
         server: { port: 0 },
+        mcp: { http: { enabled: true, bind: "127.0.0.1", port: 0, tlsViaProxy: false } },
         database: { dialect: "sqlite", sqlite: { path: join(dir, "stock.db") } },
       },
     });
     try {
       const plugins = kernel.config.config.plugins as { set: Record<string, { enabled?: boolean }> };
       expect(plugins.set[MCP_ID]?.enabled).toBe(true);
-      // Other test files can boot a stock install at the same time and hold
-      // the contract default port. Only that real conflict may skip the rest.
-      if (!kernel.supervisor.get(MCP_ID)) {
-        expect(await portFree(DEFAULT_PORT)).toBe(false);
-        ctx.skip();
-      }
+      expect(kernel.supervisor.get(MCP_ID)?.state).toBe("healthy");
       const address = await kernel.listen("127.0.0.1", 0);
       await kernel.auth.createUser("mcp-stock-admin", "password-mcp-stock-1", "admin");
       const login = await fetch(`${address}/api/v1/auth/login`, {
@@ -117,7 +106,7 @@ describe("MCP desired state at boot", () => {
         mounted: true,
         healthy: true,
         activeTransport: "Streamable HTTP",
-        endpoint: `http://127.0.0.1:${DEFAULT_PORT}/`,
+        endpoint: expect.stringMatching(/^http:\/\/127\.0\.0\.1:[1-9]\d*\/$/),
         mutatingToolsEnabled: false,
         recovery: null,
       });

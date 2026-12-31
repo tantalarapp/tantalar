@@ -12,7 +12,7 @@
  * call emits one immutable audit event (dev.tantalar.event.mcp.call).
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { runPlugin, definePlugin, type PluginContext, type PluginDefinition } from "@tantalar/plugin-sdk";
 import { CapabilityNames, PROTOCOL_VERSION, validateManifest, EventTypes, isReverseDns } from "@tantalar/contracts";
 
@@ -42,7 +42,7 @@ function normalizeMcpConfig(value: unknown): McpConfig {
   const maxResultBytes = Number(limits.maxResultBytes ?? 1_048_576);
   const rateLimitPerMinute = Number(limits.rateLimitPerMinute ?? 120);
   if (!bind || !/^[A-Za-z0-9.:-]+$/.test(bind)) throw new Error("MCP bind address is invalid");
-  if (!Number.isInteger(port) || port < 1024 || port > 65_535) throw new Error("MCP port must be between 1024 and 65535");
+  if (!Number.isInteger(port) || (port !== 0 && (port < 1024 || port > 65_535))) throw new Error("MCP port must be between 1024 and 65535");
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 120_000) throw new Error("MCP timeout is outside the server bounds");
   if (!Number.isInteger(maxResultBytes) || maxResultBytes < 4_096 || maxResultBytes > 8_388_608) throw new Error("MCP result limit is outside the server bounds");
   if (!Number.isInteger(rateLimitPerMinute) || rateLimitPerMinute < 1 || rateLimitPerMinute > 10_000) throw new Error("MCP rate limit is outside the server bounds");
@@ -748,20 +748,34 @@ interface JsonRpcRequest {
   jsonrpc?: string;
   id?: string | number | null;
   method?: string;
-  params?: { name?: string; arguments?: Record<string, unknown> };
+  params?: { name?: string; arguments?: Record<string, unknown>; requestId?: string | number; reason?: string };
 }
 
-const ERROR_CODES = { parse: -32700, invalidRequest: -32600, methodNotFound: -32601, invalidParams: -32602, internal: -32603 } as const;
+const ERROR_CODES = { parse: -32700, invalidRequest: -32600, methodNotFound: -32601, invalidParams: -32602, internal: -32603, cancelled: -32800 } as const;
 
 export function createMcpHttpHandler(deps: {
   config: McpConfig;
   audit: (fields: AuditFields) => Promise<void>;
   introspect: (key: string) => Promise<{ valid: boolean; identity: string; scopes: string[] }>;
+  /** Per-process secret shared with core so `/api/v1/mcp/test` probes do not write audit noise. */
+  probeToken?: string;
 }): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const limiter = new RateLimiter(Number(deps.config.limits?.rateLimitPerMinute ?? 120));
   const timeoutMs = Number(deps.config.limits?.timeoutMs ?? 30_000);
   const maxResultBytes = Number(deps.config.limits?.maxResultBytes ?? 1_048_576);
   const mutationsEnabled = deps.config.mutatingToolsEnabled === true;
+  const probeSecret = deps.probeToken || process.env["TANTALAR_MCP_PROBE_TOKEN"] || "";
+  const isInternalProbe = (req: IncomingMessage, method: string): boolean => {
+    if (!probeSecret || (method !== "initialize" && method !== "ping" && method !== "tools/list")) return false;
+    const raw = req.headers["x-tantalar-mcp-probe"];
+    const presented = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof presented !== "string") return false;
+    const a = Buffer.from(presented, "utf8");
+    const b = Buffer.from(probeSecret, "utf8");
+    return a.length === b.length && timingSafeEqual(a, b);
+  };
+  const inFlight = new Map<string, AbortController>();
+  const requestKey = (identity: string, id: string | number) => `${identity}\0${typeof id}:${String(id)}`;
 
   return async (req, res) => {
     const started = async (identity: string, name: string, outcome: string, args: Record<string, unknown>, causationId?: string) => {
@@ -810,6 +824,7 @@ export function createMcpHttpHandler(deps: {
     }
 
     const respond = (payload: unknown): void => {
+      if (res.writableEnded || res.destroyed) return;
       let text = JSON.stringify(payload);
       if (Buffer.byteLength(text) > maxResultBytes) {
         text = JSON.stringify({ jsonrpc: "2.0", id: rpc.id ?? null, error: { code: ERROR_CODES.internal, message: "result too large" } });
@@ -819,6 +834,12 @@ export function createMcpHttpHandler(deps: {
         "mcp-session-id": `s-${randomUUID()}`,
       });
       res.end(text);
+    };
+
+    const acceptNotification = (): void => {
+      if (res.writableEnded || res.destroyed) return;
+      res.writeHead(202, { "mcp-session-id": `s-${randomUUID()}` });
+      res.end();
     };
 
     const method = String(rpc.method ?? "");
@@ -846,9 +867,10 @@ export function createMcpHttpHandler(deps: {
     }
 
     try {
+      const suppressAudit = isInternalProbe(req, method);
       switch (method) {
         case "initialize":
-          await started(authz.identity, "initialize", "ok", {});
+          if (!suppressAudit) await started(authz.identity, "initialize", "ok", {});
           respond({
             jsonrpc: "2.0",
             id: rpc.id,
@@ -860,7 +882,7 @@ export function createMcpHttpHandler(deps: {
           });
           return;
         case "tools/list":
-          await started(authz.identity, "tools/list", "ok", {});
+          if (!suppressAudit) await started(authz.identity, "tools/list", "ok", {});
           respond({
             jsonrpc: "2.0",
             id: rpc.id,
@@ -877,12 +899,29 @@ export function createMcpHttpHandler(deps: {
           });
           return;
         case "ping":
-          await started(authz.identity, "ping", "ok", {});
+          if (!suppressAudit) await started(authz.identity, "ping", "ok", {});
           respond({ jsonrpc: "2.0", id: rpc.id, result: {} });
+          return;
+        case "notifications/cancelled": {
+          const targetId = rpc.params?.requestId;
+          if (typeof targetId === "string" || typeof targetId === "number") {
+            const active = inFlight.get(requestKey(authz.identity, targetId));
+            active?.abort(new Error("cancelled"));
+          }
+          await started(authz.identity, "notifications/cancelled", "ok", {});
+          acceptNotification();
+          return;
+        }
+        case "notifications/initialized":
+          acceptNotification();
           return;
         case "tools/call":
           break; // handled below
         default:
+          if (rpc.id === undefined && method.startsWith("notifications/")) {
+            acceptNotification();
+            return;
+          }
           await started(authz.identity, method || "unknown-method", "unknown-method", toolArgs);
           respond({ jsonrpc: "2.0", id: rpc.id ?? null, error: { code: ERROR_CODES.methodNotFound, message: "method not found" } });
           return;
@@ -925,17 +964,59 @@ export function createMcpHttpHandler(deps: {
         // naming sanity only; never leaks internals
         void toolName;
       }
-      const result = await Promise.race([
-        spec.handler(toolArgs, { plugin: makeToolPlugin(), scopes: authz.scopes, identity: authz.identity }),
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), timeoutMs)),
-      ]);
-      await started(authz.identity, toolName, result.isError ? "tool-rejected" : "ok", toolArgs);
-      respond({ jsonrpc: "2.0", id: rpc.id, result });
+      const controller = new AbortController();
+      const flightKey = (typeof rpc.id === "string" || typeof rpc.id === "number")
+        ? requestKey(authz.identity, rpc.id)
+        : null;
+      if (flightKey) inFlight.set(flightKey, controller);
+      const onDisconnect = (): void => {
+        if (!res.writableEnded) controller.abort(new Error("cancelled"));
+      };
+      req.once("aborted", onDisconnect);
+      res.once("close", onDisconnect);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const abortPromise = new Promise<never>((_, rej) => {
+          if (controller.signal.aborted) {
+            rej(new Error("cancelled"));
+            return;
+          }
+          controller.signal.addEventListener("abort", () => rej(new Error("cancelled")), { once: true });
+        });
+        const timeoutPromise = new Promise<never>((_, rej) => {
+          timer = setTimeout(() => rej(new Error("timeout")), timeoutMs);
+        });
+        const result = await Promise.race([
+          spec.handler(toolArgs, { plugin: makeToolPlugin(), scopes: authz.scopes, identity: authz.identity }),
+          abortPromise,
+          timeoutPromise,
+        ]);
+        if (controller.signal.aborted) {
+          await started(authz.identity, toolName, "cancelled", toolArgs);
+          respond({ jsonrpc: "2.0", id: rpc.id ?? null, error: { code: ERROR_CODES.cancelled, message: "request cancelled" } });
+          return;
+        }
+        await started(authz.identity, toolName, result.isError ? "tool-rejected" : "ok", toolArgs);
+        respond({ jsonrpc: "2.0", id: rpc.id, result });
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        if (flightKey && inFlight.get(flightKey) === controller) inFlight.delete(flightKey);
+        req.off("aborted", onDisconnect);
+        res.off("close", onDisconnect);
+      }
     } catch (err) {
-      const msg = (err as Error).message === "timeout" ? "timeout" : "tool-error";
+      const errMsg = (err as Error).message;
+      const msg = errMsg === "timeout" ? "timeout" : errMsg === "cancelled" ? "cancelled" : "tool-error";
       await started(authz.identity, toolName, msg, toolArgs);
       // Stable error mapping: internal details are never leaked (§7).
-      respond({ jsonrpc: "2.0", id: rpc.id ?? null, error: { code: ERROR_CODES.internal, message: msg } });
+      respond({
+        jsonrpc: "2.0",
+        id: rpc.id ?? null,
+        error: {
+          code: msg === "cancelled" ? ERROR_CODES.cancelled : ERROR_CODES.internal,
+          message: msg === "cancelled" ? "request cancelled" : msg,
+        },
+      });
     }
   };
 }
@@ -1014,11 +1095,13 @@ const plugin: PluginDefinition = definePlugin({
       const port = Number(http.port ?? 8642);
       const httpEnabled = http.enabled !== false;
       const transportActive = httpEnabled && httpServer?.listening === true;
+      const boundAddress = httpServer?.address();
+      const actualPort = boundAddress && typeof boundAddress === "object" ? boundAddress.port : port;
       return {
         server: manifest.id,
         httpEnabled,
         activeTransport: transportActive ? "Streamable HTTP" : "Disabled",
-        endpoint: transportActive ? (http.clientEndpoint || `http://${bind === "::1" ? "[::1]" : bind}:${port}/`) : null,
+        endpoint: transportActive ? (http.clientEndpoint || `http://${bind === "::1" ? "[::1]" : bind}:${actualPort}/`) : null,
         mutatingToolsEnabled: cfg.mutatingToolsEnabled === true,
         limits: {
           timeoutMs: Number(cfg.limits?.timeoutMs ?? 30_000),

@@ -197,15 +197,15 @@
   align-items: center;
   gap: calc(var(--tantalar-space-unit, 4px) * 3);
   padding: calc(var(--tantalar-space-unit, 4px) * 8) calc(var(--tantalar-space-unit, 4px) * 5);
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
   text-align: center;
 }
 
 .tantalar-provider-empty__title {
   margin: 0;
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   font-size: 0.9375rem;
   font-weight: 500;
   line-height: 1.4;
@@ -231,7 +231,7 @@
   justify-content: space-between;
   gap: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 4);
   padding: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 5);
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-provider-row__copy {
@@ -249,7 +249,7 @@
 
 /* A link inside help text: same colour as the text it sits in, marked by its underline. */
 .tantalar-text-link {
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
   text-underline-offset: 2px;

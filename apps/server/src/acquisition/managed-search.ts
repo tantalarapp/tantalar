@@ -5,7 +5,9 @@ import {
   EventTypes,
   uuidv7,
   validateIndexedRelease,
+  type CandidateAssessment,
   type CandidateRelease,
+  type ComparisonReason,
   type QualityProfile,
   type VideoCodecName,
 } from "@tantalar/contracts";
@@ -323,6 +325,7 @@ export async function searchManagedReleases(
   const manualOverride = mode === "interactive" && Boolean(query?.trim());
   let failedBefore = 0;
   const byGuid = new Map<string, CandidateRelease>();
+  const foreignCountryGuids = new Set<string>();
   const failures: Array<{ indexerId: string; reason: string }> = [];
   for (const [index, result] of settled.entries()) {
     const provider = providers[index]!;
@@ -336,9 +339,14 @@ export async function searchManagedReleases(
       try {
         const validated = validateIndexedRelease(release);
         if (!manualOverride && context.year !== undefined && !matchesMovie(validated.title, context.title, context.year)) continue;
-        if (!manualOverride && "seriesNames" in context && context.season !== undefined && context.episode !== undefined
-          && !matchesEpisode(validated.title, context.seriesNames, context.seriesYear, context.season, context.episode,
+        if (!manualOverride && "seriesNames" in context && context.season !== undefined && context.episode !== undefined) {
+          if (!matchesEpisode(validated.title, context.seriesNames, context.seriesYear, context.season, context.episode,
             mode === "automatic" ? context.seriesOrigin : undefined)) continue;
+          if (mode === "interactive"
+            && !matchesEpisode(validated.title, context.seriesNames, context.seriesYear, context.season, context.episode, context.seriesOrigin)) {
+            foreignCountryGuids.add(validated.guid);
+          }
+        }
         // A release that failed waits for a person: Retry, or a choice in the release search.
         if (failedSources.has(releaseSourceRef(validated.downloadUrl))) { failedBefore++; continue; }
         if (!byGuid.has(validated.guid)) byGuid.set(validated.guid, toCandidate(validated));
@@ -351,7 +359,35 @@ export async function searchManagedReleases(
   const blocks = await decisions.activeBlocks(context.itemKey);
   const blacklistedGuids = blocks.map(block => block.guid);
   const siblingSourceRefs = await jobs?.siblingSourceRefs(context.itemKey, versionId);
-  const compared = compareReleases({ itemKey: context.itemKey, candidates, profile: context.profile, blacklistedGuids, siblingSourceRefs });
+  const rawCompared = compareReleases({ itemKey: context.itemKey, candidates, profile: context.profile, blacklistedGuids, siblingSourceRefs });
+  // Interactive search keeps foreign-country releases visible for manual inspection,
+  // but marks them rejected so a release from another country is never shown as "Accepted".
+  const foreignCountryReason = "release_is_from_another_country" as ComparisonReason;
+  const compared = foreignCountryGuids.size === 0
+    ? rawCompared
+    : (() => {
+        const rankedGuids = rawCompared.rankedGuids.filter((guid) => !foreignCountryGuids.has(guid));
+        const assessments: CandidateAssessment[] = (rawCompared.assessments ?? []).map((assessment) => {
+          if (!foreignCountryGuids.has(assessment.guid)) return assessment;
+          const prior: readonly ComparisonReason[] = assessment.accepted ? [] : assessment.reasons;
+          return {
+            guid: assessment.guid,
+            accepted: false,
+            reasons: prior.includes(foreignCountryReason) ? prior : [...prior, foreignCountryReason],
+          };
+        });
+        const rejected = assessments
+          .filter((assessment) => !assessment.accepted)
+          .map((assessment) => ({ guid: assessment.guid, reason: assessment.reasons[0] ?? foreignCountryReason }));
+        return {
+          ...rawCompared,
+          winnerGuid: rankedGuids[0] ?? null,
+          rankedGuids,
+          reasons: rankedGuids.length > 0 ? rawCompared.reasons : ["no_qualifying_release" as const],
+          rejected,
+          assessments,
+        };
+      })();
   const unavailableAssessments = (compared.assessments ?? []).map((assessment) => ({
     guid: assessment.guid,
     accepted: false,
@@ -495,9 +531,21 @@ async function acquireWanted(task: ManagedWantedItem, deps: WantedDeps, activeKe
           result.context.versionId, qualitySettings?.versions, qualitySettings, result.context.profile);
       },
     });
+    const skippedDead = dispatch.skippedDeadReleases ?? [];
+    for (const dead of skippedDead) {
+      await decisions.record({
+        itemKey: result.context.itemKey,
+        versionId: result.context.versionId,
+        mode: "automatic",
+        outcome: "rejected",
+        guid: dead.guid,
+        title: dead.title,
+        reasons: [`Release link unavailable (${dead.reason}).`],
+      });
+    }
     const chosen = result.candidates.find((candidate) => candidate.release.guid === (dispatch.verdict.winnerGuid ?? dispatch.refusedGuid))
       ?? result.candidates[0];
-    if (chosen) {
+    if (chosen && !(dispatch.blockedReason === "dead_release_link" && skippedDead.some((dead) => dead.guid === chosen.release.guid))) {
       await decisions.record({
         itemKey: result.context.itemKey,
         versionId: result.context.versionId,
@@ -515,6 +563,16 @@ async function acquireWanted(task: ManagedWantedItem, deps: WantedDeps, activeKe
       return { ...base, outcome: "grabbed", searched, ...(chosen ? { release: { title: chosen.release.title, quality: chosen.quality, ...(videoCodec ? { videoCodec } : {}), ...(isBlurayRemux(chosen.release.title) ? { bluRayRemux: true as const } : {}) } } : {}) };
     }
     const blocked = dispatch.blockedReason ?? "no_qualifying_release";
+    if (blocked === "dead_release_link") {
+      return {
+        ...base,
+        outcome: "refused",
+        searched,
+        reason: dispatch.deadLinkReason
+          ? `The release link could not be downloaded (${dispatch.deadLinkReason}).`
+          : "The release link could not be downloaded.",
+      };
+    }
     if (blocked === "no_qualifying_release" && result.failedBefore) return { ...base, outcome: "refused", searched, reason: FAILED_BEFORE_REASON };
     return {
       ...base,

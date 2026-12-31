@@ -26,7 +26,10 @@ test("Jobs controls operate through the API and remain usable at desktop and pho
   await page.getByRole("button", { name: "Details", exact: true }).first().click();
   await expect(page.getByRole("dialog")).toContainText("Checked: 3");
   await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
-  await page.getByRole("link", { name: "Open Trace" }).first().click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  const traceLink = page.getByTestId("jobs-runs").getByRole("link", { name: "Open Trace" }).first();
+  await expect(traceLink).toBeVisible();
+  await traceLink.click();
   await expect(page).toHaveURL(/audit\/trace\?correlationId=/);
   for (const theme of ["dark", "light", "graphite"]) {
     scheme = theme;

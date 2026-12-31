@@ -633,6 +633,14 @@ function BlockSettings({ block, definition, catalog, onChange, onReplaceTrigger,
   onReplaceTrigger: (type: "trigger.event" | "trigger.schedule") => void;
   onActivate: (field: ActiveField | null) => void;
 }) {
+  const pendingArgFocus = useRef<number | null>(null);
+  const argCount = block.type === "action.script" ? block.params.args.length : 0;
+  useEffect(() => {
+    const index = pendingArgFocus.current;
+    if (index === null || block.type !== "action.script") return;
+    pendingArgFocus.current = null;
+    document.getElementById(fieldId(block.stepId, `arg${index}`))?.focus();
+  }, [block.type, block.stepId, argCount]);
   const id = (field: string) => fieldId(block.stepId, field);
   const params = <P extends object>(patch: Partial<P>) => onChange({ ...block, params: { ...block.params, ...patch } } as FlowBlock);
   let fields: ReactNode = null;
@@ -789,7 +797,7 @@ function BlockSettings({ block, definition, catalog, onChange, onReplaceTrigger,
                 <button type="button" className="flow-icon-button" data-danger aria-label={`Remove argument ${index + 1}`} onClick={() => params({ args: p.args.filter((_, i) => i !== index) })}><IconTrash width={12} height={12} fill="currentColor" aria-hidden="true" /></button>
               </div>
             ))}
-            <Button variant="subtle" size="compact-xs" className="flow-inline-add" id={id("args")} disabled={p.args.length >= FLOW_LIMITS.maxScriptArgs} leftSection={<IconPlus width={10} height={10} fill="currentColor" aria-hidden="true" />} onClick={() => params({ args: [...p.args, ""] })}>Add argument</Button>
+            <Button variant="subtle" size="compact-xs" className="flow-inline-add" id={id("args")} disabled={p.args.length >= FLOW_LIMITS.maxScriptArgs} leftSection={<IconPlus width={10} height={10} fill="currentColor" aria-hidden="true" />} onClick={() => { pendingArgFocus.current = p.args.length; params({ args: [...p.args, ""] }); }}>Add argument</Button>
           </Stack>
         </fieldset>
         <TimeoutInput id={id("timeoutMs")} limits={FLOW_LIMITS.scriptTimeoutMs} step={1000} fallback={15000} value={p.timeoutMs} onChange={timeoutMs => params({ timeoutMs })} />
@@ -812,14 +820,27 @@ function BlockSettings({ block, definition, catalog, onChange, onReplaceTrigger,
         <Switch label="Mute this block" description="A muted block is skipped when the flow runs" checked={Boolean(block.muted)}
           onChange={event => { const muted = event.currentTarget.checked; const { muted: _old, ...rest } = block; onChange((muted ? { ...rest, muted: true } : rest) as FlowBlock); }} />
       )}
-      <VariableChips definition={definition} stepId={block.stepId} active={active} />
+      <VariableChips
+        definition={definition}
+        stepId={block.stepId}
+        active={active}
+        hasTemplateFields={block.type === "action.script" || block.type === "action.http" || block.type === "action.tantalar.activity.note" || block.type === "action.tantalar.webhook.send"}
+      />
       <SafetyPolicy block={block} catalog={catalog} />
     </Stack>
   );
 }
 
-function VariableChips({ definition, stepId, active }: { definition: FlowDefinition; stepId: string; active: ActiveField | null }) {
-  if (!active) return null;
+function VariableChips({ definition, stepId, active, hasTemplateFields }: { definition: FlowDefinition; stepId: string; active: ActiveField | null; hasTemplateFields: boolean }) {
+  if (!active) {
+    if (!hasTemplateFields) return null;
+    return (
+      <section className="flow-variables" aria-label="Variables">
+        <Text size="sm" fw={500}>Variables</Text>
+        <Text size="xs" c="dimmed">Select a text field above to insert a variable.</Text>
+      </section>
+    );
+  }
   const variables = availableVariables(definition, stepId);
   const chip = (path: string) => (
     <button key={path} type="button" className="flow-variable"
@@ -1189,15 +1210,19 @@ export function FlowEditor({ flowId, initialDraft, catalog, autoRun = false, onB
               <Text size="xs" c="dimmed" className="tantalar-tabular" data-testid="flow-block-count">{count} of {FLOW_LIMITS.maxBlocks} blocks</Text>
               {count > 2 && <Text size="xs" c="dimmed">Drag to reorder</Text>}
             </div>
-            <Select
-              aria-label="Test sample"
-              leftSection={<IconFlask width={16} height={16} fill="currentColor" aria-hidden="true" />}
-              className="flow-sample"
-              allowDeselect={false}
-              value={sampleChoice}
-              data={[...SAMPLE_OPTIONS, { value: "event", label: "Event from the log" }]}
-              onChange={value => { setSample((value ?? null) as SampleChoice | null); setRun(null); }}
-            />
+            <div className="flow-sample-field">
+              <label className="flow-sample-label" htmlFor="flow-test-sample">Test sample</label>
+              <Select
+                id="flow-test-sample"
+                aria-label="Test sample"
+                leftSection={<IconFlask width={16} height={16} fill="currentColor" aria-hidden="true" />}
+                className="flow-sample"
+                allowDeselect={false}
+                value={sampleChoice}
+                data={[...SAMPLE_OPTIONS, { value: "event", label: "Event from the log" }]}
+                onChange={value => { setSample((value ?? null) as SampleChoice | null); setRun(null); }}
+              />
+            </div>
             {sampleChoice === "event" ? <TextInput aria-label="Event ID" placeholder="Event ID" className="flow-event-id flow-mono-input" value={eventId} onChange={event => setEventId(event.currentTarget.value)} /> : null}
           </div>
           <div className="flow-stack flow-stack--main">

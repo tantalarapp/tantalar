@@ -5,7 +5,7 @@
 #   docker run -p 8790:8790 -v tantalar-data:/data tantalar:<version>
 # See docs/deploy.md for PostgreSQL mode and compose examples.
 
-ARG TANTALAR_BUILD_VERSION=0.1.0-alpha.20261231.1507
+ARG TANTALAR_BUILD_VERSION=0.1.0-alpha.20261231.1560
 ARG TANTALAR_BUILD_REVISION=""
 ARG TANTALAR_BUILD_DATE=""
 
@@ -125,7 +125,7 @@ EXPOSE 8097
 # The boot storage check reads the whole SQLite file before /healthz answers.
 # A large database on a slow disk needs minutes (see docs/deploy.md).
 HEALTHCHECK --interval=15s --timeout=5s --start-period=5m --retries=5 \
-  CMD curl -fsS http://127.0.0.1:${TANTALAR_PORT:-8790}/healthz || exit 1
+  CMD tantalar-entrypoint healthcheck || exit 1
 
 ENTRYPOINT ["tantalar-entrypoint"]
 CMD ["server"]

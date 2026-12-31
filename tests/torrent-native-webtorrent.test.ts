@@ -226,6 +226,59 @@ describe("torrent-native real WebTorrent loopback tracer", () => {
     }
   }, 20_000);
 
+  it("throttles upload speed of a finished seeding torrent, and 0 removes the upload cap", async () => {
+    const uploadFixture = makeSyntheticTorrent(join(directory, "metainfo"), "UploadLimitSeed", {
+      fileCount: 2,
+      fileBytes: 128 * 1024,
+      pieceLength: 16 * 1024,
+      announceUrls: [trackerUrl],
+    });
+    const seederRoot = join(directory, "upload-seeder");
+    const leecherRoot = join(directory, "upload-leecher");
+    mkdirSync(leecherRoot, { recursive: true });
+    materializeSeed(seederRoot, uploadFixture);
+
+    const seeder = new WebTorrentEngine({
+      trackerMode: "loopback",
+      metadataTimeoutMs: 10_000,
+      uploadLimitBytesPerSecond: 32 * 1024,
+    });
+    const leecher = new WebTorrentEngine({
+      trackerMode: "loopback",
+      metadataTimeoutMs: 10_000,
+    });
+    try {
+      const seeded = await seeder.add({
+        source: uploadFixture.torrentPath,
+        sourceKind: "file",
+        downloadPath: join(seederRoot, uploadFixture.name),
+        allowExisting: true,
+      });
+      expect(seeded.done).toBe(true);
+      expect(seeder.uploadLimitBytesPerSecond).toBe(32 * 1024);
+
+      const added = await leecher.add({
+        source: uploadFixture.torrentPath,
+        sourceKind: "file",
+        downloadPath: join(leecherRoot, uploadFixture.name),
+      });
+      await waitUntil(() => (seeder.get(seeded.infoHash)?.uploadedBytes ?? 0) > 0, 5_000);
+      const before = seeder.get(seeded.infoHash)!.uploadedBytes;
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 1_500));
+      const sent = seeder.get(seeded.infoHash)!.uploadedBytes - before;
+      // 256 KiB at 32 KiB/s takes ~8 s; allow burst headroom but prove it stays throttled.
+      expect(sent).toBeLessThan(32 * 1024 * 3.5);
+      expect(leecher.get(added.infoHash)?.done).toBe(false);
+
+      seeder.updateLimits({ uploadLimitBytesPerSecond: 0 });
+      expect(seeder.uploadLimitBytesPerSecond).toBe(0);
+      await waitUntil(() => leecher.get(added.infoHash)?.done === true, 5_000);
+    } finally {
+      await leecher.destroy();
+      await seeder.destroy();
+    }
+  }, 25_000);
+
   it("obtains magnet metadata and payload over the same loopback-only swarm", async () => {
     expect(seedTorrent.magnetURI).toContain(encodeURIComponent(trackerUrl));
     const root = join(directory, "download-magnet");

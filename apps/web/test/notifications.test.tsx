@@ -43,6 +43,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  window.localStorage.clear();
   vi.useRealTimers();
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
   feedState.events = [];
@@ -535,5 +536,107 @@ describe("notification system", () => {
       payload: { level: "high", previous: "normal", reasons: ["cpu_load"] },
     }, { ...DEFAULT_NOTIFICATION_PREFERENCES, events: { ...DEFAULT_NOTIFICATION_PREFERENCES.events, system: false } });
     expect(disabled).toBeNull();
+  });
+
+  it("persists recent notification feed entries across reloads in localStorage", async () => {
+    function FeedHarness() {
+      const notices = useNotifications();
+      const feed = useNoticeFeed();
+      return (
+        <div>
+          <button type="button" onClick={() => notices.show({ key: "persist-1", severity: "warning", title: "Backup reminder", message: "Check your backup folder." })}>
+            Emit notice
+          </button>
+          <span data-testid="feed-count">{feed?.entries.length ?? 0}</span>
+          <span data-testid="feed-titles">{feed?.entries.map((entry) => entry.notice.title).join("|") ?? ""}</span>
+        </div>
+      );
+    }
+
+    const first = renderProvider(<FeedHarness />);
+    await waitFor(() => expect(apiMock.uiPreferences).toHaveBeenCalled());
+    await act(async () => Promise.resolve());
+    fireEvent.click(screen.getByRole("button", { name: "Emit notice" }));
+    expect(screen.getByTestId("feed-titles").textContent).toBe("Backup reminder");
+    first.unmount();
+
+    // Remounting with the same user simulates a browser reload.
+    renderProvider(<FeedHarness />);
+    expect(screen.getByTestId("feed-count").textContent).toBe("1");
+    expect(screen.getByTestId("feed-titles").textContent).toBe("Backup reminder");
+  });
+
+  it("never overwrites another account's saved notifications when userId changes in place", async () => {
+    window.localStorage.setItem(
+      "tantalar.notifications.feed.v1.user-b",
+      JSON.stringify({
+        media: [],
+        control: [{
+          id: "b-1",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          count: 1,
+          read: false,
+          notice: { key: "b-saved", severity: "warning", title: "User B saved notice" },
+        }],
+      }),
+    );
+
+    function FeedHarness() {
+      const notices = useNotifications();
+      const feed = useNoticeFeed();
+      return (
+        <div>
+          <button type="button" onClick={() => notices.show({ key: "a-only", severity: "warning", title: "User A private notice" })}>
+            Emit A
+          </button>
+          <span data-testid="feed-titles">{feed?.entries.map((entry) => entry.notice.title).join("|") ?? ""}</span>
+        </div>
+      );
+    }
+
+    const navigate = vi.fn();
+    const rendered = render(
+      <MantineProvider>
+        <NotificationProvider userId="user-a" isAdmin navigate={navigate}>
+          <FeedHarness />
+        </NotificationProvider>
+      </MantineProvider>,
+    );
+    await waitFor(() => expect(apiMock.uiPreferences).toHaveBeenCalledWith("user-a"));
+    await act(async () => Promise.resolve());
+    fireEvent.click(screen.getByRole("button", { name: "Emit A" }));
+    expect(screen.getByTestId("feed-titles").textContent).toBe("User A private notice");
+
+    // Switch directly from user-a to user-b in place.
+    rendered.rerender(
+      <MantineProvider>
+        <NotificationProvider userId="user-b" isAdmin navigate={navigate}>
+          <FeedHarness />
+        </NotificationProvider>
+      </MantineProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("feed-titles").textContent).toBe("User B saved notice"));
+    const storedB = window.localStorage.getItem("tantalar.notifications.feed.v1.user-b") ?? "";
+    expect(storedB).toContain("User B saved notice");
+    expect(storedB).not.toContain("User A private notice");
+
+    // Also verify signing out (null) and signing back in as user-b preserves user-b's saved notice.
+    rendered.rerender(
+      <MantineProvider>
+        <NotificationProvider userId={null} isAdmin={false} navigate={navigate}>
+          <FeedHarness />
+        </NotificationProvider>
+      </MantineProvider>,
+    );
+    expect(screen.getByTestId("feed-titles").textContent).toBe("");
+    rendered.rerender(
+      <MantineProvider>
+        <NotificationProvider userId="user-b" isAdmin navigate={navigate}>
+          <FeedHarness />
+        </NotificationProvider>
+      </MantineProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("feed-titles").textContent).toBe("User B saved notice"));
+    expect(window.localStorage.getItem("tantalar.notifications.feed.v1.user-b")).toContain("User B saved notice");
   });
 });

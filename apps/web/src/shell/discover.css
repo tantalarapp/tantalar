@@ -6,13 +6,13 @@
   gap: calc(var(--tantalar-space-unit, 4px) * 4);
   align-items: start;
   padding: calc(var(--tantalar-space-unit, 4px) * 3);
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
   transition: border-color 150ms ease;
 }
 .tantalar-discover-result:hover,
-.tantalar-discover-result:focus-within { border-color: color-mix(in srgb, var(--tantalar-color-text-dimmed, #9aa0b4) 55%, var(--tantalar-color-border, #2c3143)); }
+.tantalar-discover-result:focus-within { border-color: color-mix(in srgb, var(--tantalar-color-text-dimmed, #a3a8b3) 55%, var(--tantalar-color-border, #2d3039)); }
 
 .tantalar-discover-result__poster { display: block; padding: 0; border: 0; background: none; cursor: pointer; }
 /* Inner radius = card radius minus its padding, never below 4px. */
@@ -22,13 +22,13 @@
 .tantalar-discover-result__body p { margin: 0; }
 .tantalar-discover-result__title { margin: 0; font-size: 1.0625rem; font-weight: 600; line-height: 1.35; }
 .tantalar-discover-result__title button {
-  padding: 0; border: 0; background: none; color: var(--tantalar-color-text, #eef0f6);
+  padding: 0; border: 0; background: none; color: var(--tantalar-color-text, #f2f4ee);
   font: inherit; text-align: start; cursor: pointer; overflow-wrap: anywhere;
 }
 .tantalar-discover-result__title button:hover { text-decoration: underline; text-underline-offset: 3px; }
-.tantalar-discover-result__title button:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 2px; border-radius: 2px; }
+.tantalar-discover-result__title button:focus-visible { outline: 2px solid var(--tantalar-color-primary, #c4f000); outline-offset: 2px; border-radius: 2px; }
 .tantalar-discover-result__facts,
-.tantalar-discover-result__genres { color: var(--tantalar-color-text-dimmed, #9aa0b4); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+.tantalar-discover-result__genres { color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
 .tantalar-discover-result__tags { display: flex; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit, 4px) * 2); padding-block: calc(var(--tantalar-space-unit, 4px) * 0.5); }
 .tantalar-discover-result__overview {
   max-width: 65ch; font-size: 0.875rem; line-height: 1.5;
@@ -38,7 +38,7 @@
 
 /* Pane: facts first, then the decision. */
 .tantalar-discover-pane__summary { display: flex; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
-.tantalar-discover-pane__plan { margin: 0; color: var(--tantalar-color-text-dimmed, #9aa0b4); font-size: 0.875rem; max-width: 65ch; }
+.tantalar-discover-pane__plan { margin: 0; color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: 0.875rem; max-width: 65ch; }
 .tantalar-discover-pane__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
 
 @media (max-width: 47.99em) {
@@ -115,7 +115,7 @@
   display: inline-flex;
   align-items: center;
   gap: .375rem;
-  color: var(--tantalar-color-media-text, #eef0f6);
+  color: var(--tantalar-color-media-text, #f2f4ee);
   font-size: .9375rem;
   font-weight: 600;
   line-height: 1.25;
@@ -134,10 +134,10 @@
   justify-content: center;
   min-height: 32px;
   padding: 0 .875rem;
-  border: 1px solid color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 28%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tantalar-color-media-text, #f2f4ee) 28%, transparent);
   border-radius: var(--tantalar-radius-md, 8px);
   background: color-mix(in srgb, var(--tantalar-color-media-overlay, #10121a) 86%, transparent);
-  color: var(--tantalar-color-media-text, #eef0f6);
+  color: var(--tantalar-color-media-text, #f2f4ee);
   font: inherit;
   font-size: .8125rem;
   font-weight: 500;
@@ -149,12 +149,12 @@
 .tantalar-discover-shelf__undo:active:not(:disabled) { transform: scale(0.96); }
 .tantalar-discover-shelf__undo:disabled {
   background: color-mix(in srgb, var(--tantalar-color-media-overlay, #10121a) 88%, transparent);
-  border-color: color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 16%, transparent);
-  color: color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 76%, transparent);
+  border-color: color-mix(in srgb, var(--tantalar-color-media-text, #f2f4ee) 16%, transparent);
+  color: color-mix(in srgb, var(--tantalar-color-media-text, #f2f4ee) 76%, transparent);
   cursor: progress;
 }
 .tantalar-discover-shelf .tantalar-discover-shelf__undo:focus-visible {
-  outline: 2px solid var(--tantalar-color-media-text, #eef0f6);
+  outline: 2px solid var(--tantalar-color-media-text, #f2f4ee);
   outline-offset: 2px;
 }
 .tantalar-discover-shelf strong {
@@ -222,7 +222,7 @@
   .tantalar-discover-shelf__dismiss:hover > span { background: #000; }
   .tantalar-discover-shelf__undo:hover:not(:disabled) {
     background: var(--tantalar-color-media-overlay, #10121a);
-    border-color: color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 44%, transparent);
+    border-color: color-mix(in srgb, var(--tantalar-color-media-text, #f2f4ee) 44%, transparent);
   }
 }
 /* Quiet posters where a mouse can reveal the control. Phones and tablets always show it. */

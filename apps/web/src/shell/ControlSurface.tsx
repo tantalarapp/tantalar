@@ -58,6 +58,7 @@ import {
   type ManagedReleaseTarget,
 } from "./OperationsViews";
 import { OverviewDashboard, SystemHealthDashboard } from "./HealthViews";
+import { FilmListsView } from "./FilmListsView";
 import type { NavActivity, NavCounts } from "./ActivityIndicator";
 import { IssuePanel, focusIssue } from "./IssuePanel";
 import "./settings-panels.css";
@@ -462,7 +463,7 @@ function pageWidth(area: ControlArea, child: ControlChild | undefined): "compact
   if (area === "media" && child === "metadata") return "compact";
   // Indexers, Usenet, Torrents, VPN and Downloads share one tab row, so they share the wide column and
   // the title and tabs stay in place between them. The setup tabs cap their own forms at the narrow width.
-  if (area === "acquisition" && (child === "quality" || child === "versions")) return "narrow";
+  if (area === "acquisition" && (child === "quality" || child === "versions" || child === "lists")) return "narrow";
   if (area === "system" && (child === "backups" || child === "jellyfin" || child === "emby" || child === "updates")) return "narrow";
   return "wide";
 }
@@ -574,7 +575,7 @@ export function ControlPage({
               );
       break;
     case "acquisition":
-      content = child === "quality" ? <QualityPage /> : child === "versions" ? <VersionProfilesPage /> : (
+      content = child === "quality" ? <QualityPage /> : child === "versions" ? <VersionProfilesPage /> : child === "lists" ? <FilmListsView /> : (
         <AcquisitionControl
           adminId={adminId}
           issue={issue}

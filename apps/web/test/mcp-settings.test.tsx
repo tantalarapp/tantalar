@@ -281,4 +281,38 @@ describe("Control MCP setup", () => {
     await waitFor(() => expect(createdKey).not.toBeNull());
     expect(createdKey!.scopes).toEqual(expect.arrayContaining(["events.read", "library.read", "library.write"]));
   });
+
+  it("shows Server disabled or Module disabled instead of Server needs attention when intentionally turned off", async () => {
+    const httpOff = {
+      ...STATUS,
+      healthy: false,
+      endpoint: null,
+      activeTransport: null,
+      configuration: { ...STATUS.configuration, http: { ...STATUS.configuration.http, enabled: false } },
+      recovery: { code: "port", action: "Check that the MCP port is free." },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      response(String(input) === "/api/v1/mcp/status" ? httpOff : { keys: [] })));
+    renderControl();
+    expect(await screen.findByText(/Server disabled · Read-only access/)).toBeTruthy();
+    expect(screen.queryByText(/Server needs attention/)).toBeNull();
+    expect(screen.queryByText(/Recovery required/)).toBeNull();
+    expect(screen.getByLabelText("Expires (optional)")).toBeTruthy();
+
+    cleanup();
+    const moduleOff = {
+      ...STATUS,
+      mounted: false,
+      state: "disabled",
+      healthy: false,
+      endpoint: null,
+      recovery: { code: "port", action: "Check that the MCP port is free." },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      response(String(input) === "/api/v1/mcp/status" ? moduleOff : { keys: [] })));
+    renderControl();
+    expect(await screen.findByText(/Module disabled · Read-only access/)).toBeTruthy();
+    expect(screen.queryByText(/Server needs attention/)).toBeNull();
+    expect(screen.queryByText(/Recovery required/)).toBeNull();
+  });
 });

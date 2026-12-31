@@ -1529,6 +1529,9 @@ export function ModuleSetupPanel({ module, setupOnly = false }: { readonly modul
                   onChange={(event) => setSourceUrl(event.currentTarget.value)}
                   required
                 />
+                <Text size="xs" c="dimmed">
+                  Manual downloads are not automatically linked to a library title. To download for a specific title, search from Media or Managed titles.
+                </Text>
                 <Button type="submit" loading={busy}>Add to Downloads</Button>
               </Stack>
             </Paper>
@@ -2215,7 +2218,8 @@ const METADATA_MODES = {
   hosted: {
     label: "Hosted by Tantalar",
     // The gateway sees the caller's IP for rate limits; it does not forward that IP to TMDB.
-    help: "Tantalar sends your search to TMDB. Only Tantalar sees your server’s IP address.",
+    // Artwork and images are fetched directly from image.tmdb.org.
+    help: "Tantalar sends your searches to TMDB, so only Tantalar sees your server’s IP address for searches. Artwork and images load directly from TMDB.",
   },
   direct: {
     label: "Your TMDB key",
@@ -2620,7 +2624,7 @@ export function PlaybackControl({ onOpenTrace }: { readonly onOpenTrace?: () => 
           <TextInput label="Default audio language" value={draft.defaultAudioLanguage} onChange={(event) => updateDraft("defaultAudioLanguage", event.currentTarget.value)} />
           <TextInput label="Default subtitle language" value={draft.defaultSubtitleLanguage} onChange={(event) => updateDraft("defaultSubtitleLanguage", event.currentTarget.value)} />
           <NumberInput label="Idle session timeout (seconds)" min={10} max={86_400} value={draft.idleTimeoutMs / 1000} onChange={(value) => updateDraft("idleTimeoutMs", Number(value) * 1000)} />
-          <NumberInput label="Transcode cache limit for each stream (GB)" description="Each stream can use this much disk space. For a larger film, the web player keeps only the part around the viewer. In Safari and other apps, the stream stops." min={0.25} max={1024} decimalScale={2} value={draft.transcodeCacheMaxBytes / 1024 / 1024 / 1024} onChange={(value) => updateDraft("transcodeCacheMaxBytes", Math.round(Number(value) * 1024 * 1024 * 1024))} />
+          <NumberInput label="Transcode cache limit for each stream (GB)" description="Each stream can use this much disk space. For a larger film, the web player keeps only the part around the viewer. In Jellyfin and Emby apps, AirPlay, and older iPhones, the stream stops." min={0.25} max={1024} decimalScale={2} value={draft.transcodeCacheMaxBytes / 1024 / 1024 / 1024} onChange={(value) => updateDraft("transcodeCacheMaxBytes", Math.round(Number(value) * 1024 * 1024 * 1024))} />
         </SimpleGrid>
         <Group className="playback-policy__actions" mt="md" justify="space-between">
           <Text size="xs" c="dimmed">{formatPlaybackBytes(snapshot.storage.freeBytes)} free on the contained Tantalar data volume.</Text>

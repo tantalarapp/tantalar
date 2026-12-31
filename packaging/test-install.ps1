@@ -21,9 +21,23 @@ $web = Start-Process python -ArgumentList '-m', 'http.server', '--bind', '127.0.
 function Test-Address($path) {
   try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "$url$path").StatusCode -eq 200 } catch { $false }
 }
+function Show-Log {
+  $log = Join-Path $data 'logs\tantalar.log'
+  if (Test-Path $log) {
+    Write-Host '== tantalar.log'
+    Get-Content $log -Tail 80 -ErrorAction SilentlyContinue | Write-Host
+  } else {
+    Write-Host "No startup log at $log"
+  }
+  $toolsDir = Join-Path $data 'tools'
+  if (Test-Path $toolsDir) {
+    $present = (Get-ChildItem $toolsDir -Force -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ', '
+    Write-Host "tools folder: $present"
+  }
+}
 function Wait-Until($what, [scriptblock]$check) {
   foreach ($second in 1..180) { if (& $check) { return }; Start-Sleep 1 }
-  Get-Content (Join-Path $data 'logs\tantalar.log') -Tail 40 -ErrorAction SilentlyContinue | Write-Host
+  Show-Log
   throw "Timed out: $what"
 }
 
@@ -40,8 +54,13 @@ try {
   Wait-Until 'the first start' { Test-Address '/readyz' }
   $admin = '{"username":"test-admin","password":"install-test-only"}'
   Invoke-RestMethod "$url/api/v1/bootstrap/admin" -Method Post -ContentType 'application/json' -Body $admin | Out-Null
+  $missingTools = @()
   foreach ($tool in 'ffmpeg.exe', 'ffprobe.exe', '7z.exe', 'par2.exe') {
-    if (-not (Test-Path (Join-Path $data "tools\$tool"))) { throw "$tool is missing" }
+    if (-not (Test-Path (Join-Path $data "tools\$tool"))) { $missingTools += $tool }
+  }
+  if ($missingTools.Count -gt 0) {
+    Show-Log
+    throw "$($missingTools -join ', ') is missing"
   }
 
   if (-not (Get-ItemProperty $signIn[0] -Name Tantalar -ErrorAction SilentlyContinue)) { throw 'Tantalar does not start at sign-in' }

@@ -61,7 +61,9 @@ export const TOOLS = {
   },
 };
 
-const IDLE_TIMEOUT_MS = 30_000;
+export const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
+export const DEFAULT_MAX_ATTEMPTS = 3;
+export const DEFAULT_RETRY_DELAYS_MS = [500, 1_500];
 const platform = `${process.platform}-${process.arch}`;
 const executable = (name) => (process.platform === "win32" && !name.includes(".") ? `${name}.exe` : name);
 
@@ -69,8 +71,8 @@ const executable = (name) => (process.platform === "win32" && !name.includes("."
 export class ChecksumError extends Error {}
 
 /** True when this exact version of the tool is in `directory`. */
-function isInstalled(directory, name) {
-  const { version, files } = TOOLS[name];
+function isInstalled(directory, name, tools = TOOLS) {
+  const { version, files } = tools[name];
   try {
     return readFileSync(join(directory, `.${name}-version`), "utf8") === version
       && files.every((file) => existsSync(join(directory, executable(file))));
@@ -79,20 +81,44 @@ function isInstalled(directory, name) {
   }
 }
 
-async function download(url, sha256, target, onPercent) {
+function idleTimeoutMessage(idleTimeoutMs) {
+  return idleTimeoutMs % 1000 === 0
+    ? `no data for ${idleTimeoutMs / 1000} seconds`
+    : `no data for ${idleTimeoutMs} ms`;
+}
+
+function isRetryableDownloadError(error) {
+  if (error instanceof ChecksumError) return false;
+  const status = error?.statusCode;
+  if (typeof status === "number") return status === 408 || status === 429 || status >= 500;
+  return true;
+}
+
+const wait = (ms) => new Promise((resolveWait) => setTimeout(resolveWait, ms));
+
+async function downloadOnce(url, sha256, target, onPercent, { idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS, fetchImpl = fetch } = {}) {
   // Only the origin changes: the pinned hash still decides.
   const mirror = process.env.TANTALAR_TOOLS_MIRROR;
   const source = mirror ? `${mirror.replace(/\/$/, "")}/${basename(url)}` : url;
   const abort = new AbortController();
   let timer;
+  let timedOut = false;
   const alive = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => abort.abort(new Error("no data for 30 seconds")), IDLE_TIMEOUT_MS);
+    timer = setTimeout(() => {
+      timedOut = true;
+      abort.abort(new Error(idleTimeoutMessage(idleTimeoutMs)));
+    }, idleTimeoutMs);
   };
   alive();
+  let response;
   try {
-    const response = await fetch(source, { signal: abort.signal });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    response = await fetchImpl(source, { signal: abort.signal });
+    if (!response.ok) {
+      const error = new Error(`HTTP ${response.status}`);
+      error.statusCode = response.status;
+      throw error;
+    }
     const total = Number(response.headers.get("content-length")) || 0;
     const digest = createHash("sha256");
     let received = 0;
@@ -107,8 +133,28 @@ async function download(url, sha256, target, onPercent) {
     }, createWriteStream(target, { mode: 0o600 }));
     const actual = digest.digest("hex");
     if (actual !== sha256) throw new ChecksumError(`${source} does not match its pinned SHA-256 value (expected ${sha256}, got ${actual}).`);
+  } catch (error) {
+    rmSync(target, { force: true });
+    try { await response?.body?.cancel?.(); } catch { /* ignore cleanup error on stalled stream */ }
+    if (timedOut) throw new Error(idleTimeoutMessage(idleTimeoutMs));
+    throw error;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function download(url, sha256, target, onPercent, options = {}) {
+  const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
+  const retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await downloadOnce(url, sha256, target, onPercent, options);
+      return;
+    } catch (error) {
+      if (attempt >= maxAttempts || !isRetryableDownloadError(error)) throw error;
+      const delay = retryDelaysMs[attempt - 1] ?? retryDelaysMs.at(-1) ?? 0;
+      if (delay > 0) await wait(delay);
+    }
   }
 }
 
@@ -151,14 +197,15 @@ function unpack(archive, files, work) {
   return work;
 }
 
-async function install(directory, name, onPercent) {
-  const { version, files, downloads, packedAs = {} } = TOOLS[name];
+async function install(directory, name, onPercent, options = {}) {
+  const tools = options.tools ?? TOOLS;
+  const { version, files, downloads, packedAs = {} } = tools[name];
   const [url, sha256] = downloads[platform];
   const names = files.map((file) => ({ packed: packedAs[file] ?? executable(file), installed: executable(file) }));
   const work = mkdtempSync(join(directory, ".download-"));
   try {
     const archive = join(work, basename(url));
-    await download(url, sha256, archive, onPercent);
+    await download(url, sha256, archive, onPercent, options);
     const unpacked = unpack(archive, names.map((file) => file.packed), work);
     for (const { packed, installed } of names) {
       chmodSync(join(unpacked, packed), 0o755);
@@ -174,7 +221,8 @@ async function install(directory, name, onPercent) {
  * Make sure that the tools are in `directory`. Throws ChecksumError for wrong
  * bytes. Every other failure is reported and leaves the tool missing.
  */
-export async function installTools(directory, names = Object.keys(TOOLS), report = () => undefined) {
+export async function installTools(directory, names = Object.keys(TOOLS), report = () => undefined, options = {}) {
+  const tools = options.tools ?? TOOLS;
   try {
     mkdirSync(directory, { recursive: true });
   } catch (error) {
@@ -183,8 +231,8 @@ export async function installTools(directory, names = Object.keys(TOOLS), report
     return;
   }
   for (const name of names) {
-    const { label, downloads } = TOOLS[name];
-    if (isInstalled(directory, name)) continue;
+    const { label, downloads } = tools[name];
+    if (isInstalled(directory, name, tools)) continue;
     if (!downloads[platform]) {
       report({ type: "warning", message: `${label} has no download for ${platform}. Install it yourself, then restart Tantalar.` });
       continue;
@@ -194,7 +242,7 @@ export async function installTools(directory, names = Object.keys(TOOLS), report
     try {
       await install(directory, name, (percent) => {
         if (percent !== last) report({ type: "download", label, percent: last = percent });
-      });
+      }, options);
     } catch (error) {
       if (error instanceof ChecksumError) throw error;
       report({ type: "warning", message: `${label} could not be installed: ${error.cause?.code ?? error.cause?.message ?? error.message}. Tantalar tries again at the next start.` });

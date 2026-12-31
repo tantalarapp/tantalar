@@ -11,6 +11,7 @@
  */
 import type { IncomingMessage } from "node:http";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import websocket from "@fastify/websocket";
 import type { ClientProtocol } from "@tantalar/config";
 import { parseJellyfinAuth, type JellyfinAuthInfo } from "./auth-header.js";
 import type { DeviceTokenRecord, DeviceTokenService, DeviceTokenUser } from "./device-tokens.js";
@@ -31,6 +32,7 @@ import { registerSessionRoutes } from "./routes-sessions.js";
 import { compressAnswers } from "../compress-answers.js";
 import type { RemoteAccess } from "../remote-access.js";
 import type { AccountPreferences } from "../ui-preferences.js";
+import type { MediaSegmentStore } from "../media-segments.js";
 import { viewerNetwork } from "../serving.js";
 
 export interface JellyfinServerDeps {
@@ -47,6 +49,18 @@ export interface JellyfinServerDeps {
   log?: { warn(details: Record<string, unknown>, message: string): void };
   /** Private remote access gate; absent means every request is direct. */
   remote?: RemoteAccess;
+  /** Direct (non-proxied) sign-in rate limits; defaults protect local/LAN listeners. */
+  directSignInLimits?: {
+    peerAttempts?: number;
+    peerWindowMs?: number;
+    accountAttempts?: number;
+    accountWindowMs?: number;
+    now?: () => number;
+  };
+  /** Threshold in ms above which PlaybackInfo logs a slow-start warning. Default 5000. */
+  slowPlaybackInfoMs?: number;
+  /** Cached intro/recap/credits segments served to Jellyfin apps via GET /MediaSegments/:itemId. */
+  mediaSegments?: MediaSegmentStore;
 }
 
 export interface JellyfinMedia {
@@ -135,6 +149,7 @@ export async function buildJellyfinServer(deps: JellyfinServerDeps): Promise<Fas
   deps.remote?.install(app, protocol);
   if (emby) allowWebApps(app);
   compressAnswers(app);
+  await app.register(websocket);
 
   // Clients often send `Content-Type: application/json` with an empty body.
   app.removeContentTypeParser("application/json");
@@ -220,5 +235,42 @@ export async function buildJellyfinServer(deps: JellyfinServerDeps): Promise<Fas
   registerSubtitleRoutes(app, context);
   registerSessionRoutes(app, context);
   if (emby) registerEmbyRoutes(app, context);
+
+  // Jellyfin and Emby clients open a WebSocket on `/socket` (and `/embywebsocket`) for
+  // optional keepalive / push notifications. Handle upgrades cleanly with device-token auth
+  // so clients do not spam route-not-found warnings.
+  const socketPaths = emby ? ["/socket", "/embywebsocket"] : ["/socket"];
+  for (const socketPath of socketPaths) {
+    app.get(socketPath, { websocket: true } as never, ((socket: {
+      send(data: string): void;
+      close(code?: number, reason?: string): void;
+      on(event: string, listener: (...args: unknown[]) => void): void;
+      readyState?: number;
+    }, request: FastifyRequest) => {
+      void (async () => {
+        const auth = readAuth(request);
+        const result = auth.token ? await deps.deviceTokens.authenticateToken(auth.token) : null;
+        if (!auth.token || !result) {
+          socket.close(4401, "Unauthorized");
+          return;
+        }
+        try {
+          socket.send(JSON.stringify({ MessageType: "ForceKeepAlive", Data: 60 }));
+        } catch {
+          return;
+        }
+        socket.on("message", (raw: unknown) => {
+          try {
+            const parsed = JSON.parse(String(raw ?? "")) as { MessageType?: string };
+            if (parsed.MessageType === "KeepAlive") {
+              socket.send(JSON.stringify({ MessageType: "KeepAlive" }));
+            }
+          } catch {
+            // Ignore malformed keepalive frames.
+          }
+        });
+      })();
+    }) as never);
+  }
   return app;
 }

@@ -2,8 +2,9 @@
 import { useState, type FormEvent } from "react";
 import { IconMagnifyingglass, IconTrayAndArrowDown } from "symbols-react";
 import { useQuery } from "@tanstack/react-query";
-import { Button, Group, NumberInput, PasswordInput, Stack, Text, TextInput } from "@mantine/core";
-import { api, type IndexerRecord, type UsenetServerConfig, type UsenetServerWrite } from "../../api";
+import { Button, FileInput, Group, NativeSelect, NumberInput, PasswordInput, Stack, Switch, Text, TextInput } from "@mantine/core";
+import { api, type IndexerRecord, type SiteFileSummary, type SiteFileValues, type UsenetServerConfig, type UsenetServerWrite } from "../../api";
+import { SegmentedButtonGroup } from "../../components/SegmentedSwitch";
 import { SetupChoice, SetupResult, SetupSection } from "./SetupParts";
 
 export type DownloadMode = "none" | "usenet" | "torrent";
@@ -35,7 +36,7 @@ function LoadError({ error, retry }: { readonly error: Error; readonly retry: ()
   </Group>;
 }
 
-const blankServer = { host: "", port: 563, username: "", password: "", connections: 8 };
+const blankServer = { host: "", port: 563, username: "", password: "", connections: 4 };
 
 function UsenetServer() {
   const query = useQuery({ queryKey: ["admin", "usenet-configuration"], queryFn: api.usenetConfiguration, retry: false });
@@ -144,12 +145,18 @@ function TorrentFolder() {
 function SetupIndexer({ protocol }: { readonly protocol: IndexerRecord["protocol"] }) {
   const query = useQuery({ queryKey: ["admin", "indexers"], queryFn: api.indexers, retry: false });
   const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState({ name: "", baseUrl: "", apiKey: "" });
+  const [torrentKind, setTorrentKind] = useState<"torznab" | "site">("torznab");
+  const [form, setForm] = useState({ name: "", baseUrl: "", apiKey: "", siteFile: "", siteValues: {} as SiteFileValues });
+  const [site, setSite] = useState<SiteFileSummary | null>(null);
+  const [siteError, setSiteError] = useState<string | null>(null);
+  const [readingSite, setReadingSite] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome>(null);
   if (query.isPending) return <Text size="sm" aria-busy="true">Loading indexers…</Text>;
   if (query.isError) return <LoadError error={query.error as Error} retry={() => void query.refetch()} />;
-  const indexers = query.data.indexers.filter(row => row.protocol === protocol);
+  const isTorrent = protocol === "torznab";
+  const activeProtocol: IndexerRecord["protocol"] = isTorrent ? torrentKind : protocol;
+  const indexers = query.data.indexers.filter(row => isTorrent ? (row.protocol === "torznab" || row.protocol === "site") : row.protocol === protocol);
   const test = async (indexer: Pick<IndexerRecord, "id" | "name">, saved = false) => {
     const result = await api.testIndexer(indexer.id);
     const prefix = saved ? `${indexer.name} saved. ` : "";
@@ -160,28 +167,105 @@ function SetupIndexer({ protocol }: { readonly protocol: IndexerRecord["protocol
     setBusy(key); setOutcome(null);
     try { await action(); } catch (error) { setOutcome(failure(error)); } finally { setBusy(null); }
   };
+  const chooseSiteFile = async (file: File) => {
+    setReadingSite(true);
+    setSiteError(null);
+    try {
+      const siteFile = await file.text();
+      const { site: next } = await api.readSiteFile(siteFile);
+      setSite(next);
+      setForm((current) => ({
+        ...current,
+        siteFile,
+        name: current.name.trim() && current.name !== site?.name ? current.name : next.name,
+        baseUrl: next.links.includes(current.baseUrl) ? current.baseUrl : (next.links[0] ?? ""),
+        siteValues: {},
+      }));
+    } catch (error) {
+      setSiteError((error as Error).message);
+    } finally {
+      setReadingSite(false);
+    }
+  };
+  const resetForm = () => {
+    setForm({ name: "", baseUrl: "", apiKey: "", siteFile: "", siteValues: {} });
+    setSite(null);
+    setSiteError(null);
+  };
   const add = () => run("add", async () => {
-    const { indexer } = await api.createIndexer({ name: form.name.trim(), protocol, baseUrl: form.baseUrl.trim(), apiKey: form.apiKey, enabled: true });
-    setAdding(false); setForm({ name: "", baseUrl: "", apiKey: "" });
+    if (activeProtocol === "site" && !form.siteFile) {
+      setSiteError("Choose a Cardigann .yml site file first.");
+      return;
+    }
+    const { indexer } = activeProtocol === "site"
+      ? await api.createIndexer({ name: form.name.trim(), protocol: "site", baseUrl: form.baseUrl.trim(), siteFile: form.siteFile, siteValues: form.siteValues, enabled: true })
+      : await api.createIndexer({ name: form.name.trim(), protocol: activeProtocol, baseUrl: form.baseUrl.trim(), apiKey: form.apiKey, enabled: true });
+    setAdding(false);
+    resetForm();
     await query.refetch();
     await test(indexer, true);
   });
+  const setSiteValue = (name: string, value: string | boolean) =>
+    setForm((current) => ({ ...current, siteValues: { ...current.siteValues, [name]: value } }));
   const showForm = adding || indexers.length === 0;
   return <SetupSection title="Search for releases" icon={<IconMagnifyingglass aria-hidden="true" />}
-    description={protocol === "newznab" ? "Use a separate indexer to find films and shows." : "Use a torrent indexer to find films and shows."}
+    description={protocol === "newznab" ? "Use a separate indexer to find films and shows." : "Use a Torznab indexer or a Cardigann site file to find films and shows."}
     aside={!showForm ? <Button size="compact-sm" variant="subtle" onClick={() => { setAdding(true); setOutcome(null); }}>Add another</Button> : null}>
     {!showForm ? indexers.map(indexer => <Group key={indexer.id} justify="space-between" wrap="nowrap" className="tantalar-setup__row">
-      <Text size="sm" truncate>{indexer.name}{indexer.enabled ? "" : " (turned off)"}</Text>
+      <Text size="sm" truncate>{indexer.name}{indexer.protocol === "site" ? " (site file)" : ""}{indexer.enabled ? "" : " (turned off)"}</Text>
       <Button size="compact-sm" variant="subtle" loading={busy === indexer.id} disabled={busy !== null} onClick={() => void run(indexer.id, () => test(indexer))}>Test</Button>
     </Group>) : <form onSubmit={(event: FormEvent) => { event.preventDefault(); void add(); }}>
-      <div className="tantalar-setup__fields tantalar-setup__indexer">
-        <TextInput label="Indexer name" placeholder="My indexer" required value={form.name} onChange={event => setForm({ ...form, name: event.currentTarget.value })} autoComplete="off" />
-        <TextInput label="Indexer URL (without /api)" spellCheck={false} placeholder="https://indexer.example.com" type="url" required value={form.baseUrl} onChange={event => setForm({ ...form, baseUrl: event.currentTarget.value })} autoComplete="off" />
-        <PasswordInput label="Indexer API key" value={form.apiKey} onChange={event => setForm({ ...form, apiKey: event.currentTarget.value })} autoComplete="off" />
-      </div>
+      <Stack gap="sm">
+        {isTorrent ? <SegmentedButtonGroup
+          className="tantalar-setup__indexer-kind"
+          aria-label="Torrent indexer type"
+          value={torrentKind}
+          onChange={(next) => { setTorrentKind(next); setSiteError(null); setOutcome(null); }}
+          options={[
+            { value: "torznab", label: "Torznab URL", content: "Torznab URL" },
+            { value: "site", label: "Site file (.yml)", content: "Site file (.yml)" },
+          ]}
+        /> : null}
+        {activeProtocol === "site" ? <>
+          <FileInput
+            label={site ? "Replace the site file" : "Site file"}
+            description="A public torrent site, described in a Cardigann .yml file. You supply the file."
+            placeholder={site?.name ?? "Choose file"}
+            accept=".yml,.yaml"
+            value={null}
+            disabled={readingSite}
+            error={siteError}
+            onChange={(file) => { if (file) void chooseSiteFile(file); }}
+          />
+          {site ? <>
+            {site.browserCheck ? <Text size="sm" role="note">This site can ask for a browser check. Tantalar cannot pass that check, so searches can fail.</Text> : null}
+            <div className="tantalar-setup__fields">
+              <TextInput label="Indexer name" placeholder={site.name} required value={form.name} onChange={event => setForm({ ...form, name: event.currentTarget.value })} autoComplete="off" />
+              <NativeSelect
+                label="Address"
+                value={form.baseUrl}
+                onChange={event => setForm({ ...form, baseUrl: event.currentTarget.value })}
+                data={[...new Set([...site.links, form.baseUrl])].filter(Boolean)}
+              />
+              {site.settings.map((setting) => {
+                const value = form.siteValues[setting.name] ?? setting.default;
+                return setting.type === "checkbox"
+                  ? <Switch key={setting.name} label={setting.label} checked={value === true} onChange={(event) => setSiteValue(setting.name, event.currentTarget.checked)} />
+                  : setting.type === "select"
+                    ? <NativeSelect key={setting.name} label={setting.label} value={String(value)} data={[...(setting.options ?? [])]} onChange={(event) => setSiteValue(setting.name, event.currentTarget.value)} />
+                    : <TextInput key={setting.name} label={setting.label} value={String(value)} onChange={(event) => setSiteValue(setting.name, event.currentTarget.value)} />;
+              })}
+            </div>
+          </> : null}
+        </> : <div className="tantalar-setup__fields tantalar-setup__indexer">
+          <TextInput label="Indexer name" placeholder="My indexer" required value={form.name} onChange={event => setForm({ ...form, name: event.currentTarget.value })} autoComplete="off" />
+          <TextInput label="Indexer URL (without /api)" spellCheck={false} placeholder="https://indexer.example.com" type="url" required value={form.baseUrl} onChange={event => setForm({ ...form, baseUrl: event.currentTarget.value })} autoComplete="off" />
+          <PasswordInput label="Indexer API key" value={form.apiKey} onChange={event => setForm({ ...form, apiKey: event.currentTarget.value })} autoComplete="off" />
+        </div>}
+      </Stack>
       <Group gap="sm" mt="sm">
-        <Button type="submit" variant="default" loading={busy === "add"} disabled={busy !== null && busy !== "add"}>Save and test indexer</Button>
-        {indexers.length ? <Button variant="subtle" disabled={busy !== null} onClick={() => setAdding(false)}>Cancel</Button> : null}
+        <Button type="submit" variant="default" loading={busy === "add"} disabled={(busy !== null && busy !== "add") || readingSite || (activeProtocol === "site" && !form.siteFile)}>Save and test indexer</Button>
+        {indexers.length ? <Button variant="subtle" disabled={busy !== null} onClick={() => { setAdding(false); resetForm(); }}>Cancel</Button> : null}
       </Group>
     </form>}
     {outcome ? <SetupResult tone={outcome.tone}>{outcome.text}</SetupResult> : null}

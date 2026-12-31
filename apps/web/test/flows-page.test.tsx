@@ -495,4 +495,21 @@ describe("Flow editor", () => {
     expect(order).toEqual(["/api/v1/flows", "/api/v1/flows/flow-1/dry-run"]);
     expect(screen.getByRole("button", { name: "Saved" })).toBeTruthy();
   });
+
+  it("shows a visible Test sample label and focuses newly added Custom script arguments to reveal Variables", async () => {
+    const definition = {
+      ...fourK(),
+      steps: [{ stepId: "run1", type: "action.script", params: { scriptName: "notify.sh", args: [], timeoutMs: 15000 } } as FlowStepBlock],
+    };
+    fake.flows = [record("a", "Script alert", definition)];
+    await openEditor("Script alert");
+    expect(screen.getByText("Test sample")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Custom script" }));
+    // Before selecting a field, Variables still explains how to insert one.
+    expect(screen.getByText("Select a text field above to insert a variable.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add argument" }));
+    const argInput = await screen.findByLabelText("Argument 1");
+    expect(document.activeElement).toBe(argInput);
+    expect(screen.getByText("Inserts into Argument 1")).toBeTruthy();
+  });
 });

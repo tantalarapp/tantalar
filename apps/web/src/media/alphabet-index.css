@@ -59,7 +59,7 @@
   border: 0;
   border-radius: calc(var(--tantalar-radius-md, 8px) * 0.75);
   background: transparent;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font: inherit;
   font-size: calc(var(--tantalar-font-size-base, 15px) * 11 / 15);
   font-weight: 500;
@@ -68,16 +68,16 @@
   cursor: pointer;
   transition: color 140ms var(--tantalar-media-ease, ease-out), background-color 140ms var(--tantalar-media-ease, ease-out);
 }
-.tantalar-alphabet__entry[aria-disabled="true"] { color: color-mix(in srgb, var(--tantalar-color-text-dimmed, #9aa0b4) 45%, transparent); cursor: default; }
+.tantalar-alphabet__entry[aria-disabled="true"] { color: color-mix(in srgb, var(--tantalar-color-text-dimmed, #a3a8b3) 45%, transparent); cursor: default; }
 .tantalar-alphabet__entry:focus-visible {
-  outline: 2px solid var(--tantalar-color-primary, #4d8df6);
+  outline: 2px solid var(--tantalar-color-primary, #c4f000);
   outline-offset: -2px;
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
 }
 .tantalar-alphabet__entry[aria-current="true"] {
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   font-weight: 600;
-  background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 10%, transparent);
+  background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 10%, transparent);
   box-shadow: inset 0 0 0 1px var(--tantalar-media-hairline, rgb(127 127 127 / 24%));
 }
 
@@ -90,7 +90,7 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .tantalar-alphabet__entry:not([aria-disabled="true"]):hover { color: var(--tantalar-color-text, #eef0f6); }
+  .tantalar-alphabet__entry:not([aria-disabled="true"]):hover { color: var(--tantalar-color-text, #f2f4ee); }
   .tantalar-alphabet__entry:not([aria-disabled="true"]):hover .tantalar-alphabet__glyph { transform: scale(1.45); }
   .tantalar-alphabet__entry:hover + .tantalar-alphabet__entry .tantalar-alphabet__glyph,
   .tantalar-alphabet__entry:has(+ .tantalar-alphabet__entry:hover) .tantalar-alphabet__glyph { transform: scale(1.2); }
@@ -103,7 +103,7 @@
 .tantalar-alphabet[data-scrubbing] .tantalar-alphabet__entry[data-preview] .tantalar-alphabet__glyph { transform: scale(1.45); }
 .tantalar-alphabet[data-scrubbing] .tantalar-alphabet__rail { cursor: ns-resize; }
 .tantalar-alphabet[data-scrubbing] .tantalar-alphabet__entry { cursor: inherit; }
-.tantalar-alphabet__entry[data-preview] { color: var(--tantalar-color-text, #eef0f6); }
+.tantalar-alphabet__entry[data-preview] { color: var(--tantalar-color-text, #f2f4ee); }
 
 /* While a finger or the mouse drags along the rail, the letter shows beside it. */
 .tantalar-alphabet__bubble {
@@ -115,11 +115,11 @@
   height: 3rem;
   margin-top: -1.5rem;
   border-radius: calc(var(--tantalar-radius-md, 8px) * 1.5);
-  background: color-mix(in srgb, var(--tantalar-color-surface-raised, #222634) var(--media-glass-fill, 100%), transparent);
+  background: color-mix(in srgb, var(--tantalar-color-surface-raised, #1f222b) var(--media-glass-fill, 100%), transparent);
   backdrop-filter: var(--media-glass-filter, none);
   -webkit-backdrop-filter: var(--media-glass-filter, none);
   box-shadow: inset 0 0 0 1px var(--tantalar-media-hairline, rgb(127 127 127 / 24%)), 0 4px 8px rgb(0 0 0 / 20%);
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   font-size: calc(var(--tantalar-font-size-base, 15px) * 22 / 15);
   font-weight: 600;
   pointer-events: none;

@@ -7,6 +7,8 @@ export interface PlayerSetting {
   label: string;
   value: string;
   valueLabel: string;
+  /** Optional short explanation shown above the submenu options. */
+  note?: string;
   /** `detail` is a second line, for example the format of a file. */
   options: readonly { value: string; label: string; detail?: string }[];
   disabled?: boolean;
@@ -75,6 +77,7 @@ export function PlayerSettingsMenu({ settings, autoplay, opened, onChange }: {
           <IconChevronLeft aria-hidden="true" /><span>Back</span>
         </button>
         <h2 role="presentation" aria-hidden="true" className="tantalar-player__panel-title">{current.label}</h2>
+        {current.note ? <p className="tantalar-player__menu-note">{current.note}</p> : null}
         {current.options.map((option, index) => <button key={option.value} type="button" role="menuitemradio"
           value={option.value} data-menu-item tabIndex={cursor === index + 1 ? 0 : -1}
           aria-checked={current.value === option.value} aria-disabled={current.disabled || undefined}
@@ -208,8 +211,8 @@ function LiveStats({ read }: { read: () => readonly { label: string; value: stri
 const shortcuts = [
   ["Play / pause", ["Space", "K"]], ["Back 10 seconds", ["J", "←"]],
   ["Forward 10 seconds", ["L", "→"]], ["Previous", ["Shift+P"]], ["Next", ["Shift+N"]],
-  ["Mute / unmute", ["M"]], ["Subtitles on / off", ["C"]], ["Fullscreen", ["F"]],
-  ["Keyboard shortcuts", ["?"]], ["Close panel", ["Esc"]],
+  ["Skip intro / credits", ["S"]], ["Mute / unmute", ["M"]], ["Subtitles on / off", ["C"]],
+  ["Fullscreen", ["F"]], ["Keyboard shortcuts", ["?"]], ["Close panel", ["Esc"]],
 ] as const;
 
 export function PlayerInfo({ panel, onChange, rows, reason, stats }: {

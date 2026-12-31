@@ -2,8 +2,8 @@
 .tantalar-quality-tag { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 :is(.tantalar-metadata-tag, .tantalar-explorer__label-button)[data-tier="uhd"] {
-  border-color: color-mix(in srgb, var(--tantalar-color-primary, #4d8df6) 62%, var(--tantalar-color-border, #2c3143));
-  background: color-mix(in srgb, var(--tantalar-color-primary, #4d8df6) 16%, var(--tantalar-color-surface-raised, #222634));
+  border-color: color-mix(in srgb, var(--tantalar-color-primary, #c4f000) 62%, var(--tantalar-color-border, #2d3039));
+  background: color-mix(in srgb, var(--tantalar-color-primary, #c4f000) 16%, var(--tantalar-color-surface-raised, #1f222b));
 }
 :is(.tantalar-metadata-tag, .tantalar-explorer__label-button)[data-tier="fhd"] {
   border-color: color-mix(in srgb, var(--mantine-color-cyan-6) 58%, var(--tantalar-color-border));
@@ -14,12 +14,12 @@
   background: color-mix(in srgb, var(--mantine-color-violet-5) 14%, var(--tantalar-color-surface-raised));
 }
 :is(.tantalar-metadata-tag, .tantalar-explorer__label-button)[data-tier="sd"] {
-  border-color: color-mix(in srgb, var(--tantalar-color-warning, #f5a524) 45%, var(--tantalar-color-border, #2c3143));
-  background: color-mix(in srgb, var(--tantalar-color-warning, #f5a524) 8%, var(--tantalar-color-surface-raised, #222634));
+  border-color: color-mix(in srgb, var(--tantalar-color-warning, #ffb547) 45%, var(--tantalar-color-border, #2d3039));
+  background: color-mix(in srgb, var(--tantalar-color-warning, #ffb547) 8%, var(--tantalar-color-surface-raised, #1f222b));
 }
 :is(.tantalar-metadata-tag, .tantalar-explorer__label-button)[data-tier="unknown"] {
   border-style: dashed;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   background: transparent;
 }
 

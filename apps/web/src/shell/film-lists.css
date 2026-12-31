@@ -1,0 +1,313 @@
+/* Film lists Control view. Reads --tantalar-* tokens only; zero side accent bars. */
+
+.tantalar-film-lists {
+  display: grid;
+  gap: calc(var(--tantalar-space-unit, 4px) * 6);
+  width: min(100%, 56rem);
+  min-width: 0;
+}
+
+.tantalar-film-lists__panel {
+  display: grid;
+  min-width: 0;
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface, #171920);
+}
+
+.tantalar-film-lists__panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 4);
+  padding: calc(var(--tantalar-space-unit, 4px) * 4) calc(var(--tantalar-space-unit, 4px) * 5);
+}
+
+.tantalar-film-lists__panel-head h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--tantalar-color-text, #f2f4ee);
+}
+
+.tantalar-film-lists__panel-count {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-film-lists__rows {
+  display: grid;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.tantalar-film-lists__row {
+  display: grid;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2.5);
+  padding: calc(var(--tantalar-space-unit, 4px) * 4) calc(var(--tantalar-space-unit, 4px) * 5);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+}
+
+.tantalar-film-lists__row-top {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 4);
+}
+
+.tantalar-film-lists__row-top .mantine-Switch-root {
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.tantalar-film-lists__row-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2);
+  min-width: 0;
+}
+
+.tantalar-film-lists__name {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--tantalar-color-text, #f2f4ee);
+}
+
+.tantalar-film-lists__year {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-film-lists__tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--tantalar-space-unit, 4px) * 1.5);
+}
+
+.tantalar-film-lists__tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px calc(var(--tantalar-space-unit, 4px) * 2);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: 4px;
+  background: var(--tantalar-color-surface-raised, #1f222b);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-film-lists__tag[data-tone="auto"] {
+  border-color: var(--tantalar-color-primary, #c4f000);
+  background: var(--tantalar-color-surface-raised, #1f222b);
+  color: var(--tantalar-color-text, #f2f4ee);
+}
+
+.tantalar-film-lists__tag[data-tone="review"] {
+  border-color: var(--tantalar-color-warning, #ffb547);
+  background: var(--tantalar-color-surface-raised, #1f222b);
+  color: var(--tantalar-color-text, #f2f4ee);
+}
+
+.tantalar-film-lists__tag[data-tone="error"] {
+  border-color: var(--tantalar-color-danger, #ff6f6a);
+  background: var(--tantalar-color-surface-raised, #1f222b);
+  color: var(--tantalar-color-danger, #ff6f6a);
+}
+
+.tantalar-film-lists__danger-btn {
+  color: var(--tantalar-color-danger, #ff6f6a);
+}
+
+.tantalar-film-lists__danger-btn:hover {
+  background: var(--tantalar-color-surface-raised, #1f222b);
+}
+
+.tantalar-film-lists__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--tantalar-space-unit, 4px) * 1) calc(var(--tantalar-space-unit, 4px) * 4);
+  margin: 0;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.tantalar-film-lists__error {
+  margin: 0;
+  color: var(--tantalar-color-danger, #ff6f6a);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.tantalar-film-lists__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2);
+}
+
+.tantalar-film-lists__empty {
+  display: grid;
+  justify-items: start;
+  gap: calc(var(--tantalar-space-unit, 4px) * 3);
+  padding: calc(var(--tantalar-space-unit, 4px) * 5);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+}
+
+.tantalar-film-lists__empty p {
+  max-width: 60ch;
+  margin: 0;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.tantalar-film-lists__review-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 4);
+  padding: calc(var(--tantalar-space-unit, 4px) * 3.5) calc(var(--tantalar-space-unit, 4px) * 5);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+}
+
+.tantalar-film-lists__review-copy {
+  display: grid;
+  gap: calc(var(--tantalar-space-unit, 4px) * 1.5);
+  min-width: 0;
+  flex: 1 1 18rem;
+}
+
+.tantalar-film-lists__run-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: calc(var(--tantalar-space-unit, 4px) * 1.5) calc(var(--tantalar-space-unit, 4px) * 4);
+  padding: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 5);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* SidePane form layout */
+.tantalar-film-lists__form {
+  display: grid;
+  gap: calc(var(--tantalar-space-unit, 4px) * 4.5);
+}
+
+.tantalar-film-lists__section {
+  display: grid;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2.5);
+}
+
+.tantalar-film-lists__section-label {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--tantalar-color-text, #f2f4ee);
+}
+
+.tantalar-film-lists__grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: calc(var(--tantalar-space-unit, 4px) * 3);
+}
+
+.tantalar-film-lists__hint {
+  margin: 0;
+  max-width: 60ch;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.tantalar-film-lists__preview {
+  display: grid;
+  gap: calc(var(--tantalar-space-unit, 4px) * 3);
+  padding: calc(var(--tantalar-space-unit, 4px) * 4);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface-raised, #1f222b);
+}
+
+.tantalar-film-lists__preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2);
+}
+
+.tantalar-film-lists__preview-head h3 {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--tantalar-color-text, #f2f4ee);
+}
+
+.tantalar-film-lists__preview-list {
+  display: grid;
+  gap: calc(var(--tantalar-space-unit, 4px) * 2);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.tantalar-film-lists__preview-item {
+  display: grid;
+  gap: 2px;
+  padding-top: calc(var(--tantalar-space-unit, 4px) * 2);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.tantalar-film-lists__preview-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.tantalar-film-lists__preview-reason {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.75rem;
+}
+
+@media (max-width: 40em) {
+  .tantalar-film-lists__panel-head,
+  .tantalar-film-lists__row,
+  .tantalar-film-lists__empty,
+  .tantalar-film-lists__review-row,
+  .tantalar-film-lists__run-row {
+    padding-inline: calc(var(--tantalar-space-unit, 4px) * 4);
+  }
+
+  .tantalar-film-lists__grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tantalar-film-lists__primary-btn,
+  .tantalar-film-lists__actions button,
+  .tantalar-film-lists__form .tantalar-segmented-group__item.mantine-Button-root {
+    min-height: 2.5rem;
+  }
+
+  .tantalar-film-lists__form .tantalar-segmented-group {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+}

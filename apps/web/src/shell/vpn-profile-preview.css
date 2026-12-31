@@ -2,9 +2,9 @@
 .tantalar-vpn-preview {
   max-width: 44rem;
   padding: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 4);
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-sm, 4px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
 }
 
 .tantalar-vpn-preview__facts {
@@ -53,7 +53,7 @@
 .tantalar-vpn-preview__issues {
   margin-top: calc(var(--tantalar-space-unit, 4px) * 3);
   padding-bottom: calc(var(--tantalar-space-unit, 4px) * 3);
-  border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
+  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-vpn-preview__issues ul {

@@ -68,8 +68,9 @@
 .tantalar-explorer__page-controls { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
 .tantalar-explorer__page-size { display: inline-flex; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
 .tantalar-explorer__page-size select { width: 4.5rem; }
-@media (pointer: coarse) {
-  .tantalar-explorer__pagination .mantine-Button-root { min-height: 2.25rem; }
+@media (max-width: 35.99em), (pointer: coarse) {
+  .tantalar-explorer__pagination .mantine-Button-root { min-height: 2.5rem; }
+  .tantalar-grid-table td[data-action] .mantine-Button-root { min-height: 2.5rem; }
 }
 /* Phones: search takes a full row, the three menus share the next row, layouts span the last. */
 @media (max-width: 35.99em) {
@@ -79,17 +80,17 @@
   .tantalar-explorer__controls > .tantalar-explorer__control { flex: 1 1 auto; min-height: 44px; padding-inline: 8px; }
   .tantalar-explorer__layouts { flex: 1 1 100%; min-width: 0; }
   .tantalar-explorer__layouts > .tantalar-explorer__layout.mantine-Button-root[data-variant="default"],
-  .tantalar-explorer__layouts > .tantalar-explorer__layout.mantine-Button-root { --button-height: 2.25rem; flex: 1 1 0; min-width: 0; padding-inline: 0; }
+  .tantalar-explorer__layouts > .tantalar-explorer__layout.mantine-Button-root { --button-height: 2.5rem; flex: 1 1 0; min-width: 0; padding-inline: 0; }
   .tantalar-explorer__empty .mantine-Button-root { min-height: 44px; }
   .tantalar-explorer__pagination { justify-content: space-between; }
 }
-.tantalar-explorer__filter-panel { min-width: 0; margin-bottom: calc(var(--tantalar-space-unit, 4px) * 3); padding: calc(var(--tantalar-space-unit, 4px) * 3); border: 1px solid var(--tantalar-color-border, #2c3143); border-radius: var(--tantalar-radius-md, 8px); background: var(--tantalar-color-surface, #191c27); }
+.tantalar-explorer__filter-panel { min-width: 0; margin-bottom: calc(var(--tantalar-space-unit, 4px) * 3); padding: calc(var(--tantalar-space-unit, 4px) * 3); border: 1px solid var(--tantalar-color-border, #2d3039); border-radius: var(--tantalar-radius-md, 8px); background: var(--tantalar-color-surface, #171920); }
 .tantalar-explorer__filter-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: calc(var(--tantalar-space-unit, 4px) * 3); padding-top: calc(var(--tantalar-space-unit, 4px) * 3); }
 .tantalar-explorer__filter-fields > * { min-width: 0; }
 .tantalar-explorer__labels { display: flex; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit) * 2); }
-.tantalar-metadata-tag, .tantalar-explorer__label-button { display: inline-flex; align-items: center; max-width: 100%; padding: var(--tantalar-space-unit, 4px) calc(var(--tantalar-space-unit, 4px) * 2); border: 1px solid var(--tantalar-color-border, #2c3143); border-radius: calc(var(--tantalar-radius-md, 8px) * .5); background: var(--tantalar-color-surface-raised, #222634); color: var(--tantalar-color-text, #eef0f6); font: inherit; font-size: .85em; line-height: 1.2; text-align: start; text-decoration: none; overflow-wrap: anywhere; }
+.tantalar-metadata-tag, .tantalar-explorer__label-button { display: inline-flex; align-items: center; max-width: 100%; padding: var(--tantalar-space-unit, 4px) calc(var(--tantalar-space-unit, 4px) * 2); border: 1px solid var(--tantalar-color-border, #2d3039); border-radius: calc(var(--tantalar-radius-md, 8px) * .5); background: var(--tantalar-color-surface-raised, #1f222b); color: var(--tantalar-color-text, #f2f4ee); font: inherit; font-size: .85em; line-height: 1.2; text-align: start; text-decoration: none; overflow-wrap: anywhere; }
 .tantalar-explorer__label-button { cursor: pointer; }
-.tantalar-explorer__label-button:hover { border-color: var(--tantalar-color-primary, #4d8df6); }
+.tantalar-explorer__label-button:hover { border-color: var(--tantalar-color-primary, #c4f000); }
 .tantalar-explorer__label-button:focus-visible { outline: 2px solid var(--tantalar-color-primary); outline-offset: 3px; }
 .tantalar-explorer__items { display: grid; gap: calc(var(--tantalar-space-unit) * 3); }
 .tantalar-explorer[data-view="columns"] .tantalar-explorer__items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -119,7 +120,7 @@
 .tantalar-explorer__basics > [data-labelled] { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr); flex: 1 0 100%; align-items: baseline; justify-items: start; gap: calc(var(--tantalar-space-unit) * 2); }
 .tantalar-explorer__basics > [data-labelled] > .tantalar-explorer__label { font-size: 0.75rem; }
 .tantalar-explorer__basics .tantalar-explorer__label-button { color: inherit; text-decoration: none; }
-.tantalar-explorer__basics .tantalar-explorer__label-button:hover { border-color: var(--tantalar-color-primary, #4d8df6); }
+.tantalar-explorer__basics .tantalar-explorer__label-button:hover { border-color: var(--tantalar-color-primary, #c4f000); }
 .tantalar-explorer:is([data-view="columns"], [data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__fields { flex: 1; }
 .tantalar-explorer:is([data-view="columns"], [data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__field[data-primary] { font-size: 1.0625rem; line-height: 1.4; }
 /* Two title lines in every tile keep the tags and actions of one row on the same lines. */
@@ -172,7 +173,7 @@
 .tantalar-grid-folded { display: flex; flex-wrap: wrap; gap: 2px calc(var(--tantalar-space-unit, 4px) * 4); margin: 0; font-size: 0.75rem; line-height: 1.5; }
 .tantalar-grid-folded + * { margin-top: calc(var(--tantalar-space-unit, 4px) * 2); }
 .tantalar-grid-folded > div { display: inline-flex; align-items: baseline; gap: var(--tantalar-space-unit, 4px); min-width: 0; }
-.tantalar-grid-folded dt { flex: 0 0 auto; color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.tantalar-grid-folded dt { flex: 0 0 auto; color: var(--tantalar-color-text-dimmed, #a3a8b3); }
 .tantalar-grid-folded dd { min-width: 0; margin: 0; }
 .tantalar-grid-folded dd * { font-size: inherit; }
 /* The label names the value, so the tag box adds nothing here. */
@@ -207,13 +208,13 @@
   min-height: 2.75rem;
   margin-bottom: calc(var(--tantalar-space-unit, 4px) * 3);
   padding: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 3);
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
 }
 .tantalar-explorer__selection[data-active] {
-  border-color: color-mix(in srgb, var(--tantalar-color-primary) 45%, var(--tantalar-color-border, #2c3143));
-  background: color-mix(in srgb, var(--tantalar-color-primary) 8%, var(--tantalar-color-surface, #191c27));
+  border-color: color-mix(in srgb, var(--tantalar-color-primary) 45%, var(--tantalar-color-border, #2d3039));
+  background: color-mix(in srgb, var(--tantalar-color-primary) 8%, var(--tantalar-color-surface, #171920));
 }
 .tantalar-explorer__selection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
 .tantalar-explorer__selection-clear { margin-inline-start: auto; }
@@ -234,7 +235,7 @@
   place-items: center;
   padding: 6px;
   border-radius: calc(var(--tantalar-radius-md, 8px) - 2px);
-  background: color-mix(in srgb, var(--tantalar-color-surface, #191c27) 88%, transparent);
+  background: color-mix(in srgb, var(--tantalar-color-surface, #171920) 88%, transparent);
 }
 .tantalar-explorer__artwork > .tantalar-explorer__select {
   top: var(--tantalar-space-unit, 4px);

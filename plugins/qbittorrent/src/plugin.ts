@@ -199,6 +199,33 @@ interface TorrentRow {
 let transport: QbitTransport | null = null;
 let emitFn: ((type: string, payload: Record<string, unknown>, opts?: { correlationId?: string }) => Promise<void>) | null =
   null;
+/** Tracks already-reported failure states per downloadId to avoid duplicate DownloadFailed events. */
+const reportedFailures = new Map<string, string>();
+/** Remembers correlationId from add() so a later DownloadFailed event links back to the grab. */
+const correlationIds = new Map<string, string>();
+
+async function maybeEmitFailure(status: DownloadStatus): Promise<void> {
+  if (status.state !== "failed") {
+    reportedFailures.delete(status.downloadId);
+    return;
+  }
+  const key = status.error ?? "failed";
+  if (reportedFailures.get(status.downloadId) === key) return;
+  reportedFailures.set(status.downloadId, key);
+  const correlationId = correlationIds.get(status.downloadId);
+  try {
+    await emitFn?.(EventTypes.DownloadFailed, {
+      downloadId: status.downloadId,
+      itemKey: status.itemKey,
+      state: "failed",
+      progressPercent: status.progressPercent,
+      sizeBytes: status.sizeBytes,
+      ...(status.error ? { error: status.error } : {}),
+    }, correlationId !== undefined ? { correlationId } : undefined);
+  } catch {
+    // Status and list reads must still succeed if event emission fails transiently.
+  }
+}
 
 /**
  * A download is known by its own tag in qBittorrent. The tag holds the item, so a restart loses nothing,
@@ -272,6 +299,7 @@ async function retry(payload: Record<string, unknown>): Promise<DownloadStatus> 
   const row = await waitFor(downloadId, (found) => !found || mapQbitState(found.state) !== "failed");
   if (!row) throw new DownloadClientError("unknown_download", "unknown download");
   if (mapQbitState(row.state) === "failed") throw new DownloadClientError("unavailable", "qBittorrent did not start this download again. Check its log, free space and folder permissions.");
+  reportedFailures.delete(downloadId);
   return toStatus(row, downloadId);
 }
 
@@ -330,6 +358,8 @@ async function remove(payload: Record<string, unknown>): Promise<void> {
   // The same torrent can come back only after this one is gone.
   if (await waitFor(downloadId, (row) => !row)) throw new DownloadClientError("unavailable", "qBittorrent did not remove this torrent.");
   await call("POST", "/api/v2/torrents/deleteTags", { tags: downloadId });
+  reportedFailures.delete(downloadId);
+  correlationIds.delete(downloadId);
 }
 
 const plugin: PluginDefinition = definePlugin({
@@ -346,6 +376,8 @@ const plugin: PluginDefinition = definePlugin({
   unmount(ctx) {
     transport = null;
     emitFn = null;
+    reportedFailures.clear();
+    correlationIds.clear();
     ctx.log("info", "qbittorrent plugin unmounted");
   },
   handlers: {
@@ -355,18 +387,26 @@ const plugin: PluginDefinition = definePlugin({
         case "add": {
           const req: DownloadRequest = validateDownloadRequest(payload);
           const status = await add(req);
+          if (req.correlationId !== undefined) correlationIds.set(status.downloadId, req.correlationId);
           await emitFn?.(EventTypes.DownloadQueued, {
             downloadId: status.downloadId,
             itemKey: status.itemKey,
             state: status.state,
           }, req.correlationId !== undefined ? { correlationId: req.correlationId } : undefined);
+          await maybeEmitFailure(status);
           return status;
         }
-        case "status":
-          return toStatus(await findOrThrow(payload), String(payload.downloadId));
-        case "list":
+        case "status": {
+          const status = toStatus(await findOrThrow(payload), String(payload.downloadId));
+          await maybeEmitFailure(status);
+          return status;
+        }
+        case "list": {
           // Other torrents in qBittorrent are not downloads of Tantalar.
-          return { downloads: (await rows()).flatMap((row) => tagsOf(row).filter((tag) => TAG.test(tag)).map((tag) => toStatus(row, tag))) };
+          const downloads = (await rows()).flatMap((row) => tagsOf(row).filter((tag) => TAG.test(tag)).map((tag) => toStatus(row, tag)));
+          for (const status of downloads) await maybeEmitFailure(status);
+          return { downloads };
+        }
         case "completed-files":
           return completedFiles(payload);
         case "pause":

@@ -62,7 +62,12 @@ describe("discovery and sign-in", () => {
   });
 
   it("answers the files that an app reads before it accepts an address, as Tantalar", async () => {
-    expect((await call("/emby/web/index.html", { token: null })).text).toContain("This address is for Emby apps");
+    for (const path of ["/", "/emby", "/web", "/web/", "/emby/web", "/emby/web/", "/emby/web/index.html"]) {
+      const res = await call(path, { token: null });
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get("content-type"), path).toContain("text/html");
+      expect(res.text, path).toContain("This address is for Emby apps");
+    }
     expect((await call("/emby/web/manifest.json", { token: null })).json.name).toBe("Tantalar");
     expect((await call("/emby/web/strings/en-US.json", { token: null })).json).toEqual({});
     expect((await call("/emby/web/app.js", { token: null })).status).toBe(404);

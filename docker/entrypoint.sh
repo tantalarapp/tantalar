@@ -50,6 +50,48 @@ fail() {
   exit 1
 }
 
+# Read server.port from the active YAML config so the health check and port
+# mismatch warning follow the port Tantalar actually listens on.
+configured_port() {
+  if [ -r "$CONFIG" ]; then
+    cfg_port="$(awk '
+      /^server:[[:space:]]*\{/ {
+        if (match($0, /port[[:space:]]*:[[:space:]]*["'\'']?[0-9]+["'\'']?/)) {
+          v = substr($0, RSTART, RLENGTH)
+          sub(/^port[[:space:]]*:[[:space:]]*["'\'']?/, "", v)
+          sub(/["'\'']?$/, "", v)
+          print v
+          exit
+        }
+      }
+      /^server:[[:space:]]*(#.*)?$/ { in_server = 1; next }
+      in_server && /^[^[:space:]#]/ { in_server = 0 }
+      in_server && /^[[:space:]]+port:[[:space:]]*/ {
+        v = $0
+        sub(/^[[:space:]]+port:[[:space:]]*["'\'']?/, "", v)
+        sub(/["'\'']?[[:space:]]*(#.*)?$/, "", v)
+        if (v ~ /^[0-9]+$/) { print v; exit }
+      }
+    ' "$CONFIG")"
+    case "$cfg_port" in
+      ''|*[!0-9]*) ;;
+      *)
+        if [ "${#cfg_port}" -le 5 ] && [ "$cfg_port" -ge 1 ] && [ "$cfg_port" -le 65535 ]; then
+          printf '%s\n' "$cfg_port"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  printf '%s\n' "$PORT"
+}
+
+# Fast path for container HEALTHCHECK: avoid touching data mounts or user checks.
+if [ "${1:-server}" = "healthcheck" ]; then
+  HEALTH_PORT="$(configured_port)"
+  exec curl -fsS "http://127.0.0.1:${HEALTH_PORT}/healthz"
+fi
+
 # Validate identity settings before any change to the filesystem.
 numeric_id() {
   case "$2" in
@@ -72,6 +114,7 @@ port_number() {
   esac
   [ "${#2}" -le 5 ] && [ "$2" -ge 1 ] && [ "$2" -le 65535 ] || fail "$1 is out of range: '$2'."
 }
+port_number TANTALAR_PORT "$PORT"
 port_number TANTALAR_JELLYFIN_PORT "$JELLYFIN_PORT"
 port_number TANTALAR_EMBY_PORT "$EMBY_PORT"
 if [ -n "${UMASK:-}" ]; then
@@ -245,6 +288,12 @@ start_server() {
     fi
   fi
   write_config
+  if [ -n "${TANTALAR_PORT:-}" ]; then
+    ACTIVE_PORT="$(configured_port)"
+    if [ "$ACTIVE_PORT" != "$PORT" ]; then
+      echo "tantalar-entrypoint: WARNING: TANTALAR_PORT=$PORT is ignored because $CONFIG sets server.port=$ACTIVE_PORT. Edit server.port in $CONFIG (or set TANTALAR_RESET_CONFIG=1) to change the listen port." >&2
+    fi
+  fi
   # Refuse an unreadable config, an accidental empty database or an unsafe
   # database volume before any ownership change.
   # Runs as root so that it can see every existing database.

@@ -98,6 +98,8 @@ const IMPORTER_CAPABILITY = "dev.tantalar.capability.importer";
 const LONG_IMPORTER_OPERATIONS = ["import", "review-import", "register-existing", "recycle-file", "recycle-preview", "recycle-cleanup"];
 /** An importer call fails after this long without real progress. */
 export const IMPORT_IDLE_TIMEOUT_MS = 30 * 60_000;
+/** After this long without a new progress frame, report 0 B/s instead of holding a stale ETA for 30 minutes. */
+export const IMPORT_PROGRESS_STALE_MS = 60_000;
 const IMPORT_PHASES: readonly ImportPhase[] = ["hashing", "copying", "verifying", "recycling"];
 
 /**
@@ -154,18 +156,32 @@ interface RunningPlugin extends PluginRuntime {
   candidate?: boolean;
 }
 
+export interface ResolvedPluginEntry {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  cwd?: string;
+}
+
+export interface SupervisorLog {
+  debug?(fields: object, message: string): void;
+  info?(fields: object, message: string): void;
+  warn?(fields: object, message: string): void;
+  error(fields: object, message: string): void;
+}
+
 export interface SupervisorOptions {
   bus: EventBus;
   container: ServiceContainer;
   scheduler: Scheduler;
   restartPolicy: RestartPolicy;
   /** Resolve the executable for a manifest entry command. */
-  resolveEntry: (manifest: PluginManifest, manifestPath?: string) => { command: string; args: string[]; env: Record<string, string> };
+  resolveEntry: (manifest: PluginManifest, manifestPath?: string) => ResolvedPluginEntry;
   /** Trusted host preparation runs before every spawn, including crash recovery. */
-  prepareEntry?: (manifest: PluginManifest, entry: { command: string; args: string[]; env: Record<string, string> }, context: { config: Record<string, unknown>; manifestPath?: string }) => Promise<{ command: string; args: string[]; env: Record<string, string> }>;
+  prepareEntry?: (manifest: PluginManifest, entry: ResolvedPluginEntry, context: { config: Record<string, unknown>; manifestPath?: string }) => Promise<ResolvedPluginEntry>;
   healthIntervalMs?: number;
-  /** Receives errors that no caller can get. */
-  log?: { error(fields: object, message: string): void };
+  /** Receives supervisor errors, forwarded plugin `ctx.log` messages and plugin stderr lines. */
+  log?: SupervisorLog;
   /**
    * Durable document store backing the plugin storage
    * bridge. Optional so unit tests can mount plugins without a database;
@@ -284,7 +300,7 @@ export class Supervisor {
       phase: progress.phase,
       bytes: progress.bytes,
       totalBytes: progress.totalBytes,
-      bytesPerSecond: seconds > 0 && now - progress.updatedAt < IMPORT_IDLE_TIMEOUT_MS
+      bytesPerSecond: seconds > 0 && now - progress.updatedAt < IMPORT_PROGRESS_STALE_MS
         ? Math.max(0, progress.bytes - progress.phaseStartBytes) / seconds : 0,
     };
   }
@@ -395,18 +411,24 @@ export class Supervisor {
 
     if (plugin.proc) {
       const proc = plugin.proc;
+      // Give the plugin a bounded chance to run its declared `unmount` hook before SIGTERM.
+      if (proc.exitCode === null && proc.signalCode === null && proc.stdin?.writable) {
+        await this.#request(plugin, "unmount", {}, 2000).catch(() => undefined);
+      }
       plugin.proc = null;
-      await new Promise<void>((resolve) => {
-        const killTimer = setTimeout(() => {
-          proc.kill("SIGKILL");
-          resolve();
-        }, 3000);
-        proc.once("exit", () => {
-          clearTimeout(killTimer);
-          resolve();
+      if (proc.exitCode === null && proc.signalCode === null) {
+        await new Promise<void>((resolve) => {
+          const killTimer = setTimeout(() => {
+            proc.kill("SIGKILL");
+            resolve();
+          }, 3000);
+          proc.once("exit", () => {
+            clearTimeout(killTimer);
+            resolve();
+          });
+          proc.kill("SIGTERM");
         });
-        proc.kill("SIGTERM");
-      });
+      }
     }
     plugin.state = "unmounted";
     this.#plugins.delete(pluginId);
@@ -464,6 +486,7 @@ export class Supervisor {
     // An unmount during the preparation found no process to stop.
     this.#assertWanted(plugin);
     const proc = spawn(entry.command, entry.args, {
+      ...(entry.cwd ? { cwd: entry.cwd } : {}),
       stdio: ["pipe", "pipe", "pipe"],
       env: {
         ...pluginHostEnvironment(),
@@ -481,7 +504,13 @@ export class Supervisor {
     if (!proc.stdout) throw new Error(`handshake failed for ${plugin.manifest.id}: process exited`);
     plugin.proc = proc;
 
-    proc.stderr?.on("data", () => undefined); // plugin stderr is its own log
+    const closeStderrReader = proc.stderr
+      ? attachLineReader(proc.stderr, (line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          this.#logPlugin(plugin, "warn", trimmed, "stderr");
+        })
+      : () => undefined;
     // A child can close its control pipe before the exit event updates state.
     // Request writes handle the failure below; keep the stream error expected.
     proc.stdin?.on("error", () => undefined);
@@ -513,6 +542,7 @@ export class Supervisor {
 
     const ended = (code: number | null, signal: string | null) => {
       closeReader();
+      closeStderrReader();
       plugin.revisions = new Map();
       // Fail any in-flight request immediately so mount/restart does not
       // block on a handshake timeout for an already-dead process.
@@ -603,6 +633,28 @@ export class Supervisor {
     };
   }
 
+  /** Forward plugin `ctx.log` entries and stderr output to the supervisor logger. */
+  #logPlugin(plugin: RunningPlugin, rawLevel: string, message: string, source: "ctx.log" | "stderr"): void {
+    const logger = this.#opts.log;
+    if (!logger) return;
+    const fields = { pluginId: plugin.manifest.id, source };
+    switch (rawLevel) {
+      case "debug":
+        (logger.debug ?? logger.info ?? logger.warn)?.call(logger, fields, message);
+        break;
+      case "info":
+        (logger.info ?? logger.warn)?.call(logger, fields, message);
+        break;
+      case "error":
+        logger.error(fields, message);
+        break;
+      case "warn":
+      default:
+        (logger.warn ?? logger.error).call(logger, fields, message);
+        break;
+    }
+  }
+
   async #handlePluginMessage(
     plugin: RunningPlugin,
     msg: { op: string; id?: string; payload?: Record<string, unknown> },
@@ -627,7 +679,10 @@ export class Supervisor {
         plugin.proc?.stdin?.write(JSON.stringify({ id: msg.id, result }) + "\n");
       }
     } else if (msg.op === "log") {
-      // Plugin logs do not pass through structured core logging; they are only acknowledged.
+      const p = msg.payload ?? {};
+      const level = typeof p.level === "string" ? p.level : "info";
+      const message = typeof p.message === "string" ? p.message : String(p.message ?? "");
+      if (message) this.#logPlugin(plugin, level, message, "ctx.log");
       if (msg.id) {
         plugin.proc?.stdin?.write(JSON.stringify({ id: msg.id, result: { ok: true } }) + "\n");
       }

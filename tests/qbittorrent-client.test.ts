@@ -176,16 +176,46 @@ describe.each<{ version: QbittorrentVersion | "real" }>([{ version: "4.6.7" }, {
 
   it.skipIf(version === "real")("retries a failed download after a person corrected the cause", async () => {
     writeFileSync(join(downloads, videoName), video);
-    const { downloadId } = await add(`${indexerUrl}/file?key=private`);
+    const { downloadId } = await client("add", {
+      itemKey: "movie-example",
+      title: "Example 2020 1080p",
+      kind: "torrent",
+      sourceUrl: `${indexerUrl}/file?key=private`,
+      correlationId: "qbit-fail-1",
+    });
     await reaches(downloadId, "completed");
     const [row] = simulated!.torrents.values();
 
     Object.assign(row!, { state: "missingFiles", progress: 0 });
     expect(await client("status", { downloadId })).toMatchObject({ state: "failed", error: "qBittorrent: missingFiles" });
+    // Repeated reads do not duplicate DownloadFailed events.
+    await client("status", { downloadId });
+    await client("list");
+    const firstFailures = (await kernel.bus.read({ correlationId: "qbit-fail-1" }))
+      .filter((event) => event.type === "dev.tantalar.event.download.failed");
+    expect(firstFailures).toHaveLength(1);
+    expect(firstFailures[0]!.payload).toMatchObject({
+      downloadId,
+      itemKey: "movie-example",
+      state: "failed",
+      error: "qBittorrent: missingFiles",
+    });
+
     await client("retry", { downloadId });
     await reaches(downloadId, "completed");
 
     Object.assign(row!, { state: "error", progress: 0.2 });
+    await client("list");
+    const secondFailures = (await kernel.bus.read({ correlationId: "qbit-fail-1" }))
+      .filter((event) => event.type === "dev.tantalar.event.download.failed");
+    expect(secondFailures).toHaveLength(2);
+    expect(secondFailures[1]!.payload).toMatchObject({
+      downloadId,
+      itemKey: "movie-example",
+      state: "failed",
+      error: "qBittorrent: error",
+    });
+
     simulated!.setFull(true);
     await expect(client("retry", { downloadId })).rejects.toThrow(/did not start this download again/);
     simulated!.setFull(false);

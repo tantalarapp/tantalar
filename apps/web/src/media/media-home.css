@@ -13,10 +13,10 @@
 /* Dashes and the pause control sit under the actions, on the calm side of the art. */
 .tantalar-featured__controls {
   display: flex; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 2); margin-left: calc(var(--tantalar-space-unit, 4px) * -0.75);
-  color: var(--tantalar-color-media-text, #eef0f6);
+  color: var(--tantalar-color-media-text, #f2f4ee);
 }
 .tantalar-featured__dots { display: flex; align-items: center; }
-.tantalar-media-hero[data-art="none"] .tantalar-featured__controls { color: var(--tantalar-color-text, #eef0f6); }
+.tantalar-media-hero[data-art="none"] .tantalar-featured__controls { color: var(--tantalar-color-text, #f2f4ee); }
 
 /* A 24px target around a short bar. The current slide's bar is full length. */
 .tantalar-featured__dot {
@@ -52,6 +52,22 @@
 .tantalar-featured__toggle svg { width: 10px; height: 10px; fill: currentColor; }
 .tantalar-featured__dot:focus-visible { outline: 2px solid currentColor; outline-offset: 0; }
 
+/* Touch screens and phones keep 40px tap targets while the visual bars stay aligned. */
+@media (max-width: 47.99em), (pointer: coarse) {
+  .tantalar-featured__controls {
+    gap: var(--tantalar-space-unit, 4px);
+    margin-left: -11px;
+  }
+  .tantalar-featured__dot,
+  .tantalar-featured__toggle {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .tantalar-featured__toggle svg { width: 12px; height: 12px; }
+}
+
 /* The hero Details button is glass with no edge. Mantine sets --button-bd
    inline, so set the colour directly. Forced colours still draw the edge,
    and keyboard focus keeps Mantine's focus ring. */
@@ -75,7 +91,7 @@
 /* The first discovery shelf keeps both ways out to the full pages. */
 .tantalar-media-shelf__header:has(.tantalar-media-shelf__links) { align-items: center; }
 .tantalar-media-shelf__links { flex-wrap: wrap; justify-content: flex-end; }
-.tantalar-media-home__note { margin: 0; color: var(--tantalar-color-text-dimmed, #9aa0b4); font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); }
+.tantalar-media-home__note { margin: 0; color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); }
 @media (max-width: 47.99em) {
   /* Phones: the links wrap under the shelf title instead of squeezing it. */
   .tantalar-media-shelf__header:has(.tantalar-media-shelf__links) { flex-wrap: wrap; }

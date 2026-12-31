@@ -4,7 +4,7 @@
  */
 
 /** How this copy of Tantalar was installed. The launcher or the image sets TANTALAR_INSTALL. */
-export const INSTALL_KINDS = ["docker", "mac", "windows", "linux", "source"] as const;
+export const INSTALL_KINDS = ["docker", "unraid", "kubernetes", "mac", "windows", "linux", "source"] as const;
 export type InstallKind = (typeof INSTALL_KINDS)[number];
 
 /** The notes of one version. Plain text, one entry for each point. */

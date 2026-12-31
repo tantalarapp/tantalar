@@ -195,24 +195,35 @@ describe("tunnel lifecycle adapters over the privileged seam", () => {
     expect(runner.argvStrings()).toContain("wg-quick up /state/wgmain.conf");
   });
 
-  it("health checks route + public endpoint through the interface, never process state", async () => {
+  it("health checks route without contacting external IP services by default, and binds explicit probes to the interface", async () => {
     let ifaceUp = true;
+    let routeUp = true;
     let endpointOk = true;
     let attempts = 0;
     const runner = makeRunner((argv) => {
       if (argv[0] === "wg") return ifaceUp ? { code: 0, stdout: "interface: wgmain", stderr: "" } : { code: 1, stdout: "", stderr: "no such interface" };
+      if (argv[0] === "ip" && argv[1] === "route") return routeUp ? { code: 0, stdout: "default dev wgmain", stderr: "" } : { code: 0, stdout: "", stderr: "" };
       if (argv[0] === "curl") {
         attempts += 1;
         return endpointOk ? { code: 0, stdout: "203.0.113.7", stderr: "" } : { code: 28, stdout: "", stderr: "timeout" };
       }
       return ok;
     });
-    const adapter = new WireguardAdapter(runner, "wgmain");
+    // Default adapter verifies interface + pinned route with no external curl call.
+    const defaultAdapter = new WireguardAdapter(runner, "wgmain");
+    expect(await defaultAdapter.checkHealth("wgmain")).toBe("healthy");
+    expect(runner.calls.some((a) => a[0] === "curl")).toBe(false);
+    routeUp = false;
+    expect(await defaultAdapter.checkHealth("wgmain")).toBe("down");
+    routeUp = true;
+
+    // Explicit probe URL is bound to the approved interface (leak check).
+    const adapter = new WireguardAdapter(runner, "wgmain", "https://probe.fixture.invalid");
     expect(await adapter.checkHealth("wgmain")).toBe("healthy");
-    // Endpoint probe MUST be bound to the approved interface (leak check).
     const curl = runner.calls.find((a) => a[0] === "curl")!;
     expect(curl).toContain("--interface");
     expect(curl[curl.indexOf("--interface") + 1]).toBe("wgmain");
+    expect(curl).toContain("https://probe.fixture.invalid");
 
     endpointOk = false;
     expect(await adapter.checkHealth("wgmain")).toBe("down"); // two failed probes

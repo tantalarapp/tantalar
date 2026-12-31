@@ -75,11 +75,25 @@ async function start(options: Partial<UpdatesOptions> = {}) {
 }
 
 describe("update check", () => {
-  it("knows nothing before the first check, and checks each day", async () => {
+  it("knows nothing before the first check, schedules an initial check soon, and checks each day after", async () => {
+    const before = Date.now();
     const { updates, scheduler } = await start();
     expect(await updates.status()).toMatchObject({ current, install: "linux", available: null, check: { enabled: true, lastCheckedAt: null, error: null } });
-    expect((await scheduler.listJobs()).find(job => job.jobKey === JOB)).toMatchObject({ schedule: "every 24h", enabled: 1 });
+    const job = (await scheduler.listJobs()).find(entry => entry.jobKey === JOB);
+    expect(job).toMatchObject({ schedule: "every 24h", enabled: 1 });
     expect(requests).toBe(0);
+    // First check runs shortly after startup (about 1 minute), not 24 hours later.
+    const firstDueMs = Date.parse(job!.nextRunAt!);
+    expect(firstDueMs).toBeGreaterThanOrEqual(before + 50_000);
+    expect(firstDueMs).toBeLessThanOrEqual(Date.now() + 90_000);
+
+    // Once the initial check runs, the next scheduled check moves out to 24 hours.
+    await db.updateTable("scheduler_jobs").set({ nextRunAt: new Date(Date.now() - 1000).toISOString() }).where("jobKey", "=", JOB).execute();
+    await scheduler.tick();
+    expect(requests).toBe(1);
+    expect((await updates.status()).check.lastCheckedAt).not.toBeNull();
+    const afterJob = (await scheduler.listJobs()).find(entry => entry.jobKey === JOB);
+    expect(Date.parse(afterJob!.nextRunAt!)).toBeGreaterThan(Date.now() + 23 * 3_600_000);
   });
 
   it("shows a newer release with the notes of each skipped version, newest first", async () => {
@@ -204,6 +218,22 @@ describe("install", () => {
     await expect(updates.install("1.1.0")).rejects.toThrow("cannot update itself");
   });
 
+  it("detects Unraid and Kubernetes containers without claiming a missing host update service", async () => {
+    const unraid = await start({ installer: null, env: { ...env, TANTALAR_INSTALL: "docker", HOST_OS: "Unraid" } });
+    await unraid.updates.check();
+    const unraidStatus = await unraid.updates.status();
+    expect(unraidStatus.install).toBe("unraid");
+    expect(unraidStatus.available?.installBlocked).toContain("Unraid Docker tab");
+    expect(unraidStatus.available?.installBlocked).not.toContain("host update service");
+
+    const k8s = await start({ installer: null, env: { ...env, TANTALAR_INSTALL: "docker", KUBERNETES_SERVICE_HOST: "10.96.0.1" } });
+    await k8s.updates.check();
+    const k8sStatus = await k8s.updates.status();
+    expect(k8sStatus.install).toBe("kubernetes");
+    expect(k8sStatus.available?.installBlocked).toContain("Kubernetes");
+    expect(k8sStatus.available?.installBlocked).not.toContain("host update service");
+  });
+
   it("shows a failed update until that version arrives in another way", async () => {
     const installer = new FakeInstaller();
     installer.result = { version: "1.1.0", installed: false, error: "The disk is full.", at: "2027-01-02T03:04:05Z" };
@@ -216,13 +246,11 @@ describe("history", () => {
   const as = (version: string) => ({ current: { ...current, version, label: `Tantalar ${version}` } });
   const lines = ({ installs }: UpdateHistory) => installs.map(({ version, from, error }) => [version, from?.version ?? null, error]);
 
-  it("records each version one time, however it was installed, also when a person goes back", async () => {
-    // Two real starts are never in the same millisecond.
-    const next = async (version: string) => { await new Promise(resolve => setTimeout(resolve, 2)); return start(as(version)); };
-    await next("1.0.0");
-    await next("1.0.0");
-    await next("1.1.0");
-    const { updates } = await next("1.0.0");
+  it("records each version one time, however it was installed, even within the same millisecond", async () => {
+    await start(as("1.0.0"));
+    await start(as("1.0.0"));
+    await start(as("1.1.0"));
+    const { updates } = await start(as("1.0.0"));
     const history = await updates.history();
     expect(lines(history)).toEqual([["1.0.0", "1.1.0", null], ["1.1.0", "1.0.0", null], ["1.0.0", null, null]]);
     expect(history.installs[1]).toMatchObject({ label: "Tantalar 1.1.0" });

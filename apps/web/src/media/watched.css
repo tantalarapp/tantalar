@@ -8,19 +8,19 @@
 .tantalar-watched-mark {
   position: absolute; right: 8px; bottom: 8px; z-index: 1;
   display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
-  border: 1px solid color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tantalar-color-media-text, #f2f4ee) 16%, transparent);
   background: color-mix(in srgb, var(--tantalar-color-media-overlay, #10121a) max(72%, var(--media-glass-fill, 72%)), transparent);
-  color: var(--tantalar-color-media-text, #eef0f6);
+  color: var(--tantalar-color-media-text, #f2f4ee);
   -webkit-backdrop-filter: var(--media-glass-filter, none); backdrop-filter: var(--media-glass-filter, none);
   pointer-events: none;
 }
 .tantalar-watched-mark svg { width: 12px; height: 12px; fill: currentColor; }
 
 /* A round toggle. The outline and filled checks cross-fade, as the Favourite hearts do. */
-.tantalar-watched-toggle.mantine-ActionIcon-root[aria-pressed="true"] { color: var(--tantalar-media-play, var(--tantalar-color-primary, #4d8df6)); }
+.tantalar-watched-toggle.mantine-ActionIcon-root[aria-pressed="true"] { color: var(--tantalar-media-play, var(--tantalar-color-primary, #c4f000)); }
 :root[data-mantine-color-scheme="light"] .tantalar-title__icon-button.tantalar-watched-toggle[aria-pressed="true"] {
-  background: var(--tantalar-media-play, var(--tantalar-color-primary, #4d8df6));
-  color: var(--tantalar-color-media-text, #eef0f6);
+  background: var(--tantalar-media-play, var(--tantalar-color-primary, #c4f000));
+  color: var(--tantalar-color-media-text, #f2f4ee);
 }
 .tantalar-watched-toggle.mantine-ActionIcon-root[data-pending] { cursor: progress; }
 .tantalar-watched-toggle__swap { position: relative; display: grid; }
@@ -42,16 +42,16 @@
   padding-inline-end: calc(var(--tantalar-space-unit, 4px) * 2);
   border-radius: calc(var(--tantalar-radius-md, 8px) * 1.5);
 }
-.tantalar-media-episode-row[aria-current="true"] { background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 9%, transparent); }
+.tantalar-media-episode-row[aria-current="true"] { background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 9%, transparent); }
 .tantalar-media-episode-row[aria-current="true"] > .tantalar-media-episode { background: transparent; }
-.tantalar-media-episode-row[aria-current="true"] > .tantalar-media-episode:hover { background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 4%, transparent); }
+.tantalar-media-episode-row[aria-current="true"] > .tantalar-media-episode:hover { background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 4%, transparent); }
 .tantalar-media-episode-row > .tantalar-media-episode { flex: 1 1 auto; min-width: 0; }
 .tantalar-media-episode-row > .tantalar-watched-toggle.mantine-ActionIcon-root {
   --ai-size: 40px; flex: 0 0 auto; width: 40px; height: 40px;
-  border-color: transparent; background: transparent; color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  border-color: transparent; background: transparent; color: var(--tantalar-color-text-dimmed, #a3a8b3);
 }
-.tantalar-media-episode-row > .tantalar-watched-toggle.mantine-ActionIcon-root:hover { background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 6%, transparent); color: var(--tantalar-color-text, #eef0f6); }
-.tantalar-media-episode-row > .tantalar-watched-toggle.mantine-ActionIcon-root[aria-pressed="true"] { color: var(--tantalar-media-play, var(--tantalar-color-primary, #4d8df6)); }
+.tantalar-media-episode-row > .tantalar-watched-toggle.mantine-ActionIcon-root:hover { background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 6%, transparent); color: var(--tantalar-color-text, #f2f4ee); }
+.tantalar-media-episode-row > .tantalar-watched-toggle.mantine-ActionIcon-root[aria-pressed="true"] { color: var(--tantalar-media-play, var(--tantalar-color-primary, #c4f000)); }
 
 @media (prefers-reduced-motion: reduce) {
   .tantalar-watched-toggle__swap svg { transition: opacity 150ms ease; transform: none; filter: none; }

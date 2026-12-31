@@ -316,8 +316,8 @@ describe("a site file as an indexer", () => {
 
   it("reads a file that takes too long away from the server", async () => {
     const start = Date.now();
-    // The parser of the file format needs most of a minute for this text.
-    const reading = service.inspectSiteFile(`[${",".repeat(255_000)}`);
+    // Large enough to exceed the 5s read timeout without exhausting the worker's 256 MB heap limit.
+    const reading = service.inspectSiteFile(`[${",".repeat(120_000)}`);
     let ticks = 0;
     const clock = setInterval(() => { ticks += 1; }, 50);
     await expect(reading).rejects.toMatchObject({ statusCode: 400, message: "Tantalar cannot use this site file: it takes too long to read." });

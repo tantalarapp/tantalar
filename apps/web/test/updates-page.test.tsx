@@ -46,13 +46,18 @@ describe("the version", () => {
     expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
   });
 
-  it("shows each version one time", async () => {
+  it("shows readable labels and inline hyphenated version tag copy buttons in the hero without a duplicate sidebar card", async () => {
     const version = (build: number) => ({ version: `0.1.0-alpha.20261225.${build}`, label: `0.1.0 alpha.20261225.${build}` });
     mock.updates.mockResolvedValue(status({ current: { ...version(1307), channel: "alpha" }, available: available(version(1309)) }));
     mount();
-    await heading("Tantalar 0.1.0 alpha.20261225.1309 is available");
-    expect(screen.getAllByText("0.1.0 alpha.20261225.1307").length).toBeGreaterThan(0);
-    expect(screen.queryByText(/0\.1\.0-alpha/)).toBeNull();
+    const heroCard = (await heading("Tantalar 0.1.0 alpha.20261225.1309 is available")).closest("section")!;
+    expect(screen.queryByRole("heading", { name: "This installation" })).toBeNull();
+    expect(within(heroCard).getAllByText("0.1.0 alpha.20261225.1307").length).toBeGreaterThan(0);
+    within(heroCard).getByRole("button", { name: "Copy installed version tag 0.1.0-alpha.20261225.1307" });
+    within(heroCard).getByRole("button", { name: "Copy available version tag 0.1.0-alpha.20261225.1309" });
+    const settingsCard = (await heading("Check for updates every day")).closest("section")!;
+    within(settingsCard).getByText("Install method");
+    within(settingsCard).getByText("Last check");
   });
 
   it("was never checked", async () => {
@@ -95,6 +100,9 @@ describe("the version", () => {
     await heading("Nightly build");
     expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
+    screen.getByText("Install method");
+    screen.getByText("Docker");
+    screen.getByRole("button", { name: "Copy installed version tag 0.0.2-nightly.1" });
   });
 
   it("says why the last update did not install and reveals saved log lines", async () => {
@@ -129,28 +137,49 @@ describe("the version", () => {
 });
 
 describe("the notes", () => {
-  it("shows the points with their links, below the installation", async () => {
+  it("shows available release changes at the top of Release history without a duplicate card", async () => {
     mock.updates.mockResolvedValue(status({ available: available() }));
+    mock.updateHistory.mockResolvedValue({
+      releases: [
+        { version: "0.0.2", label: "0.0.2 Alpha", changes: ["Flows: duplicate should be deduplicated."], day: "2026-12-20", url: "https://example.test/v0.0.2" },
+        { version: "0.0.1", label: "0.0.1 Alpha", changes: ["Core: installed version."], day: "2026-12-19", url: "https://example.test/v0.0.1" },
+      ],
+      installs: [],
+    });
     mount();
-    await heading("What changes");
+    const historyCard = (await heading("Release history")).closest("section")!;
+    await within(historyCard).findByText("Installed");
+    expect(screen.queryByRole("heading", { name: "What changes" })).toBeNull();
     expect(screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent)).toEqual([
       "Tantalar 0.0.2 Alpha is available",
-      "What changes",
       "Release history",
-      "This installation",
       "Check for updates every day",
     ]);
-    expect(screen.getByRole("link", { name: "example.test/flows" }).getAttribute("href")).toBe("https://example.test/flows");
-    screen.getByText(/Build your own automations\./);
+    expect(within(historyCard).getAllByRole("heading", { level: 3 }).map((node) => node.textContent)).toEqual([
+      "0.0.2 Alpha",
+      "0.0.1 Alpha",
+    ]);
+    within(historyCard).getByText("Available");
+    expect(within(historyCard).getByRole("link", { name: "example.test/flows" }).getAttribute("href")).toBe("https://example.test/flows");
+    within(historyCard).getByText(/Build your own automations\./);
   });
 
-  it("folds the changes of older versions when a person skipped versions", async () => {
+  it("folds older versions in the unified Release history when a person skipped versions", async () => {
     const notes = ["0.0.4", "0.0.3", "0.0.2"].map((version) => ({ version, label: `${version} Alpha`, changes: [`Change: in ${version}.`] }));
     mock.updates.mockResolvedValue(status({ available: available({ version: "0.0.4", label: "0.0.4 Alpha", notes }) }));
+    mock.updateHistory.mockResolvedValue({
+      releases: [{ version: "0.0.1", label: "0.0.1 Alpha", changes: ["Base: current version."], day: "2026-12-18", url: "https://example.test/v0.0.1" }],
+      installs: [],
+    });
     mount();
-    const changes = within((await heading("What changes")).closest("section")!);
-    changes.getByRole("heading", { level: 3, name: "0.0.4 Alpha" });
-    changes.getByRole("button", { name: "Show changes of 2 older versions" });
+    const historyCard = (await heading("Release history")).closest("section")!;
+    const showOlder = await within(historyCard).findByRole("button", { name: "Show 1 older version" });
+    within(historyCard).getByRole("heading", { level: 3, name: "0.0.4 Alpha" });
+    within(historyCard).getByRole("heading", { level: 3, name: "0.0.3 Alpha" });
+    within(historyCard).getByRole("heading", { level: 3, name: "0.0.2 Alpha" });
+    expect(within(historyCard).queryByRole("heading", { level: 3, name: "0.0.1 Alpha" })).toBeNull();
+    fireEvent.click(showOlder);
+    within(historyCard).getByRole("heading", { level: 3, name: "0.0.1 Alpha" });
   });
 
   it("splits a point only at a short topic", () => {
@@ -176,7 +205,8 @@ describe("the history", () => {
     expect(screen.queryByRole("heading", { name: "Install history" })).toBeNull();
   });
 
-  it("shows what was installed and what failed", async () => {
+  it("shows the redesigned install history timeline with current and failed entries", async () => {
+    mock.updates.mockResolvedValue(status({ current: { version: "0.0.1", label: "0.0.1 Alpha", channel: "alpha" } }));
     mock.updateHistory.mockResolvedValue({ releases: [entry(1)], installs: [
       { at: "2026-12-27T10:00:00Z", version: "0.0.2", label: "0.0.2 Alpha", from: { version: "0.0.1", label: "0.0.1 Alpha" }, error: "The disk is full." },
       { at: "2026-12-26T10:00:00Z", version: "0.0.1", label: "0.0.1 Alpha", from: { version: "0.0.0", label: "0.0.0 Alpha" }, error: null },
@@ -184,7 +214,9 @@ describe("the history", () => {
     mount();
     const card = (await heading("Install history")).closest("section")!;
     within(card).getByText("0.0.2 Alpha did not install");
+    within(card).getByText("Failed");
     within(card).getByText("The disk is full.");
+    within(card).getByText("Current");
     within(card).getByText("Replaced 0.0.0 Alpha");
   });
 
@@ -241,18 +273,92 @@ describe("the installation", () => {
   });
 
   it.each([
-    ["docker", ["docker exec tantalar tantalar-entrypoint backup", "docker compose pull && docker compose up -d"]],
     ["linux", ["curl -fsSL https://tantalar.app/install.sh | sh"]],
     ["mac", ["curl -fsSL https://tantalar.app/install.sh | sh"]],
     ["windows", ["irm https://tantalar.app/install.ps1 | iex"]],
     ["source", []],
-  ] as const)("shows the reason and the commands for %s", async (install, commands) => {
+  ] as const)("shows the reason, backup link, docs link and commands for %s", async (install, commands) => {
     mock.updates.mockResolvedValue(status({ install, available: available({ installBlocked: "Not here." }) }));
     mount();
     const panel = (await heading("Tantalar 0.0.2 Alpha is available")).closest("section")!;
     within(panel).getByText("Not here.");
+    expect(within(panel).getByRole("link", { name: "Open Configuration and backups" }).getAttribute("href")).toBe("#/admin/system/backups");
+    expect(within(panel).getByRole("link", { name: "update guide" }).getAttribute("href")).toBe("https://docs.tantalar.app/install/update/");
     expect([...panel.querySelectorAll("code")].map((node) => node.textContent)).toEqual(commands);
     expect(within(panel).queryByRole("button", { name: "Update now" })).toBeNull();
+  });
+
+  it("shows Unraid Docker-tab steps, backup link and Unraid docs link without host service or Compose commands", async () => {
+    mock.updates.mockResolvedValue(status({
+      install: "unraid",
+      available: available({
+        version: "0.1.0-alpha.20261231.1500",
+        label: "0.1.0 alpha.20261231.1500",
+        installBlocked: "Unraid manages updates for this container from the Unraid Docker tab.",
+      }),
+    }));
+    mount();
+    const panel = (await heading("Tantalar 0.1.0 alpha.20261231.1500 is available")).closest("section")!;
+    const settingsCard = (await heading("Check for updates every day")).closest("section")!;
+    within(settingsCard).getByText("Unraid (Docker)");
+    expect(panel.textContent).not.toContain("host update service");
+    expect(panel.textContent).not.toContain("docker compose");
+    expect(within(panel).getByRole("link", { name: "Open Configuration and backups" }).getAttribute("href")).toBe("#/admin/system/backups");
+    expect(within(panel).getByRole("link", { name: "Unraid update guide" }).getAttribute("href")).toBe("https://docs.tantalar.app/install/unraid/#update");
+    expect([...panel.querySelectorAll("code")].map((node) => node.textContent)).toEqual(["0.1.0-alpha.20261231.1500"]);
+  });
+
+  it("lets generic Docker switch between Docker Compose and docker run with segmented buttons (no radio buttons)", async () => {
+    mock.updates.mockResolvedValue(status({
+      install: "docker",
+      available: available({
+        version: "0.1.0-alpha.20261231.1500",
+        label: "0.1.0 alpha.20261231.1500",
+        installBlocked: "This Docker installation cannot update itself without the host update service.",
+      }),
+    }));
+    mount();
+    const panel = (await heading("Tantalar 0.1.0 alpha.20261231.1500 is available")).closest("section")!;
+    expect(panel.querySelectorAll('input[type="radio"]')).toHaveLength(0);
+    expect(within(panel).getByRole("link", { name: "Open Configuration and backups" }).getAttribute("href")).toBe("#/admin/system/backups");
+
+    const composeBtn = within(panel).getByRole("button", { name: "Docker Compose" });
+    const runBtn = within(panel).getByRole("button", { name: "docker run" });
+    expect(composeBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(runBtn.getAttribute("aria-pressed")).toBe("false");
+    expect([...panel.querySelectorAll("code")].map((node) => node.textContent)).toEqual([
+      "TANTALAR_IMAGE_TAG=0.1.0-alpha.20261231.1500",
+      "docker compose pull && docker compose up -d",
+    ]);
+    expect(panel.textContent).not.toContain("docker exec tantalar");
+    expect(within(panel).getByRole("link", { name: "Docker Compose update guide" }).getAttribute("href")).toBe("https://docs.tantalar.app/install/update/#with-docker-compose");
+
+    fireEvent.click(runBtn);
+    expect(composeBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(runBtn.getAttribute("aria-pressed")).toBe("true");
+    expect([...panel.querySelectorAll("code")].map((node) => node.textContent)).toEqual([
+      "docker pull ghcr.io/tantalarapp/tantalar:0.1.0-alpha.20261231.1500",
+    ]);
+    expect(within(panel).getByRole("link", { name: "Docker update guide" }).getAttribute("href")).toBe("https://docs.tantalar.app/install/update/#with-docker-without-a-compose-file");
+  });
+
+  it("shows Kubernetes image tag steps and backup link", async () => {
+    mock.updates.mockResolvedValue(status({
+      install: "kubernetes",
+      available: available({
+        version: "0.1.0-alpha.20261231.1500",
+        label: "0.1.0 alpha.20261231.1500",
+        installBlocked: "Kubernetes manages updates for this container. Update the image tag in your deployment or Helm values.",
+      }),
+    }));
+    mount();
+    const panel = (await heading("Tantalar 0.1.0 alpha.20261231.1500 is available")).closest("section")!;
+    const settingsCard = (await heading("Check for updates every day")).closest("section")!;
+    within(settingsCard).getByText("Kubernetes");
+    expect(within(panel).getByRole("link", { name: "Open Configuration and backups" }).getAttribute("href")).toBe("#/admin/system/backups");
+    expect([...panel.querySelectorAll("code")].map((node) => node.textContent)).toEqual([
+      "ghcr.io/tantalarapp/tantalar:0.1.0-alpha.20261231.1500",
+    ]);
   });
 
   it("counts what runs", () => {

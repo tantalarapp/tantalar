@@ -147,6 +147,7 @@ it("opens from a button on a phone, and Cancel closes it", async () => {
   mount();
   fireEvent.click(screen.getByRole("button", { name: "Search movies, series and people" }));
   expect(document.activeElement).toBe(field());
+  expect(field().placeholder).toBe("Titles and people");
   type("doc");
   await screen.findByText("Doctor Strange");
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));

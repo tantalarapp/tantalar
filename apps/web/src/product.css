@@ -13,7 +13,7 @@ body,
 #root {
   min-height: 100%;
   background: var(--tantalar-color-bg, #10121a);
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-page-container {
@@ -27,15 +27,15 @@ body,
 }
 
 .mantine-Input-input {
-  --input-bg: var(--tantalar-color-surface-raised, #222634);
-  --input-bd: var(--tantalar-color-border, #2c3143);
-  --input-color: var(--tantalar-color-text, #eef0f6);
-  --input-placeholder-color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  --input-bg: var(--tantalar-color-surface-raised, #1f222b);
+  --input-bd: var(--tantalar-color-border, #2d3039);
+  --input-color: var(--tantalar-color-text, #f2f4ee);
+  --input-placeholder-color: var(--tantalar-color-text-dimmed, #a3a8b3);
 }
 
 .mantine-Input-input:focus,
 .mantine-Input-input:focus-within {
-  --input-bd: var(--tantalar-color-primary, #4d8df6);
+  --input-bd: var(--tantalar-color-primary, #c4f000);
 }
 
 .mantine-Button-root:not([data-variant]) {
@@ -58,7 +58,7 @@ body,
 body {
   margin: 0;
   background: var(--tantalar-color-bg, #10121a);
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   font-size: var(--tantalar-font-size-base, 15px);
   /* Keep the system stack and size; medium weight reads correctly on macOS
      and Windows, where 400 at 15px looks thin in the setup flow. */
@@ -81,7 +81,7 @@ a:focus-visible,
 button:focus-visible,
 [role="tab"]:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--tantalar-color-primary, #4d8df6);
+  outline: 2px solid var(--tantalar-color-primary, #c4f000);
   outline-offset: 2px;
 }
 
@@ -97,21 +97,21 @@ button:focus-visible,
 .tantalar-shell,
 .tantalar-shell-main {
   background: var(--tantalar-color-bg, #10121a);
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-shell-header,
 .tantalar-shell-navbar {
-  background: var(--tantalar-color-surface, #191c27) !important;
-  color: var(--tantalar-color-text, #eef0f6) !important;
-  border-color: var(--tantalar-color-border, #2c3143) !important;
+  background: var(--tantalar-color-surface, #171920) !important;
+  color: var(--tantalar-color-text, #f2f4ee) !important;
+  border-color: var(--tantalar-color-border, #2d3039) !important;
 }
 
 .tantalar-shell-header :where(h1, h2, h3, h4, p),
 .tantalar-shell-navbar :where(h1, h2, h3, h4, p),
 .tantalar-shell-header .mantine-Button-root,
 .tantalar-shell-header .mantine-Burger-root {
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-brand {
@@ -121,27 +121,27 @@ button:focus-visible,
 }
 
 .tantalar-brand > a:focus-visible {
-  outline: 2px solid var(--tantalar-color-primary, #4d8df6);
+  outline: 2px solid var(--tantalar-color-primary, #c4f000);
   outline-offset: var(--tantalar-space-unit, 4px);
 }
 
 .tantalar-surface-name {
-  color: var(--tantalar-color-text-dimmed, #9aa0b4) !important;
+  color: var(--tantalar-color-text-dimmed, #a3a8b3) !important;
 }
 
 .tantalar-version {
   padding-left: 8px;
-  border-left: 1px solid var(--tantalar-color-border, #2c3143);
-  color: var(--tantalar-color-text-dimmed, #9aa0b4) !important;
+  border-left: 1px solid var(--tantalar-color-border, #2d3039);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3) !important;
   line-height: 1.3;
 }
 
 /* The brand link beside it has its own rules, so this link sets its complete look. */
 .tantalar-brand a.tantalar-version--update {
-  color: var(--tantalar-color-text, #eef0f6) !important;
+  color: var(--tantalar-color-text, #f2f4ee) !important;
   font-size: var(--mantine-font-size-xs);
   text-decoration: underline;
-  text-decoration-color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  text-decoration-color: var(--tantalar-color-text-dimmed, #a3a8b3);
   text-underline-offset: 3px;
   white-space: nowrap;
 }
@@ -151,7 +151,7 @@ button:focus-visible,
   align-items: center;
   gap: 0.45rem;
   width: max-content;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.78rem;
   font-weight: 600;
 }
@@ -165,9 +165,9 @@ button:focus-visible,
   content: "";
 }
 
-.tantalar-inline-state[data-tone="success"] { color: var(--tantalar-color-success, #46a758); }
-.tantalar-inline-state[data-tone="warning"] { color: var(--tantalar-color-warning, #f5a524); }
-.tantalar-inline-state[data-tone="error"] { color: var(--tantalar-color-danger, #e5484d); }
+.tantalar-inline-state[data-tone="success"] { color: var(--tantalar-color-success, #4fd394); }
+.tantalar-inline-state[data-tone="warning"] { color: var(--tantalar-color-warning, #ffb547); }
+.tantalar-inline-state[data-tone="error"] { color: var(--tantalar-color-danger, #ff6f6a); }
 
 .tantalar-task-width {
   width: min(100%, 72rem);
@@ -176,19 +176,19 @@ button:focus-visible,
 .tantalar-nav-link {
   min-height: 42px;
   padding: 0 12px;
-  color: var(--tantalar-color-text, #eef0f6) !important;
+  color: var(--tantalar-color-text, #f2f4ee) !important;
   border-radius: 3px;
   background: transparent !important;
   transition: background 100ms ease, transform 100ms ease;
 }
 
 .tantalar-nav-link:hover {
-  background: var(--tantalar-color-surface-raised, #222634) !important;
+  background: var(--tantalar-color-surface-raised, #1f222b) !important;
 }
 
 .tantalar-nav-link[data-active] {
-  background: var(--tantalar-color-surface-raised, #222634) !important;
-  color: var(--tantalar-color-text, #eef0f6) !important;
+  background: var(--tantalar-color-surface-raised, #1f222b) !important;
+  color: var(--tantalar-color-text, #f2f4ee) !important;
 }
 
 .tantalar-nav-link:active {
@@ -196,7 +196,7 @@ button:focus-visible,
 }
 
 .tantalar-navigation-footer {
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-nav-group + .tantalar-nav-group {
@@ -208,7 +208,7 @@ button:focus-visible,
   gap: 1px;
   margin: 2px 0 7px 20px;
   padding-left: 8px;
-  border-left: 1px solid var(--tantalar-color-border, #2c3143);
+  border-left: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-nav-children[hidden] {
@@ -257,23 +257,23 @@ button:focus-visible,
 
 .tantalar-page-heading h1 {
   margin: 0;
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   font-size: clamp(1.75rem, 3vw, 2.5rem);
   line-height: 1.05;
 }
 
 .tantalar-honest-state,
 .tantalar-access-state {
-  background: var(--tantalar-color-surface, #191c27) !important;
-  color: var(--tantalar-color-text, #eef0f6) !important;
-  border-color: var(--tantalar-color-border, #2c3143) !important;
+  background: var(--tantalar-color-surface, #171920) !important;
+  color: var(--tantalar-color-text, #f2f4ee) !important;
+  border-color: var(--tantalar-color-border, #2d3039) !important;
 }
 
 /* Tab styles live in layout.css. */
 
 .tantalar-offline-banner {
   padding: 7px 12px;
-  background: var(--tantalar-color-warning, #f5a524);
+  background: var(--tantalar-color-warning, #ffb547);
   color: #111;
   text-align: center;
   font-weight: 700;
@@ -284,6 +284,7 @@ button:focus-visible,
   top: 8px;
   left: 8px;
   z-index: 1000;
+  min-height: 44px;
   transform: translateY(-160%);
   transition: transform 120ms ease-out;
 }
@@ -296,10 +297,10 @@ button:focus-visible,
   width: min(680px, calc(100% - 32px));
   margin: 10vh auto;
   padding: clamp(24px, 5vw, 48px);
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #191c27);
-  color: var(--tantalar-color-text, #eef0f6);
+  background: var(--tantalar-color-surface, #171920);
+  color: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-error-boundary h1 {
@@ -308,14 +309,14 @@ button:focus-visible,
 }
 
 .tantalar-error-boundary > p {
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
 }
 
 .tantalar-error-boundary button {
   padding: 9px 14px;
   border: 0;
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-primary, #4d8df6);
+  background: var(--tantalar-color-primary, #c4f000);
   color: var(--tantalar-color-primary-contrast, #fff);
   cursor: pointer;
   font: inherit;
@@ -339,8 +340,8 @@ button:focus-visible,
 .tantalar-activity-poster--fallback {
   display: grid;
   place-items: center;
-  background: var(--tantalar-color-surface-raised, #222634);
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  background: var(--tantalar-color-surface-raised, #1f222b);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
 }
 
 .tantalar-activity-poster--fallback svg {
@@ -354,7 +355,7 @@ button:focus-visible,
 
 .tantalar-activity-empty {
   max-width: 640px;
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
   box-shadow: 0 0 0 1px rgb(255 255 255 / 8%);
 }
 

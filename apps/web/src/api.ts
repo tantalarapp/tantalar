@@ -5,6 +5,7 @@
  */
 
 import { airplayPickerSupported } from "./player/engine";
+import { recordServerClock } from "./server-clock";
 import type {
   BrowserCapabilities as PlayerCapabilities,
   EpisodeMetadata,
@@ -1338,6 +1339,19 @@ interface TantalarRequestInit extends RequestInit {
   timeoutMs?: number;
 }
 
+const MACHINE_ERROR_PREFIX = /^(?:(invalid_request|bad_request|conflict|not_found|forbidden|unauthorized|internal_error|service_unavailable|rate_limited|validation_error|precondition_failed|timeout|unprocessable_entity)|([a-z][a-z0-9]*(?:_[a-z0-9]+)+)):\s+(.+)$/;
+
+/** Strip raw server error-code prefixes (e.g. "invalid_request: ...") and sentence-case the human text. */
+export function humanizeApiError(raw: string): { readonly message: string; readonly code?: string } {
+  const match = MACHINE_ERROR_PREFIX.exec(raw.trim());
+  if (!match) return { message: raw };
+  const code = match[1] ?? match[2];
+  const rest = match[3]!.trim();
+  if (!rest) return { message: raw, code };
+  const message = /^[a-z]/.test(rest) ? `${rest[0]!.toUpperCase()}${rest.slice(1)}` : rest;
+  return { message, code };
+}
+
 async function request<T>(path: string, init?: TantalarRequestInit): Promise<T> {
   const { timeoutMs = DEFAULT_API_TIMEOUT_MS, signal: callerSignal, ...fetchInit } = init ?? {};
   const controller = new AbortController();
@@ -1351,6 +1365,7 @@ async function request<T>(path: string, init?: TantalarRequestInit): Promise<T> 
   else callerSignal?.addEventListener("abort", abortFromCaller, { once: true });
 
   try {
+    const sentAt = Date.now();
     const res = await fetch(path, {
       ...fetchInit,
       signal: controller.signal,
@@ -1360,6 +1375,7 @@ async function request<T>(path: string, init?: TantalarRequestInit): Promise<T> 
         ...(fetchInit.headers ?? {}),
       },
     });
+    recordServerClock(res.headers?.get?.("date"), Math.round((sentAt + Date.now()) / 2));
     if (!res.ok) {
       const body = (await res.json().catch(() => ({}))) as {
         error?: string;
@@ -1376,8 +1392,12 @@ async function request<T>(path: string, init?: TantalarRequestInit): Promise<T> 
         copy?: unknown;
         item?: unknown;
       };
-      throw Object.assign(new Error(body.error ?? `request failed: ${res.status}`), {
+      const rawMessage = body.error ?? `request failed: ${res.status}`;
+      const humanized = humanizeApiError(rawMessage);
+      const effectiveCode = typeof body.code === "string" && body.code ? body.code : humanized.code;
+      throw Object.assign(new Error(humanized.message), {
         status: res.status,
+        ...(effectiveCode ? { code: effectiveCode } : {}),
         ...(Array.isArray(body.issues) ? { issues: body.issues as FlowValidationIssue[] } : {}),
         ...(body.source === "tmdb" || body.source === "gateway" ? { source: body.source } : {}),
         ...(typeof body.retryAfterSeconds === "number" ? { retryAfterSeconds: body.retryAfterSeconds } : {}),
@@ -2217,8 +2237,80 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ includeMediaNames }),
     }),
+  filmLists: ({ signal }: { signal?: AbortSignal } = {}) =>
+    request<FilmListsOverview>("/api/v1/film-lists", { signal }),
+  createFilmList: (input: CreateFilmListInput) =>
+    request<{ list: FilmListConfig }>("/api/v1/film-lists", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateFilmList: (id: string, input: UpdateFilmListInput) =>
+    request<{ list: FilmListConfig }>(`/api/v1/film-lists/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  deleteFilmList: (id: string) =>
+    request<{ deleted: boolean }>(`/api/v1/film-lists/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  previewFilmList: (input: {
+    readonly source: CreateFilmListInput["source"];
+    readonly filters?: CreateFilmListInput["filters"];
+    readonly caps?: CreateFilmListInput["caps"];
+    readonly totalAdded?: number;
+  }) =>
+    request<{ preview: FilmListPreviewResult }>("/api/v1/film-lists/preview", {
+      method: "POST",
+      body: JSON.stringify(input),
+      timeoutMs: 30_000,
+    }),
+  runFilmList: (id: string) =>
+    request<{ run: FilmListRunRecord }>(`/api/v1/film-lists/${encodeURIComponent(id)}/run`, {
+      method: "POST",
+      timeoutMs: 30_000,
+    }),
+  approveFilmListReview: (id: string) =>
+    request<{ item: FilmListReviewItem }>(`/api/v1/film-lists/review/${encodeURIComponent(id)}/approve`, {
+      method: "POST",
+    }),
+  dismissFilmListReview: (id: string) =>
+    request<{ item: FilmListReviewItem }>(`/api/v1/film-lists/review/${encodeURIComponent(id)}/dismiss`, {
+      method: "POST",
+    }),
 };
 import { ONBOARDING_STEPS, SETUP_FLOW, type OnboardingState, type OnboardingPreferences } from "@tantalar/contracts";
+import type {
+  CreateFilmListInput,
+  FilmListConfig,
+  FilmListPreviewResult,
+  FilmListReviewItem,
+  FilmListRunRecord,
+  UpdateFilmListInput,
+} from "@tantalar/contracts";
+export type {
+  CreateFilmListInput,
+  FilmListCandidate,
+  FilmListCaps,
+  FilmListConfig,
+  FilmListDecisionKind,
+  FilmListFilters,
+  FilmListMode,
+  FilmListPreviewItem,
+  FilmListPreviewResult,
+  FilmListReviewItem,
+  FilmListReviewStatus,
+  FilmListRunRecord,
+  FilmListSource,
+  FilmListSourceKind,
+  TraktChartKind,
+  UpdateFilmListInput,
+} from "@tantalar/contracts";
+
+export interface FilmListsOverview {
+  readonly lists: readonly FilmListConfig[];
+  readonly reviewQueue: readonly FilmListReviewItem[];
+  readonly runs: readonly FilmListRunRecord[];
+}
 
 function checkOnboardingResponse(state: OnboardingState): OnboardingState {
   if (state?.version !== 2 || !(SETUP_FLOW as readonly string[]).includes(state.currentStep)

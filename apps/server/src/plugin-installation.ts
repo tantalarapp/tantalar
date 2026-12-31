@@ -52,6 +52,51 @@ interface InstallationOptions {
 }
 const error = (message: string, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 
+const CAPABILITY_DISABLE_EFFECTS: Readonly<Record<string, string>> = {
+  "dev.tantalar.capability.metadata-provider": "Metadata search, artwork lookup, and new title matching stop.",
+  "dev.tantalar.capability.serving": "Media playback, transcoding, and Jellyfin or Emby streaming stop.",
+  "dev.tantalar.capability.importer": "Completed downloads stop importing into your library.",
+  "dev.tantalar.capability.automation.movies": "Automatic movie monitoring and grabs stop.",
+  "dev.tantalar.capability.automation.series": "Automatic TV show monitoring and episode grabs stop.",
+  "dev.tantalar.capability.indexer": "Release searches across indexers stop.",
+  "dev.tantalar.capability.download-client": "No download client remains active to queue or monitor downloads.",
+  "dev.tantalar.capability.usenet.engine": "Built-in Usenet downloading stops.",
+  "dev.tantalar.capability.torrent.engine": "Built-in torrent downloading stops.",
+  "dev.tantalar.capability.vpn-binding": "VPN kill-switch checks stop; downloads bound to a VPN will not dispatch.",
+  "dev.tantalar.capability.mcp.status": "MCP assistant connections stop.",
+  "dev.tantalar.capability.webhook.status": "Outgoing webhook notifications stop.",
+};
+
+export interface PluginDisableImpact {
+  requiredBy: string[];
+  coreEffects: string[];
+  serviceImpact: string | null;
+}
+
+/**
+ * Plain-language summary of what stops when a module is disabled or removed,
+ * combining both dependent plugins and core features for which this module is
+ * the sole running provider.
+ */
+export function describePluginDisableImpact(
+  soleProvides: readonly string[],
+  requiredBy: readonly string[],
+): PluginDisableImpact {
+  const coreEffects: string[] = [];
+  for (const cap of soleProvides) {
+    const effect = CAPABILITY_DISABLE_EFFECTS[cap];
+    if (effect && !coreEffects.includes(effect)) coreEffects.push(effect);
+  }
+  const parts: string[] = [];
+  if (coreEffects.length > 0) parts.push(coreEffects.join(" "));
+  if (requiredBy.length > 0) parts.push(`Stopping this module also affects: ${requiredBy.join(", ")}.`);
+  return {
+    requiredBy: [...requiredBy],
+    coreEffects,
+    serviceImpact: parts.length > 0 ? parts.join(" ") : null,
+  };
+}
+
 export function installedPluginEntry(manifest: PluginManifest, manifestPath: string) {
   const match = /^node ([^\s]+)$/.exec(manifest.entry.command);
   const script = match?.[1];
@@ -278,8 +323,11 @@ export class PluginInstallationManager {
   impact(id: string) {
     const manifest = this.#installed.get(id)?.manifest ?? this.#opts.supervisor.get(id)?.manifest;
     const provides = new Set(manifest?.provides ?? []);
-    const requiredBy = this.#opts.supervisor.list().filter(p => p.manifest.id !== id && p.manifest.requires.some(cap => provides.has(cap))).map(p => p.manifest.id);
-    return { requiredBy, serviceImpact: requiredBy.length ? `Stopping this module also affects: ${requiredBy.join(", ")}.` : null };
+    const running = this.#opts.supervisor.list();
+    const requiredBy = running.filter(p => p.manifest.id !== id && p.manifest.requires.some(cap => provides.has(cap))).map(p => p.manifest.id);
+    // Capabilities for which this plugin is the only running provider.
+    const soleProvides = [...provides].filter(cap => !running.some(p => p.manifest.id !== id && p.manifest.provides.includes(cap)));
+    return describePluginDisableImpact(soleProvides, requiredBy);
   }
   async action(id: string, action: string, confirmed: boolean, actor: InstallingAdmin) {
     return this.#exclusive(async () => {

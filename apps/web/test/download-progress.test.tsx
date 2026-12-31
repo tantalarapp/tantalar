@@ -4,6 +4,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { DownloadProgress, activityStatus, articlesChecked, downloadRate, downloadRemainingMs, durationLabel, phasePercent, remainingMsFromRate, remainingTimeLabel } from "../src/admin/DownloadProgress";
 import { importStatus } from "../src/shell/ActivityIndicator";
+import { recordServerClock, resetServerClockOffset } from "../src/server-clock";
 import type { DownloadJob } from "../src/api";
 
 it("shows measured byte speed and rejects stale, restarted, or reversed samples", () => {
@@ -152,4 +153,19 @@ it("explains the wait between download and processing without a stale transfer p
   expect(screen.getByText("1 min elapsed")).toBeTruthy();
   expect(screen.queryByRole("progressbar")).toBeNull();
   expect(screen.queryByText(/99%|Measuring/)).toBeNull();
+});
+
+it("compensates browser clock skew using the recorded server Date header", () => {
+  const clientNow = Date.parse("2026-12-30T12:10:00Z");
+  const serverDate = "Wed, 30 Dec 2026 12:00:00 GMT"; // browser clock is 10 minutes fast
+  recordServerClock(serverDate, clientNow);
+  try {
+    vi.spyOn(Date, "now").mockReturnValue(clientNow);
+    const etaAt = "2026-12-30T12:05:00Z"; // 5 minutes left in server time, already in the past on browser clock
+    expect(downloadRemainingMs({ receivedBytes: 100, sizeBytes: 1_000, etaAt })).toBe(5 * 60_000);
+    expect(remainingTimeLabel(downloadRemainingMs({ receivedBytes: 100, sizeBytes: 1_000, etaAt }))).toBe("5 min left");
+  } finally {
+    resetServerClockOffset();
+    vi.restoreAllMocks();
+  }
 });

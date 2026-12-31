@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as docsRelease from "../scripts/docs-release.mjs";
 
 const {
-  checkAccess, checkExamples, checkReview, compareSemver, guardLive, prepare, readLock, recordReview, surfaceHash, verifyDist, verifyLive,
+  checkAccess, checkExamples, checkReview, compareSemver, guardLive, injectChangelogIntoReleasesPage,
+  parseReleaseNotes, prepare, readLock, recordReview, renderChangelog, surfaceHash, verifyDist, verifyLive,
 } = docsRelease;
 
 const temporary: string[] = [];
@@ -282,6 +283,189 @@ describe("live checks", () => {
     await expect(checkAccess(origin, { fetchImpl: redirect("https://evil.example/cloudflareaccess.com") })).rejects.toThrow(/not protected/);
     const unresolved = async () => { throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND" } }); };
     await expect(checkAccess(origin, { fetchImpl: unresolved })).rejects.toThrow(/ENOTFOUND/);
+  });
+});
+
+describe("release changelog integration", () => {
+  it("parses release notes, extracts valid dates and topics, and skips Unreleased", () => {
+    const markdown = [
+      "# Release notes",
+      "",
+      "## Unreleased",
+      "",
+      "### Changes",
+      "",
+      "- Draft: must not appear in published docs.",
+      "",
+      "## 0.1.0-alpha.20261230.1478 · 0.1.0 alpha.20261230.1478",
+      "",
+      "### Changes",
+      "",
+      "- Release search: finds titles with accents and",
+      "  continues cleanly on the next line.",
+      "- Plugin authors: import `PublicAgent` from `@tantalar/plugin-sdk/public-agent`.",
+      "",
+      "## 0.1.0-alpha.20260230.1000 · 0.1.0 alpha.20260230.1000",
+      "",
+      "### Changes",
+      "",
+      "- https://example.test/docs stays intact without splitting the scheme.",
+      "",
+      "## 1.0.0 · First stable",
+      "",
+      "### Changes",
+      "",
+      "- Plain summary without a topic prefix.",
+    ].join("\n");
+
+    const entries = parseReleaseNotes(markdown);
+    expect(entries).toEqual([
+      {
+        version: "0.1.0-alpha.20261230.1478",
+        label: "0.1.0 alpha.20261230.1478",
+        isoDate: "2026-12-30",
+        displayDate: "30 Dec 2026",
+        changes: [
+          { topic: "Release search", text: "Finds titles with accents and continues cleanly on the next line." },
+          { topic: "Plugin authors", text: "Import `PublicAgent` from `@tantalar/plugin-sdk/public-agent`." },
+        ],
+      },
+      {
+        version: "0.1.0-alpha.20260230.1000",
+        label: "0.1.0 alpha.20260230.1000",
+        isoDate: null,
+        displayDate: null,
+        changes: [
+          { topic: null, text: "https://example.test/docs stays intact without splitting the scheme." },
+        ],
+      },
+      {
+        version: "1.0.0",
+        label: "First stable",
+        isoDate: null,
+        displayDate: null,
+        changes: [
+          { topic: null, text: "Plain summary without a topic prefix." },
+        ],
+      },
+    ]);
+  });
+
+  it("rejects malformed release notes headings, duplicate versions and unknown subsections", () => {
+    expect(() => parseReleaseNotes("## bad-heading\n")).toThrow(/## <version> · <label>/);
+    expect(() => parseReleaseNotes("## 1.0.0 · 1.0.0\n### Changes\n- A: one.\n## 1.0.0 · 1.0.0\n### Changes\n- B: two.\n")).toThrow(/two sections for 1\.0\.0/);
+    expect(() => parseReleaseNotes("## 1.0.0 · 1.0.0\n### Notes\n- A: one.\n")).toThrow(/unknown subsection/);
+    expect(() => parseReleaseNotes("## 1.0.0 · 1.0.0\nStray paragraph.\n")).toThrow(/not a list item/);
+  });
+
+  it("renders structured entries, escapes unsafe HTML, and collapses older releases", () => {
+    const entries = parseReleaseNotes([
+      "## 0.1.0-alpha.20261230.1478 · 0.1.0 alpha.20261230.1478",
+      "### Changes",
+      "- Security: blocks <script>alert(1)</script> and keeps `code` plus [guide](/install/update/), [proto](//evil.example/x), and [bad](javascript:alert(1)).",
+      "- Desktop: macOS builds keep their brand casing.",
+      "## 0.1.0-alpha.20261229.1385 · 0.1.0 alpha.20261229.1385",
+      "### Changes",
+      "- Updates: live progress.",
+      "## 0.1.0-alpha.20261226.1378 · 0.1.0 alpha.20261226.1378",
+      "### Changes",
+      "- Docker: host service helper.",
+      "## 0.1.0-alpha.20261226.1374 · 0.1.0 alpha.20261226.1374",
+      "### Changes",
+      "- Install: desktop packages.",
+    ].join("\n"));
+
+    const html = renderChangelog(entries, "0.1.0-alpha.20261230.1478");
+    expect(html).toContain('data-tantalar-changelog="true"');
+    expect(html).toContain('class="release-entry release-entry--latest"');
+    expect(html).toContain('<span class="release-entry__badge">Latest</span>');
+    expect(html).toContain('<time class="release-entry__date" datetime="2026-12-30">30 Dec 2026</time>');
+    expect(html).toContain('<span class="release-entry__topic">Security</span>');
+    expect(html).toContain(">Blocks &lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).toContain(">macOS builds keep their brand casing.<");
+    expect(html).toContain("<code>code</code>");
+    expect(html).toContain('<a href="/install/update/">guide</a>');
+    expect(html).not.toContain('href="//evil.example');
+    expect(html).not.toContain('href="javascript:');
+    expect(html).toContain('<details class="release-changelog__archive">');
+    expect(html).toContain("1 release</span>");
+
+    const shortHtml = renderChangelog(entries.slice(0, 2), "0.1.0-alpha.20261230.1478");
+    expect(shortHtml).not.toContain("<details");
+  });
+
+  it("injects the changelog into overview/releases.md and keeps stale-version checks strict outside it", () => {
+    const docs = makeDocs({
+      "src/styles/custom.css": ":root { --tantalar-lime: #c4f000; }\n",
+      "src/content/docs/overview/releases.md": [
+        "---",
+        "title: Versions and release notes",
+        "---",
+        "",
+        "The current application version is **0.0.1-alpha.1** (0.0.1 Alpha). These docs cover the latest alpha only.",
+        "",
+        "## See which version you have",
+        "",
+        "Check Control.",
+        "",
+        "## See what changed",
+        "",
+        "Old placeholder.",
+        "",
+        "## What alpha means",
+        "",
+        "Make a backup first.",
+        "",
+      ].join("\n"),
+    });
+    const app = makeApp(docs.commit, { version: "0.0.2-alpha.20261230.2", channel: "alpha" });
+    write(app, "docs/release-notes.md", [
+      "# Release notes",
+      "",
+      "## 0.0.2-alpha.20261230.2 · 0.0.2 alpha.20261230.2",
+      "### Changes",
+      "- Playback: faster start.",
+      "",
+      "## 0.0.2-alpha.20261229.1 · 0.0.2 alpha.20261229.1",
+      "### Changes",
+      "- Install: smaller container.",
+    ].join("\n"));
+    commitAll(app);
+    recordReview(app, REVIEW);
+
+    const out = join(tempDir(), "site");
+    const identity = prepare({ appRoot: app, docsRoot: docs.root, outDir: out, target: "production", appCommit: APP_COMMIT, now: new Date(0) });
+    const renderedPage = readFileSync(join(out, "src/content/docs/overview/releases.md"), "utf8");
+    expect(renderedPage).toContain("The current application version is **0.0.2-alpha.20261230.2**.");
+    expect(renderedPage).toContain('data-tantalar-changelog="true"');
+    expect(renderedPage).toContain("0.0.2-alpha.20261229.1");
+    expect(renderedPage).not.toContain("Old placeholder.");
+    expect(renderedPage).toContain("## See which version you have");
+    expect(renderedPage.indexOf("## See what changed")).toBeLessThan(renderedPage.indexOf("## See which version you have"));
+    expect(readFileSync(join(out, "src/styles/custom.css"), "utf8")).toContain(".release-changelog");
+
+    const dist = tempDir();
+    write(dist, "index.html", "<h1>Docs</h1>");
+    write(dist, "404.html", "<h1>404</h1>");
+    write(dist, "release.json", JSON.stringify(identity));
+    const releasePath = join(tempDir(), "release.json");
+    writeFileSync(releasePath, JSON.stringify(identity));
+    const changelogHtml = renderChangelog(parseReleaseNotes(readFileSync(join(app, "docs/release-notes.md"), "utf8")), identity.version);
+    write(dist, "overview/releases/index.html", `<main><p>Current ${identity.version}</p>${changelogHtml}</main>`);
+    expect(verifyDist(dist, releasePath)).toEqual(identity);
+
+    // A stale version outside the changelog block on overview/releases must still fail.
+    write(dist, "overview/releases/index.html", `<main><p>Stale 0.0.2-alpha.20261229.1</p>${changelogHtml}</main>`);
+    expect(() => verifyDist(dist, releasePath)).toThrow(/overview\/releases\/index\.html names version 0\.0\.2-alpha\.20261229\.1/);
+
+    // A changelog marker on any other page must never bypass stale-version checks.
+    write(dist, "overview/releases/index.html", `<main><p>Current ${identity.version}</p>${changelogHtml}</main>`);
+    write(dist, "install/index.html", `<main>${changelogHtml}</main>`);
+    expect(() => verifyDist(dist, releasePath)).toThrow(/install\/index\.html names version 0\.0\.2-alpha\.20261229\.1/);
+
+    // Replacing an existing section preserves surrounding headings.
+    expect(injectChangelogIntoReleasesPage("# Title\n\nIntro.\n\n## See which version you have\n\nA.\n", "<section>ok</section>"))
+      .toContain("## See what changed\n\nAlso in **Control → System → Updates**");
   });
 });
 

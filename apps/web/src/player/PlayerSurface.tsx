@@ -2,6 +2,16 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useSta
 import { IconPlayFill, IconPauseFill, IconSpeakerSlash, IconSpeakerWave2, IconArrowUpLeftAndArrowDownRight, IconArrowDownRightAndArrowUpLeft, Icon10ArrowTriangleheadCounterclockwise, Icon10ArrowTriangleheadClockwise, IconAirplayvideo, IconBackwardEndFill, IconForwardEndFill } from "symbols-react";
 import { PlayerInfo, PlayerSettingsMenu, SubtitleMenu, type PlayerSetting, type SubtitleMenuProps } from "./PlayerPanels";
 import { PlayerFailure, PlayerWaiting, type PlaybackFailure } from "./PlayerStatus";
+import {
+  clampPreviewLeft,
+  findActiveSegment,
+  findSeekPreviewCue,
+  seekPreviewSpriteUrl,
+  segmentKey,
+  skipSegmentLabel,
+  type MediaSegment,
+  type SeekPreviewState,
+} from "./player-extras-api";
 import "./player.css";
 
 function formatTime(seconds: number): string {
@@ -56,6 +66,7 @@ function useAirPlay(videoRef: RefObject<HTMLVideoElement | null>, enabled: boole
 const SLIDER_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const NO_SUBTITLES: SubtitleMenuProps = { value: "", options: [], disabled: true, onSelect: () => undefined };
+const EMPTY_SEGMENTS: readonly MediaSegment[] = [];
 
 export interface PlayerNavigationTarget {
   /** Accessible label for the control, for example "Previous episode". */
@@ -71,7 +82,9 @@ export interface PlayerNavigation {
   next: PlayerNavigationTarget;
 }
 
-export function PlayerSurface({ videoRef, stageRef, position, duration, streamOffset = 0, onSeek, seekDisabled, getSeekPosition, settings, info, reason, stats, subtitles = NO_SUBTITLES, autoplay, navigation, header, children, status, disabled, error, airplay = false, waiting, failure }: {
+export type PlayerStepFocus = "previous" | "next" | "surface";
+
+export function PlayerSurface({ videoRef, stageRef, position, duration, streamOffset = 0, onSeek, seekDisabled, getSeekPosition, settings, info, reason, stats, subtitles = NO_SUBTITLES, autoplay, navigation, navigationPending = false, stepFocusRef, segments = EMPTY_SEGMENTS, seekPreviews = null, header, children, status, disabled, error, airplay = false, waiting, failure }: {
   videoRef: RefObject<HTMLVideoElement | null>;
   /** The element for fullscreen. It stays on the page when the next title replaces this surface. */
   stageRef?: RefObject<HTMLElement | null>;
@@ -91,6 +104,14 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
   autoplay?: { checked: boolean; onChange: (value: boolean) => void };
   /** Previous and next title buttons for series episodes and playlists. */
   navigation?: PlayerNavigation;
+  /** True while adjacent episode/playlist targets are still loading. */
+  navigationPending?: boolean;
+  /** Focus target to restore after stepping to an adjacent episode or playlist item. */
+  stepFocusRef?: RefObject<PlayerStepFocus | null>;
+  /** Intro, recap, and credits segments for the active title. */
+  segments?: readonly MediaSegment[];
+  /** Ready seek-bar trickplay sprite manifest for hover/scrub thumbnails. */
+  seekPreviews?: SeekPreviewState | null;
   /** Back action and title. They sit over the top of the picture and hide with the controls. */
   header?: ReactNode;
   children: ReactNode;
@@ -115,7 +136,11 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
     if (changed && target !== null) onSeek(target, true);
   };
   const controlsRef = useRef<HTMLDivElement>(null);
+  const timelineRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
+  const prevBtnRef = useRef<HTMLButtonElement>(null);
+  const nextBtnRef = useRef<HTMLButtonElement>(null);
+  const playBtnRef = useRef<HTMLButtonElement>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [visible, setVisible] = useState(true);
   const [paused, setPaused] = useState(true);
@@ -123,7 +148,14 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
   const [volume, setVolume] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
   const [panel, setPanel] = useState<"settings" | "subtitles" | "info" | "help" | null>(null);
+  const [dismissedSegments, setDismissedSegments] = useState<ReadonlySet<string>>(() => new Set());
+  const [hoverSeek, setHoverSeek] = useState<{ readonly time: number; readonly fraction: number; readonly width: number } | null>(null);
   const airPlay = useAirPlay(videoRef, airplay);
+
+  const segmentsSignature = segments.map(segmentKey).join("|");
+  useEffect(() => {
+    setDismissedSegments((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [segmentsSignature]);
 
   const showControls = useCallback(() => {
     setVisible(true);
@@ -142,6 +174,7 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
       // Keep the menu inside the picture when the toolbar floats above its lower edge.
       const inset = Number.parseFloat(style.bottom) || 0;
       frame.style.setProperty("--player-panel-height", `${Math.max(0, frame.clientHeight - row.offsetHeight - padding - inset)}px`);
+      frame.style.setProperty("--player-controls-height", `${controls.offsetHeight + inset}px`);
     };
     const observer = new ResizeObserver(measure);
     observer.observe(frame); observer.observe(controls); observer.observe(row);
@@ -280,6 +313,23 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
     onSeek((getSeekPosition?.() ?? video.currentTime + streamOffset) + seconds, true);
   }, [videoRef, seekDisabled, disabled, duration, onSeek, getSeekPosition, streamOffset]);
 
+  const activeSegment = !disabled && !failure && !waiting?.starting && panel === null
+    ? findActiveSegment(segments, draftSeek ?? position, dismissedSegments)
+    : null;
+
+  const skipActiveSegment = useCallback(() => {
+    if (!activeSegment || (seekDisabled ?? disabled)) return;
+    const key = segmentKey(activeSegment);
+    setDismissedSegments((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    const target = duration > 0 ? Math.min(activeSegment.endSec, duration) : activeSegment.endSec;
+    onSeek(target, true);
+    showControls();
+  }, [activeSegment, seekDisabled, disabled, duration, onSeek, showControls]);
+
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     const target = event.target instanceof HTMLElement ? event.target : null;
     if (event.altKey || event.ctrlKey || event.metaKey || target?.isContentEditable) return;
@@ -299,6 +349,7 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
       case "m": event.preventDefault(); toggleMute(); break;
       case "f": event.preventDefault(); toggleFullscreen(); break;
       case "c": if (!subtitles.onToggle || subtitles.disabled) return; event.preventDefault(); subtitles.onToggle(); break;
+      case "s": if (event.shiftKey || event.repeat || !activeSegment) return; event.preventDefault(); skipActiveSegment(); return;
       case "p": if (!event.shiftKey || event.repeat || disabled || !navigation?.previous.onSelect) return; event.preventDefault(); navigation.previous.onSelect(); break;
       case "n": if (!event.shiftKey || event.repeat || disabled || !navigation?.next.onSelect) return; event.preventDefault(); navigation.next.onSelect(); break;
       default: return;
@@ -310,9 +361,77 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  useEffect(() => {
+    const desired = stepFocusRef?.current;
+    if (!desired) return;
+    const container = (stageRef ?? frameRef).current;
+    const active = document.activeElement;
+    // Do not steal focus if the viewer already moved focus outside the player.
+    if (active && active !== document.body && active !== document.documentElement && container && !container.contains(active)) {
+      stepFocusRef.current = null;
+      return;
+    }
+    const focusIfEnabled = (button: HTMLButtonElement | null) => {
+      if (!button || button.disabled) return false;
+      button.focus({ preventScroll: true });
+      return true;
+    };
+    if (navigationPending && (desired === "previous" || desired === "next")) {
+      // Keep focus inside the player immediately while adjacent episodes finish loading.
+      if (!focusIfEnabled(playBtnRef.current)) frameRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (desired === "next") {
+      if (!focusIfEnabled(nextBtnRef.current) && !focusIfEnabled(prevBtnRef.current) && !focusIfEnabled(playBtnRef.current)) {
+        frameRef.current?.focus({ preventScroll: true });
+      }
+    } else if (desired === "previous") {
+      if (!focusIfEnabled(prevBtnRef.current) && !focusIfEnabled(nextBtnRef.current) && !focusIfEnabled(playBtnRef.current)) {
+        frameRef.current?.focus({ preventScroll: true });
+      }
+    } else if (!focusIfEnabled(playBtnRef.current)) {
+      frameRef.current?.focus({ preventScroll: true });
+    }
+    stepFocusRef.current = null;
+  }, [stepFocusRef, stageRef, navigationPending, navigation?.previous.onSelect, navigation?.next.onSelect, disabled]);
+
   const hidden = !visible && !paused && !disabled && panel === null && !failure && !waiting?.starting;
   const skipDisabled = (seekDisabled ?? disabled) || duration <= 0;
-  return <div className="tantalar-player__surface" ref={frameRef} data-idle={hidden}
+  const activeSeekPreview = (() => {
+    if (skipDisabled || !seekPreviews || seekPreviews.manifest.status !== "ready" || seekPreviews.manifest.cues.length === 0) return null;
+    const containerWidth = timelineRef.current?.clientWidth || hoverSeek?.width || 0;
+    const point = draftSeek !== null
+      ? { time: draftSeek, fraction: duration > 0 ? Math.min(1, Math.max(0, draftSeek / duration)) : 0 }
+      : hoverSeek;
+    if (!point) return null;
+    const cue = findSeekPreviewCue(seekPreviews.manifest.cues, point.time);
+    if (!cue) return null;
+    const { manifest, mediaId } = seekPreviews;
+    const displayWidth = containerWidth > 0 && containerWidth < 460 ? 128 : 160;
+    const scale = manifest.tileWidth > 0 ? displayWidth / manifest.tileWidth : 1;
+    const displayHeight = Math.max(1, Math.round(manifest.tileHeight * scale));
+    const bubbleWidth = displayWidth + 10;
+    const left = clampPreviewLeft(point.fraction, containerWidth || bubbleWidth, bubbleWidth, 4);
+    return {
+      time: point.time,
+      left,
+      displayWidth,
+      displayHeight,
+      bgX: Math.round(cue.x * scale),
+      bgY: Math.round(cue.y * scale),
+      sheetWidth: Math.round(manifest.columns * manifest.tileWidth * scale),
+      sheetHeight: Math.round(manifest.rows * manifest.tileHeight * scale),
+      spriteUrl: seekPreviewSpriteUrl(mediaId, cue.spriteIndex),
+    };
+  })();
+  const updateHoverSeek = (clientX: number) => {
+    if (skipDisabled) return;
+    const rect = timelineRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const fraction = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    setHoverSeek({ time: fraction * duration, fraction, width: rect.width });
+  };
+  return <div className="tantalar-player__surface" ref={frameRef} tabIndex={-1} data-idle={hidden}
     onPointerMove={showControls} onPointerDown={showControls} onFocusCapture={showControls}
     onClick={event => {
       // A mouse click on the picture plays or pauses. A tap only shows the controls.
@@ -328,9 +447,50 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
         <IconAirplayvideo aria-hidden="true" />
       </button> : null}
     </div> : null}
+    {activeSegment ? (
+      <div className="tantalar-player__skip-wrap" data-controls-hidden={hidden || undefined}>
+        <button
+          type="button"
+          className="tantalar-player__skip-segment"
+          data-testid="skip-segment-button"
+          data-kind={activeSegment.kind}
+          onClick={skipActiveSegment}
+        >
+          <IconForwardEndFill aria-hidden="true" />
+          <span>{skipSegmentLabel(activeSegment.kind)}</span>
+          <kbd className="tantalar-player__skip-key" aria-hidden="true">S</kbd>
+        </button>
+      </div>
+    ) : null}
     <div className="tantalar-player__controls" ref={controlsRef} role="group" aria-label="Playback controls"
       data-hidden={hidden}>
-      <div className="tantalar-player__timeline">
+      <div
+        className="tantalar-player__timeline"
+        ref={timelineRef}
+        onPointerMove={(event) => updateHoverSeek(event.clientX)}
+        onPointerLeave={() => { if (dragSeekRef.current === null) setHoverSeek(null); }}
+      >
+        {activeSeekPreview ? (
+          <div
+            className="tantalar-player__seek-preview"
+            data-testid="seek-preview-bubble"
+            aria-hidden="true"
+            style={{ left: `${activeSeekPreview.left}px` }}
+          >
+            <div
+              className="tantalar-player__seek-preview-frame"
+              data-testid="seek-preview-frame"
+              style={{
+                width: `${activeSeekPreview.displayWidth}px`,
+                height: `${activeSeekPreview.displayHeight}px`,
+                backgroundImage: `url("${activeSeekPreview.spriteUrl}")`,
+                backgroundPosition: `-${activeSeekPreview.bgX}px -${activeSeekPreview.bgY}px`,
+                backgroundSize: `${activeSeekPreview.sheetWidth}px ${activeSeekPreview.sheetHeight}px`,
+              }}
+            />
+            <span className="tantalar-player__seek-preview-time">{formatTime(activeSeekPreview.time)}</span>
+          </div>
+        ) : null}
         <input type="range" min={0} max={duration || 0} step={0.1} value={Math.min(draftSeek ?? position, duration)}
           style={{ "--seek": `${duration > 0 ? Math.min(100, Math.max(0, ((draftSeek ?? position) / duration) * 100)) : 0}%` } as CSSProperties}
           aria-label="Seek" aria-valuenow={Math.min(draftSeek ?? position, duration)} aria-valuetext={`${formatTime(draftSeek ?? position)} of ${formatTime(duration)}`}
@@ -338,9 +498,12 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
           onPointerDown={event => {
             seekChangedRef.current = false;
             dragSeekRef.current = Number(event.currentTarget.value);
+            updateHoverSeek(event.clientX);
             event.currentTarget.setPointerCapture?.(event.pointerId);
           }}
-          onPointerUp={commitSeek} onPointerCancel={commitSeek} onLostPointerCapture={commitSeek}
+          onPointerUp={() => { commitSeek(); setHoverSeek(null); }}
+          onPointerCancel={() => { commitSeek(); setHoverSeek(null); }}
+          onLostPointerCapture={() => { commitSeek(); setHoverSeek(null); }}
           onKeyDown={event => {
             if (SLIDER_KEYS.has(event.key))
               if (dragSeekRef.current === null) {
@@ -373,7 +536,7 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
           <span role="timer" className="tantalar-player__timer">{formatTime(position)} / {formatTime(duration)}</span>
         </div>
         <div className="tantalar-player__cluster tantalar-player__cluster--center">
-          {navigation ? <button type="button" className="tantalar-player__button tantalar-player__step"
+          {navigation ? <button ref={prevBtnRef} type="button" className="tantalar-player__button tantalar-player__step"
             aria-label={navigation.previous.label} title={navigation.previous.title}
             disabled={disabled || !navigation.previous.onSelect}
             onClick={() => { navigation.previous.onSelect?.(); showControls(); }}>
@@ -382,13 +545,13 @@ export function PlayerSurface({ videoRef, stageRef, position, duration, streamOf
           <button type="button" className="tantalar-player__button tantalar-player__skip" aria-label="Back 10 seconds" disabled={skipDisabled} onClick={() => { skip(-10); showControls(); }}>
             <Icon10ArrowTriangleheadCounterclockwise aria-hidden="true" />
           </button>
-          <button type="button" className="tantalar-player__button tantalar-player__button--primary" aria-label={paused ? "Play" : "Pause"} disabled={disabled} onClick={togglePlay}>
+          <button ref={playBtnRef} type="button" className="tantalar-player__button tantalar-player__button--primary" aria-label={paused ? "Play" : "Pause"} disabled={disabled} onClick={togglePlay}>
             {paused ? <IconPlayFill aria-hidden="true" /> : <IconPauseFill aria-hidden="true" />}
           </button>
           <button type="button" className="tantalar-player__button tantalar-player__skip" aria-label="Forward 10 seconds" disabled={skipDisabled} onClick={() => { skip(10); showControls(); }}>
             <Icon10ArrowTriangleheadClockwise aria-hidden="true" />
           </button>
-          {navigation ? <button type="button" className="tantalar-player__button tantalar-player__step"
+          {navigation ? <button ref={nextBtnRef} type="button" className="tantalar-player__button tantalar-player__step"
             aria-label={navigation.next.label} title={navigation.next.title}
             disabled={disabled || !navigation.next.onSelect}
             onClick={() => { navigation.next.onSelect?.(); showControls(); }}>

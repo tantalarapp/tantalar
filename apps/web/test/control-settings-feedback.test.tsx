@@ -79,6 +79,23 @@ describe("Jellyfin connection panel", () => {
     expect(screen.getByTestId("jellyfin-address").textContent).toBe("http://192.168.1.20:8096");
   });
 
+  it("explains privileged ports below 1024 and refreshes Port for apps when another tab changes it", async () => {
+    const own = (port: number, restartRequired: boolean) => jellyfin({ host: "192.168.1.20", portSetting: { scope: "listener", port, restartRequired } });
+    const read = vi.spyOn(api, "clientListener")
+      .mockResolvedValueOnce(own(8096, false))
+      .mockResolvedValueOnce(own(8199, true));
+    vi.spyOn(api, "setClientPort").mockRejectedValueOnce(new Error("request failed: 400"));
+    render(wrap(<ClientAppsView protocol="jellyfin" />));
+    const field = await screen.findByLabelText("Port for apps") as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "80" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save port" }));
+    expect(await screen.findByText(/Port 80 is reserved by the operating system/)).toBeTruthy();
+
+    window.dispatchEvent(new StorageEvent("storage", { key: "tantalar.client-port.jellyfin", newValue: "8199:1" }));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(field.value).toBe("8199"));
+  });
+
   it("has its own page for Emby apps, with the limit that Emby sets", async () => {
     const status = jellyfin({ host: "192.168.1.20", port: 8097, reportedVersion: "4.10.3.0" });
     const read = vi.spyOn(api, "clientListener").mockResolvedValue(status);
@@ -117,7 +134,7 @@ describe("Jellyfin connection panel", () => {
     render(wrap(<ClientAppsView protocol="jellyfin" />));
     expect((await screen.findByTestId("jellyfin-state")).textContent).toBe("Off");
     expect(screen.queryByTestId("jellyfin-address")).toBeNull();
-    expect(screen.getByText(/To turn the listener on, set/).textContent).toMatch(/jellyfin\.enabled in tantalar\.yaml and restart Tantalar/);
+    expect(screen.getByText(/To turn the listener on, set/).textContent).toMatch(/jellyfin\.enabled to true in tantalar\.yaml and restart Tantalar/);
   });
 });
 
@@ -378,12 +395,12 @@ describe("Plugins", () => {
     ] });
     render(wrap(<PluginsView />));
     const row = await screen.findByTestId(`plugin-${id}`);
-    expect(within(row).getByText("TMDB & TVDB Metadata")).toBeTruthy();
+    expect(within(row).getByText("TMDB Metadata")).toBeTruthy();
     expect(within(row).getByText(id)).toBeTruthy();
     expect(within(row).getByText("Healthy").getAttribute("data-tone")).toBe("success");
     expect(within(screen.getByTestId("plugin-dev.tantalar.plugin.vpn-manager")).getByText("Failed").getAttribute("data-tone")).toBe("error");
     expect(screen.getByText("2 plugins · 1 healthy")).toBeTruthy();
-    fireEvent.click(within(row).getByRole("button", { name: "Details for TMDB & TVDB Metadata" }));
+    fireEvent.click(within(row).getByRole("button", { name: "Details for TMDB Metadata" }));
     const pane = await screen.findByTestId("plugin-details");
     expect(within(pane).getByText(id)).toBeTruthy();
     expect(within(pane).getByRole("button", { name: "Copy ID" })).toBeTruthy();

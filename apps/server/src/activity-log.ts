@@ -196,10 +196,49 @@ export async function readActivity(db: Kysely<Db>, query: Query, now = Date.now(
   const ids = (source: Source) => picked.filter(row => row.source === source).map(row => row.id);
   const entries = new Map<string, ActivityEntry>();
   if (ids("audit").length) {
-    for (const row of await db.selectFrom("audit_log").selectAll().select(jsonText("detail")).where("id", "in", ids("audit")).execute()) {
+    const auditRows = await db.selectFrom("audit_log").selectAll().select(jsonText("detail")).where("id", "in", ids("audit")).execute();
+    const userIds = [...new Set(auditRows.map(row => row.actorUserId).filter((id): id is string => typeof id === "string" && id.length > 0))];
+    const usernames = [...new Set(auditRows.map(row => row.actorUsername).filter((name): name is string => typeof name === "string" && name.length > 0))];
+    const currentById = new Map<string, string>();
+    const currentByName = new Map<string, string>();
+    if (userIds.length || usernames.length) {
+      const users = await db.selectFrom("users").select(["id", "username"])
+        .where(eb => eb.or([
+          ...(userIds.length ? [eb("id", "in", userIds)] : []),
+          ...(usernames.length ? [eb("username", "in", usernames)] : []),
+        ]))
+        .execute();
+      for (const user of users) {
+        currentById.set(user.id, user.username);
+        currentByName.set(user.username, user.id);
+      }
+    }
+    const formatActor = (row: { actorUserId: string | null; actorUsername: string | null }): string => {
+      const recorded = row.actorUsername ?? "system";
+      if (!row.actorUserId || !row.actorUsername) return recorded;
+      const currentName = currentById.get(row.actorUserId);
+      const shortId = row.actorUserId.slice(-6);
+      if (currentName && currentName !== row.actorUsername) {
+        return `${recorded} (now ${currentName}, #${shortId})`;
+      }
+      const holder = currentByName.get(row.actorUsername);
+      if (holder && holder !== row.actorUserId) {
+        return `${recorded} (former account #${shortId})`;
+      }
+      return recorded;
+    };
+    for (const row of auditRows) {
+      const detail = parseObject(row.detail);
+      if (row.actorUserId && detail["actorUserId"] === undefined) {
+        detail["actorUserId"] = row.actorUserId;
+        const currentName = currentById.get(row.actorUserId);
+        if (currentName && row.actorUsername && currentName !== row.actorUsername) {
+          detail["actorCurrentUsername"] = currentName;
+        }
+      }
       entries.set(`audit:${row.id}`, {
         id: `audit:${row.id}`, category: classifyActivity(row.action), source: "Audit", occurredAt: row.occurredAt,
-        actor: row.actorUsername ?? "system", action: row.action, target: `${row.targetType}:${row.targetId}`, detail: parseObject(row.detail),
+        actor: formatActor(row), action: row.action, target: `${row.targetType}:${row.targetId}`, detail,
       });
     }
   }

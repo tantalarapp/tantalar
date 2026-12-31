@@ -86,13 +86,25 @@ describe("installed extension actions", () => {
     const action = vi.spyOn(api, "pluginAction").mockResolvedValue({});
     render(wrap(<PluginsView />)); await openMore("Demo plugin"); fireEvent.click(await screen.findByRole("menuitem", { name: "Uninstall" }));
     const dialog = await screen.findByRole("dialog", { name: `Uninstall ${plugin.manifest.id}?` });
+    expect(within(dialog).getByText(/Stored plugin settings and data remain in the database\./)).toBeTruthy();
     expect(within(dialog).getByText("Stopping this module also affects: consumer.")).toBeTruthy(); expect(action).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "Confirm uninstall" }));
     await waitFor(() => expect(action).toHaveBeenCalledWith(plugin.manifest.id, "uninstall", true));
   });
-  it("rolls back to the previous installation", async () => {
-    vi.spyOn(api, "plugins").mockResolvedValue({ plugins: [plugin] }); const action = vi.spyOn(api, "pluginAction").mockResolvedValue({});
+  it("asks for confirmation before rolling back to the previous installation", async () => {
+    vi.spyOn(api, "plugins").mockResolvedValue({ plugins: [plugin] });
+    vi.spyOn(api, "pluginDetail").mockResolvedValue({ manifest: { ...plugin.manifest, requires: [] }, state: "healthy", restartCount: 0, requiredBy: [], serviceImpact: null });
+    const action = vi.spyOn(api, "pluginAction").mockResolvedValue({});
     render(wrap(<PluginsView />)); await openMore("Demo plugin"); fireEvent.click(await screen.findByRole("menuitem", { name: "Roll back" }));
+    const dialog = await screen.findByRole("dialog", { name: "Roll back Demo plugin?" });
+    expect(within(dialog).getByText(/replaces version 2\.0\.0 with 1\.0\.0/)).toBeTruthy();
+    expect(action).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(action).not.toHaveBeenCalled();
+    await openMore("Demo plugin"); fireEvent.click(await screen.findByRole("menuitem", { name: "Roll back" }));
+    const confirmDialog = await screen.findByRole("dialog", { name: "Roll back Demo plugin?" });
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: "Roll back plugin" }));
     await waitFor(() => expect(action).toHaveBeenCalledWith(plugin.manifest.id, "rollback", false));
   });
 });

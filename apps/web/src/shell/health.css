@@ -90,7 +90,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--tantalar-color-primary, #4d8df6);
+  color: var(--tantalar-color-primary, #c4f000);
   cursor: pointer;
   font: inherit;
   font-size: 0.82rem;
@@ -103,7 +103,7 @@
 .overview-link:active { transform: scale(0.96); }
 
 .overview-link:focus-visible {
-  outline: 2px solid var(--tantalar-color-primary, #4d8df6);
+  outline: 2px solid var(--tantalar-color-primary, #c4f000);
   outline-offset: 2px;
 }
 
@@ -297,11 +297,11 @@
   border-radius: 1px;
 }
 
-.desk-lamp--live { background: var(--tantalar-color-primary, #4d8df6); }
-.desk-lamp--healthy { background: var(--tantalar-color-success, #46a758); }
-.desk-lamp--degraded { background: var(--tantalar-color-warning, #f5a524); }
-.desk-lamp--blocked { background: var(--tantalar-color-danger, #e5484d); }
-.desk-lamp--unavailable { box-shadow: inset 0 0 0 1.5px var(--tantalar-color-text-dimmed, #9aa0b4); }
+.desk-lamp--live { background: var(--tantalar-color-primary, #c4f000); }
+.desk-lamp--healthy { background: var(--tantalar-color-success, #4fd394); }
+.desk-lamp--degraded { background: var(--tantalar-color-warning, #ffb547); }
+.desk-lamp--blocked { background: var(--tantalar-color-danger, #ff6f6a); }
+.desk-lamp--unavailable { box-shadow: inset 0 0 0 1.5px var(--tantalar-color-text-dimmed, #a3a8b3); }
 
 /* Empty library */
 .desk-empty { display: grid; justify-items: start; gap: 0.5rem; max-width: 34rem; padding-block: 0.25rem; }
@@ -358,10 +358,10 @@
   content: "";
 }
 
-.health-status--healthy { color: var(--tantalar-color-success, #46a758); }
-.health-status--degraded { color: var(--tantalar-color-warning, #f5a524); }
-.health-status--blocked { color: var(--tantalar-color-danger, #e5484d); }
-.health-status--unavailable { color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.health-status--healthy { color: var(--tantalar-color-success, #4fd394); }
+.health-status--degraded { color: var(--tantalar-color-warning, #ffb547); }
+.health-status--blocked { color: var(--tantalar-color-danger, #ff6f6a); }
+.health-status--unavailable { color: var(--tantalar-color-text-dimmed, #a3a8b3); }
 
 .health-section-heading {
   display: flex;
@@ -382,7 +382,7 @@
   min-height: 2rem;
   border: 0;
   background: transparent;
-  color: var(--tantalar-color-primary, #4d8df6);
+  color: var(--tantalar-color-primary, #c4f000);
   cursor: pointer;
   font: inherit;
   font-weight: 600;
@@ -399,7 +399,7 @@
 .health-section-heading button:focus-visible,
 .health-table__action :is(button, a):focus-visible,
 .health-reveal:focus-visible {
-  outline: 2px solid var(--tantalar-color-primary, #4d8df6);
+  outline: 2px solid var(--tantalar-color-primary, #c4f000);
   outline-offset: 3px;
 }
 
@@ -435,7 +435,7 @@
 .health-toolbar__state small::before { margin-right: 0.5rem; content: "·"; }
 .health-toolbar__state small { overflow: hidden; color: var(--tantalar-color-text-dimmed); text-overflow: ellipsis; white-space: nowrap; }
 .health-toolbar__actions { display: flex; flex-shrink: 0; align-items: center; gap: 0.5rem; }
-.health-problems h3:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 3px; }
+.health-problems h3:focus-visible { outline: 2px solid var(--tantalar-color-primary, #c4f000); outline-offset: 3px; }
 
 .health-groups { display: grid; gap: 1.35rem; }
 
@@ -502,7 +502,7 @@
 .health-table__value { display: flex; justify-content: flex-end; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .health-table__value .health-status { width: auto; }
 .health-table__value > span:not(.health-status) { font-weight: 600; }
-.health-table__value [data-tone="blocked"] { color: var(--tantalar-color-danger, #e5484d); }
+.health-table__value [data-tone="blocked"] { color: var(--tantalar-color-danger, #ff6f6a); }
 .health-table__value [data-tone="degraded"] { color: var(--tantalar-color-warning); }
 .health-table__value [data-tone="unavailable"] { color: var(--tantalar-color-text-dimmed); }
 
@@ -516,7 +516,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--tantalar-color-primary, #4d8df6);
+  color: var(--tantalar-color-primary, #c4f000);
   cursor: pointer;
   font: inherit;
   font-weight: 600;
@@ -535,7 +535,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--tantalar-color-primary, #4d8df6);
+  color: var(--tantalar-color-primary, #c4f000);
   cursor: pointer;
   font: inherit;
   font-size: 0.78rem;

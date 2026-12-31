@@ -46,9 +46,9 @@
 
 .tantalar-poster-actions__favourite {
   position: absolute; top: 8px; left: 8px; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; cursor: pointer;
-  border: 1px solid color-mix(in srgb, var(--tantalar-color-media-text, #eef0f6) 16%, transparent); border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--tantalar-color-media-text, #f2f4ee) 16%, transparent); border-radius: 50%;
   background: color-mix(in srgb, var(--tantalar-color-media-overlay, #10121a) max(72%, var(--media-glass-fill, 72%)), transparent);
-  color: var(--tantalar-color-media-text, #eef0f6);
+  color: var(--tantalar-color-media-text, #f2f4ee);
   -webkit-backdrop-filter: var(--media-glass-filter, none); backdrop-filter: var(--media-glass-filter, none);
   transition: opacity 150ms ease, background-color 150ms ease, transform 150ms var(--tantalar-media-ease, ease-out);
 }
@@ -68,7 +68,7 @@
 [aria-pressed="true"] > .tantalar-poster-actions__heart svg:last-child { opacity: 1; transform: none; filter: none; }
 
 .tantalar-poster-actions__play:focus-visible,
-.tantalar-poster-actions__favourite:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 2px; }
+.tantalar-poster-actions__favourite:focus-visible { outline: 2px solid var(--tantalar-color-primary, #c4f000); outline-offset: 2px; }
 
 /* ---- When the controls show ----------------------------------------------------- */
 

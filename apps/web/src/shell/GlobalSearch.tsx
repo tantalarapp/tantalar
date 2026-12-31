@@ -80,11 +80,49 @@ function titleRank(title: string, query: string): number {
   return 3;
 }
 
+function foldSearchText(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/['`\u2019]/g, "")
+    .toLocaleLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+/** True when text directly matches the query without typo fallback. */
+function directMatch(value: string | number | null | undefined, query: string): boolean {
+  if (value == null) return false;
+  const wanted = query.toLocaleLowerCase().trim();
+  if (!wanted) return true;
+  const text = String(value).toLocaleLowerCase();
+  if (text.includes(wanted)) return true;
+  const folded = foldSearchText(wanted);
+  if (!folded) return false;
+  const end = foldSearchText(`${wanted}x`).endsWith(" x") ? " " : "";
+  return ` ${foldSearchText(text)} `.includes(` ${folded}${end}`);
+}
+
+function managedMatchesDirectly(item: ManagedMediaItem, query: string): boolean {
+  return directMatch(item.title, query)
+    || directMatch(item.year, query)
+    || (item.tags?.some(tag => directMatch(tag, query)) ?? false);
+}
+
+function catalogMatchesDirectly(file: CatalogItem, query: string): boolean {
+  return directMatch(file.title, query)
+    || directMatch(fileTitle(file.path), query)
+    || directMatch(file.path, query)
+    || directMatch(file.itemKey, query);
+}
+
 /**
  * Join managed titles and scanned catalog files into one list of local titles.
  * A file of a managed title marks that title as in the library.
+ * When managed titles already have a direct match for `query`, scanned-file typo
+ * fallback matches are excluded so an exact managed match is not diluted.
  */
-export function localTitles(managed: readonly ManagedMediaItem[], catalog: readonly CatalogItem[]): LocalTitle[] {
+export function localTitles(managed: readonly ManagedMediaItem[], catalog: readonly CatalogItem[], query = ""): LocalTitle[] {
   const byKey = new Map<string, LocalTitle>();
   for (const item of managed) {
     byKey.set(item.id, {
@@ -100,6 +138,7 @@ export function localTitles(managed: readonly ManagedMediaItem[], catalog: reado
       identified: true,
     });
   }
+  const hasDirectManagedMatch = query.trim().length > 0 && managed.some(item => managedMatchesDirectly(item, query));
   for (const file of catalog) {
     const key = catalogTitleKey(file.itemKey);
     const current = byKey.get(key);
@@ -107,6 +146,7 @@ export function localTitles(managed: readonly ManagedMediaItem[], catalog: reado
       if (current.status !== "in-library") byKey.set(key, { ...current, status: "in-library" });
       continue;
     }
+    if (hasDirectManagedMatch && !catalogMatchesDirectly(file, query)) continue;
     const identified = !file.itemKey.startsWith("existing:") && !!file.title;
     const kind = (file as CatalogItem & { kind?: "movie" | "series" }).kind;
     byKey.set(key, {
@@ -275,8 +315,8 @@ export function GlobalSearch({
   const managedItems = managed.data?.items;
   const catalogItems = catalog.data?.items;
   const libraryItems = useMemo(
-    () => localCurrent && query.length >= LOCAL_MIN_CHARS ? localTitles(managedItems ?? [], catalogItems ?? []) : [],
-    [localCurrent, query.length, managedItems, catalogItems],
+    () => localCurrent && query.length >= LOCAL_MIN_CHARS ? localTitles(managedItems ?? [], catalogItems ?? [], query) : [],
+    [localCurrent, query, managedItems, catalogItems],
   );
   const libraryFailed = managed.isError || catalog.isError;
   const libraryFetching = managed.isFetching || catalog.isFetching;

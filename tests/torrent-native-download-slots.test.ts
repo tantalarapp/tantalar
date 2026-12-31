@@ -287,21 +287,34 @@ describe("torrent-native download settings", () => {
     await expect(add("TooLarge")).rejects.toThrow(/exceeds quota 1024/);
   });
 
-  it("saves one speed limit for all peers, loads it after a restart, and 0 removes it", async () => {
-    const peers = (bytesPerSecond: number) => ({ providers: [{ id: "peers", name: "Torrent peers", bytesPerSecond }] });
-    const limit = 3 * 1024 * 1024;
+  it("saves download and upload speed limits, loads them after a restart, and 0 removes them", async () => {
+    const limits = (download: number, upload: number) => ({
+      providers: [
+        { id: "peers", name: "Torrent peers", bytesPerSecond: download },
+        { id: "peers-upload", name: "Torrent upload", bytesPerSecond: upload },
+      ],
+    });
+    const downloadLimit = 3 * 1024 * 1024;
+    const uploadLimit = 512 * 1024;
     await mount();
-    await expect(client("speed-limits")).resolves.toEqual(peers(0));
-    await expect(client("set-speed-limit", { id: "peers", bytesPerSecond: limit })).resolves.toEqual(peers(limit));
-    for (const bad of [{ id: "other", bytesPerSecond: limit }, { id: "peers", bytesPerSecond: 1 }, { id: "peers", bytesPerSecond: null }]) {
+    await expect(client("speed-limits")).resolves.toEqual(limits(0, 0));
+    await expect(client("set-speed-limit", { id: "peers", bytesPerSecond: downloadLimit })).resolves.toEqual(limits(downloadLimit, 0));
+    await expect(client("set-speed-limit", { id: "peers-upload", bytesPerSecond: uploadLimit })).resolves.toEqual(limits(downloadLimit, uploadLimit));
+    for (const bad of [
+      { id: "other", bytesPerSecond: downloadLimit },
+      { id: "peers", bytesPerSecond: 1 },
+      { id: "peers-upload", bytesPerSecond: 1 },
+      { id: "peers-upload", bytesPerSecond: null },
+    ]) {
       await expect(client("set-speed-limit", bad)).rejects.toThrow();
     }
     // Separate documents: an older version refuses download settings with an unknown field.
     expect(docs.has("download-settings")).toBe(false);
     await unmount();
     await mount();
-    await expect(client("speed-limits")).resolves.toEqual(peers(limit));
-    await expect(client("set-speed-limit", { id: "peers", bytesPerSecond: 0 })).resolves.toEqual(peers(0));
+    await expect(client("speed-limits")).resolves.toEqual(limits(downloadLimit, uploadLimit));
+    await expect(client("set-speed-limit", { id: "peers", bytesPerSecond: 0 })).resolves.toEqual(limits(0, uploadLimit));
+    await expect(client("set-speed-limit", { id: "peers-upload", bytesPerSecond: 0 })).resolves.toEqual(limits(0, 0));
   });
 
   it("changes the live WebTorrent connection cap without a new client", async () => {

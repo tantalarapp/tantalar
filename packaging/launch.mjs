@@ -25,7 +25,7 @@ const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const { version } = JSON.parse(readFileSync(join(appRoot, "package.json"), "utf8"));
 const forApp = process.env.TANTALAR_APP === "1";
 const SIDECARS = ["", "-wal", "-shm", "-journal"];
-const GO_BACK = "https://github.com/tantalarapp/tantalar/blob/main/docs/deploy.md#go-back-to-the-version-before";
+const GO_BACK = "https://docs.tantalar.app/install/update/#if-the-new-version-does-not-work";
 
 function status(event, text) {
   if (forApp) process.stdout.write(`@tantalar ${JSON.stringify(event)}\n`);
@@ -113,18 +113,37 @@ export function protectDatabase(home, database, current) {
 }
 
 /**
- * What to do when the first start after "Update now" fails. There is no page then
- * that could say it. The server deletes started.json when it starts.
+ * What to do when the first start after an update fails. There is no page then
+ * that could say it. Reads updates/started.json for in-app updates, and falls
+ * back to installed-version (or the previous version read before protectDatabase
+ * updated it) for install-command and downloaded-app updates.
  */
-export function goBackHint(home, current) {
+export function goBackHint(home, current, previousVersion = null) {
+  let from = null;
   try {
-    const { from, to } = JSON.parse(readFileSync(join(home, "updates", "started.json"), "utf8"));
-    if (to !== current) return "";
-    return `\nThis was the first start after the update from Tantalar ${from}. To go back to ${from}: ${GO_BACK}`;
+    const started = JSON.parse(readFileSync(join(home, "updates", "started.json"), "utf8"));
+    if (started?.to === current && typeof started?.from === "string" && started.from.trim()) {
+      from = started.from.trim();
+    }
   } catch {
-    return "";
+    // Not started by the in-app updater; check installed-version below.
   }
+  if (!from) {
+    try {
+      const marker = readFileSync(join(home, "installed-version"), "utf8").trim();
+      if (marker && marker !== current) from = marker;
+    } catch {
+      // Fresh installation without an installed-version marker.
+    }
+  }
+  if (!from && typeof previousVersion === "string" && previousVersion.trim() && previousVersion.trim() !== current) {
+    from = previousVersion.trim();
+  }
+  if (!from) return "";
+  return `\nThis was the first start after the update from Tantalar ${from}. To go back to ${from}: ${GO_BACK}`;
 }
+
+let previousInstalledVersion = null;
 
 const isRunning = (url) => fetch(`${url}/healthz`, { signal: AbortSignal.timeout(3_000) }).then((response) => response.ok, () => false);
 
@@ -162,6 +181,12 @@ async function main(command) {
   });
   if (command === "prepare") return 0;
 
+  const installedMarker = join(home, "installed-version");
+  if (existsSync(installedMarker)) {
+    const recorded = readFileSync(installedMarker, "utf8").trim();
+    if (recorded && recorded !== version) previousInstalledVersion = recorded;
+  }
+
   if ((settings.database?.dialect ?? "sqlite") === "sqlite") {
     protectDatabase(home, resolve(appRoot, settings.database?.sqlite?.path ?? join(data, "tantalar.db")), version);
   }
@@ -196,7 +221,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   } catch (error) {
     const message = error?.code === "EADDRINUSE"
       ? `Another program uses port ${error.port}. Close it, or change "port" in the Tantalar settings file.`
-      : `${error?.message ?? String(error)}${goBackHint(homeFolder(), version)}`;
+      : `${error?.message ?? String(error)}${goBackHint(homeFolder(), version, previousInstalledVersion)}`;
     status({ status: "error", message });
     if (!forApp) process.stderr.write(`Tantalar could not start: ${message}\n`);
     process.exit(1);

@@ -96,11 +96,42 @@ describe("HTTP auth boundaries", () => {
     const csrfCookie = setCookie.find((c) => c.startsWith("tantalar_csrf="));
     expect(sessionCookie).toMatch(/HttpOnly/i);
     expect(sessionCookie).toMatch(/SameSite=Lax/i);
+    expect(sessionCookie).not.toMatch(/;\s*Secure\b/i);
     expect(sessionCookie).not.toMatch(/Max-Age=/i);
     expect(sessionCookie).not.toMatch(/Expires=/i);
+    expect(csrfCookie).not.toMatch(/;\s*Secure\b/i);
     expect(csrfCookie).not.toMatch(/Max-Age=/i);
     expect(csrfCookie).not.toMatch(/Expires=/i);
     csrfTokenRef.current = ((await res.json()) as { csrfToken: string }).csrfToken;
+  });
+
+  it("sets Secure on session and CSRF cookies behind an HTTPS reverse proxy and on logout", async () => {
+    for (const proxyHeaders of [
+      { "x-forwarded-proto": "https" },
+      { forwarded: "for=198.51.100.7;proto=https" },
+    ]) {
+      const login = await fetch(`${address}/api/v1/auth/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...proxyHeaders },
+        body: JSON.stringify({ username: "admin", password: "password-admin-1" }),
+      });
+      expect(login.status).toBe(200);
+      const setCookie = login.headers.getSetCookie?.() ?? [];
+      const sessionCookie = setCookie.find((c) => c.startsWith("tantalar_session="));
+      const csrfCookie = setCookie.find((c) => c.startsWith("tantalar_csrf="));
+      expect(sessionCookie).toMatch(/;\s*Secure\b/i);
+      expect(csrfCookie).toMatch(/;\s*Secure\b/i);
+      const cookies = setCookie.map((c) => c.split(";")[0]).join("; ");
+      const { csrfToken } = (await login.json()) as { csrfToken: string };
+      const logout = await fetch(`${address}/api/v1/auth/logout`, {
+        method: "POST",
+        headers: { ...proxyHeaders, cookie: cookies, "x-csrf-token": csrfToken },
+      });
+      expect(logout.status).toBe(200);
+      const cleared = logout.headers.getSetCookie?.() ?? [];
+      expect(cleared.find((c) => c.startsWith("tantalar_session="))).toMatch(/;\s*Secure\b/i);
+      expect(cleared.find((c) => c.startsWith("tantalar_csrf="))).toMatch(/;\s*Secure\b/i);
+    }
   });
 
   it("login with rememberMe sets persistent session and CSRF cookies and logout clears them with Path=/", async () => {

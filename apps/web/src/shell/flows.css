@@ -176,6 +176,18 @@
   outline: 2px solid var(--tantalar-color-primary);
   background: var(--tantalar-color-surface);
 }
+.flow-sample-field {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(var(--tantalar-space-unit) * 2);
+}
+.flow-sample-label {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--tantalar-color-text-dimmed);
+  white-space: nowrap;
+}
 .flow-sample { width: 184px; max-width: 100%; }
 .flow-event-id { flex: 1 1 280px; max-width: 100%; }
 .flow-dirty-dot {

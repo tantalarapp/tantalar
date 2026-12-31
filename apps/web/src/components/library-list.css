@@ -5,7 +5,7 @@
   list-style: none;
   margin: 0;
   padding: 0;
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-library-list__row {
@@ -18,7 +18,7 @@
 }
 
 .tantalar-library-list__row + .tantalar-library-list__row {
-  border-top: 1px solid var(--tantalar-color-border, #2c3143);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-library-list__main {
@@ -40,7 +40,7 @@
   font-family: var(--mantine-font-family-monospace);
   font-size: 0.8125rem;
   line-height: 1.4;
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   overflow-wrap: anywhere;
 }
 
@@ -58,7 +58,7 @@
   gap: calc(var(--library-list-unit) * 1.5);
   font-size: 0.875rem;
   line-height: 1.45;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
 }
 
 .tantalar-library-list__access svg {
@@ -74,7 +74,7 @@
 
 /* Yellow text fails contrast on a light surface, so only the icon carries the warning colour. */
 .tantalar-library-list__access[data-tone="warning"] {
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-library-list__access[data-tone="warning"] svg {
@@ -94,7 +94,7 @@
 
 /* Quiet row actions use the primary text colour, so they keep 4.5:1 contrast in light mode. */
 .tantalar-library-list__actions .tantalar-library-list__action:not(:disabled, [data-disabled]) {
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-library-list__actions .tantalar-library-list__remove:not(:disabled, [data-disabled]) {

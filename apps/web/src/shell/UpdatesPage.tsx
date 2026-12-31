@@ -6,15 +6,17 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, CopyButton, Skeleton, Switch, Text } from "@mantine/core";
-import { IconCheckmarkCircle, IconExclamationmarkTriangle, IconXmark, IconXmarkCircle } from "symbols-react";
+import { IconCheckmark, IconCheckmarkCircle, IconExclamationmarkTriangle, IconSquareOnSquare, IconXmark, IconXmarkCircle } from "symbols-react";
 import type { AvailableUpdate, InstallHistoryEntry, ReleaseHistoryEntry, ReleaseNotes, UpdateHistory, UpdateStatus } from "@tantalar/contracts";
 import { api } from "../api";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Disclosure } from "../components/Disclosure";
+import { SegmentedButtonGroup } from "../components/SegmentedSwitch";
 import { formatDateTime, formatShortDate } from "../date";
 import { show } from "../notifications";
 import {
+  BACKUPS_HREF,
   GO_BACK_HREF,
   GUIDE_HREF,
   NO_ANSWER,
@@ -23,15 +25,21 @@ import {
   UPDATES_HREF,
   UPDATES_KEY,
   consumeCompletedUpdate,
+  dockerUpdateSteps,
   formatUpdateElapsed,
   installMethodLabel,
   interruptions,
+  kubernetesUpdateSteps,
   splitPoint,
   summarizeUpdateProgress,
+  unraidUpdateSteps,
+  updateGuideFor,
   updateTargetLabel,
   useUpdates,
   useUpdateWatch,
+  type Command,
   type CompletedUpdateNotice,
+  type DockerUpdateMode,
 } from "./updates-model";
 import "./settings-panels.css";
 import "./updates.css";
@@ -136,9 +144,9 @@ export function UpdatesPage({ onUpdated = () => window.location.reload() }: { on
             checking={busy === "check"}
             onCheck={() => void check()}
           />
-          {available ? <Changes notes={available.notes} heading="What changes" /> : null}
           {nightly ? null : (
             <ReleaseHistory
+              available={available}
               releases={history.data?.releases}
               installed={status.current.version}
               checked={status.check.lastCheckedAt !== null}
@@ -148,31 +156,18 @@ export function UpdatesPage({ onUpdated = () => window.location.reload() }: { on
           )}
         </div>
 
-        <aside className="updates-aside" aria-label="Update details and settings">
-          <EnvironmentPanel status={status} nightly={nightly} />
-          {nightly ? null : (
-            <section className="updates-card" aria-labelledby="updates-daily-heading">
-              <div className="updates-toggle">
-                <div className="updates-toggle__copy">
-                  <h2 id="updates-daily-heading">Check for updates every day</h2>
-                  <p className="updates-help" id="updates-daily-help">
-                    Tantalar reads one public file from GitHub. It sends no information about you or your library. Nothing installs by itself.
-                  </p>
-                </div>
-                <Switch
-                  aria-label="Check for updates every day"
-                  aria-describedby="updates-daily-help"
-                  checked={status.check.enabled}
-                  disabled={busy === "settings"}
-                  onChange={(event) => {
-                    const enabled = event.currentTarget.checked;
-                    void run("settings", () => api.setUpdateCheck(enabled), () => enabled ? "Tantalar checks for updates every day." : "The daily check is off.");
-                  }}
-                />
-              </div>
-            </section>
-          )}
-          {history.data?.installs.length ? <InstallHistory installs={history.data.installs} /> : null}
+        <aside className="updates-aside" aria-label="Update settings and history">
+          <UpdateSettingsPanel
+            status={status}
+            nightly={nightly}
+            disabled={busy === "settings"}
+            onToggle={(enabled) => {
+              void run("settings", () => api.setUpdateCheck(enabled), () => enabled ? "Tantalar checks for updates every day." : "The daily check is off.");
+            }}
+          />
+          {history.data?.installs.length ? (
+            <InstallHistory installs={history.data.installs} currentVersion={status.current.version} />
+          ) : null}
         </aside>
       </div>
     </div>
@@ -221,10 +216,13 @@ function StatusHero({
         <div className="updates-hero__section">
           <div className="updates-version-strip">
             <span className="updates-version-strip__label">Installed</span>
-            <strong className="updates-version-strip__value"><VersionName label={current.label} version={current.version} /></strong>
+            <span className="updates-version-row">
+              <strong className="updates-version-strip__value"><VersionName label={current.label} version={current.version} /></strong>
+              <VersionTagCopy kind="installed" version={current.version} />
+            </span>
           </div>
           <p className="updates-help">
-            Tantalar does not check for newer nightly builds. To get one, download the nightly image again. The steps are in the <Link href={GUIDE_HREF}>install guide</Link>.
+            Tantalar does not check for newer nightly builds. To get one, download the nightly image again. The steps are in the <Link href={GUIDE_HREF}>update guide</Link>.
           </p>
         </div>
       ) : available ? (
@@ -233,12 +231,18 @@ function StatusHero({
             <div className="updates-transition" aria-label="Version change">
               <div className="updates-transition__item">
                 <span className="updates-transition__label">Installed</span>
-                <span className="updates-transition__value"><VersionName label={current.label} version={current.version} /></span>
+                <span className="updates-version-row">
+                  <span className="updates-transition__value"><VersionName label={current.label} version={current.version} /></span>
+                  <VersionTagCopy kind="installed" version={current.version} />
+                </span>
               </div>
               <span className="updates-transition__arrow" aria-hidden="true">→</span>
               <div className="updates-transition__item">
                 <span className="updates-transition__label">Available</span>
-                <strong className="updates-transition__value updates-transition__value--next"><VersionName label={available.label} version={available.version} /></strong>
+                <span className="updates-version-row">
+                  <strong className="updates-transition__value updates-transition__value--next"><VersionName label={available.label} version={available.version} /></strong>
+                  <VersionTagCopy kind="available" version={available.version} />
+                </span>
               </div>
             </div>
             <p className="updates-meta-line">
@@ -260,7 +264,10 @@ function StatusHero({
         <div className="updates-hero__section">
           <div className="updates-version-strip">
             <span className="updates-version-strip__label">Installed version</span>
-            <strong className="updates-version-strip__value"><VersionName label={current.label} version={current.version} /></strong>
+            <span className="updates-version-row">
+              <strong className="updates-version-strip__value"><VersionName label={current.label} version={current.version} /></strong>
+              <VersionTagCopy kind="installed" version={current.version} />
+            </span>
           </div>
           {check.error ? (
             <p className="updates-inline-note" role="status">
@@ -312,22 +319,77 @@ function LastFailureBanner({
   );
 }
 
-function EnvironmentPanel({ status, nightly }: { status: UpdateStatus; nightly: boolean }) {
+function VersionTagCopy({ kind, version }: { kind: "installed" | "available"; version: string }) {
+  return (
+    <CopyButton value={version}>
+      {({ copied, copy }) => (
+        <button
+          type="button"
+          className="updates-version-copy"
+          data-copied={copied || undefined}
+          aria-label={`Copy ${kind} version tag ${version}`}
+          title={copied ? `Copied ${version}` : `Copy ${version}`}
+          onClick={copy}
+        >
+          {copied ? <IconCheckmark aria-hidden="true" /> : <IconSquareOnSquare aria-hidden="true" />}
+        </button>
+      )}
+    </CopyButton>
+  );
+}
+
+function UpdateSettingsPanel({
+  status,
+  nightly,
+  disabled,
+  onToggle,
+}: {
+  status: UpdateStatus;
+  nightly: boolean;
+  disabled: boolean;
+  onToggle: (enabled: boolean) => void;
+}) {
   const { available, check } = status;
   const dockerManaged = available?.dockerManaged ?? (status.install === "docker" && available?.installBlocked === null);
+  const method = installMethodLabel(status.install, dockerManaged);
+
+  if (nightly) {
+    return (
+      <section className="updates-card" aria-label="Install method">
+        <dl className="updates-meta-footer updates-meta-footer--solo">
+          <div className="updates-meta-footer__row">
+            <dt>Install method</dt>
+            <dd>{method}</dd>
+          </div>
+        </dl>
+      </section>
+    );
+  }
 
   return (
-    <section className="updates-card" aria-labelledby="updates-env-heading">
-      <div className="updates-card__head">
-        <h2 id="updates-env-heading">This installation</h2>
-      </div>
-      <dl className="updates-facts">
-        <div className="updates-fact">
-          <dt>Install method</dt>
-          <dd>{installMethodLabel(status.install, dockerManaged)}</dd>
+    <section className="updates-card" aria-labelledby="updates-daily-heading">
+      <div className="updates-toggle">
+        <div className="updates-toggle__copy">
+          <h2 id="updates-daily-heading">Check for updates every day</h2>
+          <p className="updates-help" id="updates-daily-help">
+            Tantalar reads one public file from GitHub. It sends no information about you or your library. Nothing installs by itself.
+          </p>
         </div>
-        {!nightly && check.lastCheckedAt ? (
-          <div className="updates-fact">
+        <Switch
+          aria-label="Check for updates every day"
+          aria-describedby="updates-daily-help"
+          checked={check.enabled}
+          disabled={disabled}
+          onChange={(event) => onToggle(event.currentTarget.checked)}
+        />
+      </div>
+      <dl className="updates-meta-footer">
+        <div className="updates-meta-footer__row">
+          <dt>Install method</dt>
+          <dd>{method}</dd>
+        </div>
+        {check.lastCheckedAt ? (
+          <div className="updates-meta-footer__row">
             <dt>{check.error ? "Last complete check" : "Last check"}</dt>
             <dd className="updates-number">{formatDateTime(check.lastCheckedAt)}</dd>
           </div>
@@ -337,12 +399,38 @@ function EnvironmentPanel({ status, nightly }: { status: UpdateStatus; nightly: 
   );
 }
 
+const DOCKER_MODE_OPTIONS: ReadonlyArray<{ readonly value: DockerUpdateMode; readonly label: string; readonly content: string }> = [
+  { value: "compose", label: "Docker Compose", content: "Docker Compose" },
+  { value: "run", label: "docker run", content: "docker run" },
+];
+
+function CommandSteps({ steps }: { steps: readonly Command[] }) {
+  if (steps.length === 0) return null;
+  return (
+    <ol className="updates-steps" data-single={steps.length === 1 || undefined}>
+      {steps.map(({ text, command }, index) => (
+        <li key={command ?? `${index}-${text}`}>
+          <span>{text}</span>
+          {command ? (
+            <span className="updates-command">
+              <code tabIndex={0}>{command}</code>
+              <CopyButton value={command}>
+                {({ copied, copy }) => <Button variant="default" size="xs" className="updates-command__copy" onClick={copy}>{copied ? "Copied" : "Copy"}</Button>}
+              </CopyButton>
+            </span>
+          ) : null}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function InstallSection({ status, available }: { status: UpdateStatus; available: AvailableUpdate }) {
   const client = useQueryClient();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const commands = available.dockerManaged ? [] : UPDATE_COMMANDS[status.install];
+  const [dockerMode, setDockerMode] = useState<DockerUpdateMode>("compose");
   const interrupted = interruptions(status.active);
 
   const start = async () => {
@@ -418,27 +506,54 @@ function InstallSection({ status, available }: { status: UpdateStatus; available
     );
   }
 
+  const isContainer = status.install === "docker" || status.install === "unraid" || status.install === "kubernetes";
+  const showDockerSwitch = status.install === "docker" && !available.dockerManaged;
+  const steps: readonly Command[] = available.dockerManaged
+    ? []
+    : status.install === "unraid"
+      ? unraidUpdateSteps(available.version)
+      : status.install === "kubernetes"
+        ? kubernetesUpdateSteps(available.version)
+        : status.install === "docker"
+          ? dockerUpdateSteps(dockerMode, available.version)
+          : UPDATE_COMMANDS[status.install];
+  const guide = updateGuideFor(status.install, dockerMode);
+
   return (
     <div className="updates-manual">
       <p className="updates-help">{available.installBlocked}</p>
-      {commands.length > 0 ? (
-        <ol className="updates-steps" data-single={commands.length === 1 || undefined}>
-          {commands.map(({ text, command }) => (
-            <li key={command}>
-              <span>{text}</span>
-              <span className="updates-command">
-                <code tabIndex={0}>{command}</code>
-                <CopyButton value={command}>
-                  {({ copied, copy }) => <Button variant="default" size="xs" w={76} onClick={copy}>{copied ? "Copied" : "Copy"}</Button>}
-                </CopyButton>
-              </span>
-            </li>
-          ))}
-        </ol>
+
+      <div className="updates-backup-bar">
+        <div className="updates-backup-bar__copy">
+          <strong>Save a backup first</strong>
+          <span>
+            {isContainer
+              ? "Export your configuration and database before replacing the container. With PostgreSQL, use pg_dump."
+              : "Export your configuration and database before installing the update."}
+          </span>
+        </div>
+        <Button component="a" href={BACKUPS_HREF} variant="default" size="xs" className="updates-backup-bar__cta">
+          Open Configuration and backups
+        </Button>
+      </div>
+
+      {showDockerSwitch ? (
+        <div className="updates-mode-bar">
+          <span className="updates-mode-bar__label">Deployment method</span>
+          <SegmentedButtonGroup
+            aria-label="Docker update method"
+            value={dockerMode}
+            onChange={setDockerMode}
+            options={DOCKER_MODE_OPTIONS}
+            className="updates-mode-bar__switch"
+          />
+        </div>
       ) : null}
+
+      <CommandSteps steps={steps} />
+
       <p className="updates-help">
-        {available.dockerManaged ? "See the " : status.install === "docker" ? "For docker run or Unraid, see the " : "All steps are in the "}
-        <Link href={GUIDE_HREF}>install guide</Link>.
+        Full instructions are in the <Link href={guide.href}>{guide.label}</Link>.
         {status.install === "linux" ? " If you installed Tantalar with sudo, use sudo sh at the end of the command." : null}
       </p>
     </div>
@@ -504,7 +619,7 @@ function UpdateProgressView({
             <div className="updates-late__copy">
               <p>{NO_ANSWER[status.install]}</p>
               <p className="updates-help">
-                This page opens again when Tantalar answers. More help is in the <Link href={GUIDE_HREF}>install guide</Link>.
+                This page opens again when Tantalar answers. More help is in the <Link href={GUIDE_HREF}>update guide</Link>.
               </p>
             </div>
           </div>
@@ -689,8 +804,8 @@ function Points({ points, compact = false }: { points: readonly string[]; compac
         const { topic, text } = splitPoint(point);
         return (
           <li key={index} data-topic={topic ? true : undefined}>
-            {topic ? <strong>{topic}</strong> : null}
-            <span><NoteText>{text}</NoteText></span>
+            {topic ? <span className="updates-topic">{topic}</span> : null}
+            <span className="updates-point__text"><NoteText>{text}</NoteText></span>
           </li>
         );
       })}
@@ -737,86 +852,203 @@ function Changes({
 const OPEN_RELEASES = 3;
 const OPEN_INSTALLS = 5;
 
+interface TimelineReleaseEntry {
+  readonly version: string;
+  readonly label: string;
+  readonly changes: readonly string[];
+  readonly day: string | null;
+  readonly url: string | null;
+  readonly isAvailable: boolean;
+}
+
+function isoDay(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(value);
+  return match ? match[1]! : null;
+}
+
+function buildReleaseTimeline(
+  available: AvailableUpdate | null,
+  releases: readonly ReleaseHistoryEntry[] | undefined,
+  installed: string,
+): readonly TimelineReleaseEntry[] {
+  const byVersion = new Map((releases ?? []).map((entry) => [entry.version, entry]));
+  const seen = new Set<string>();
+  const combined: TimelineReleaseEntry[] = [];
+
+  if (available) {
+    for (const note of available.notes) {
+      if (note.changes.length === 0 || seen.has(note.version)) continue;
+      seen.add(note.version);
+      const historyMatch = byVersion.get(note.version);
+      combined.push({
+        version: note.version,
+        label: note.label,
+        changes: note.changes,
+        day: historyMatch?.day ?? (note.version === available.version ? isoDay(available.publishedAt) : null),
+        url: historyMatch?.url ?? (note.version === available.version ? available.notesUrl : null),
+        isAvailable: note.version !== installed,
+      });
+    }
+  }
+
+  for (const entry of releases ?? []) {
+    if (seen.has(entry.version)) continue;
+    seen.add(entry.version);
+    combined.push({
+      version: entry.version,
+      label: entry.label,
+      changes: entry.changes,
+      day: entry.day,
+      url: entry.url,
+      isAvailable: false,
+    });
+  }
+
+  return combined;
+}
+
 function ReleaseHistory({
+  available,
   releases,
   installed,
   checked,
   error,
   onRetry,
 }: {
+  available: AvailableUpdate | null;
   releases: readonly ReleaseHistoryEntry[] | undefined;
   installed: string;
   checked: boolean;
   error: Error | null;
   onRetry: () => void;
 }) {
-  const older = releases?.slice(OPEN_RELEASES) ?? [];
-  const list = (entries: readonly ReleaseHistoryEntry[]) => (
-    <ol className="updates-releases">
-      {entries.map((release) => (
-        <li key={release.version}>
-          <div className="updates-release__head">
-            <h3><Link href={release.url}>{release.label}</Link></h3>
-            <span className="updates-release__meta">
-              {release.version === installed ? <strong>Installed</strong> : null}
-              {release.day ? <time dateTime={release.day}>{formatShortDate(`${release.day}T12:00`)}</time> : null}
-            </span>
-          </div>
-          {release.changes.length > 0 ? <Points points={release.changes} /> : null}
-        </li>
-      ))}
-    </ol>
-  );
+  const [showOlder, setShowOlder] = useState(false);
+  const timeline = buildReleaseTimeline(available, releases, installed);
+  const olderCount = Math.max(0, timeline.length - OPEN_RELEASES);
+  const visible = showOlder ? timeline : timeline.slice(0, OPEN_RELEASES);
+  const olderLabel = olderCount === 1 ? "1 older version" : `${olderCount} older versions`;
+
   return (
     <section className="updates-card" aria-labelledby="updates-releases-heading">
       <div className="updates-card__head">
         <h2 id="updates-releases-heading">Release history</h2>
         <span className="updates-meta-line"><Link href={RELEASES_HREF}>All releases on GitHub</Link></span>
       </div>
-      {error && !releases ? (
+      {timeline.length === 0 && error && !releases ? (
         <div className="updates-history__state">
           <Text size="sm" role="alert">{error.message}</Text>
           <Button variant="default" size="xs" onClick={onRetry}>Try again</Button>
         </div>
-      ) : !releases ? (
+      ) : timeline.length === 0 && !releases ? (
         <div className="updates-history__state" role="status" aria-label="Loading the release history"><Skeleton height={14} width="65%" /></div>
-      ) : releases.length === 0 ? (
+      ) : timeline.length === 0 ? (
         <p className="updates-help updates-history__state">
           {checked ? "The list has no changes for this version or older ones." : "Select Check now to load the changes of this version and older ones."}
         </p>
-      ) : list(releases.slice(0, OPEN_RELEASES))}
-      {older.length > 0 ? (
-        <div className="updates-older">
-          <Disclosure label={older.length === 1 ? "1 older version" : `${older.length} older versions`}>{list(older)}</Disclosure>
+      ) : (
+        <ol className="updates-changelog">
+          {visible.map((release) => {
+            const isInstalled = release.version === installed;
+            const isAvailable = release.isAvailable && !isInstalled;
+            return (
+              <li
+                key={release.version}
+                className="updates-changelog__entry"
+                data-installed={isInstalled || undefined}
+                data-available={isAvailable || undefined}
+              >
+                <span className="updates-changelog__rail" aria-hidden="true">
+                  <span
+                    className="updates-changelog__node"
+                    data-installed={isInstalled || undefined}
+                    data-available={isAvailable || undefined}
+                  />
+                </span>
+                <div className="updates-changelog__content">
+                  <div className="updates-release__head">
+                    <div className="updates-release__identity">
+                      <h3>{release.url ? <Link href={release.url}>{release.label}</Link> : release.label}</h3>
+                      {isAvailable ? <span className="updates-badge updates-badge--available">Available</span> : null}
+                      {isInstalled ? <span className="updates-badge updates-badge--installed">Installed</span> : null}
+                      {release.version !== release.label && release.label !== release.version.replace("-", " ") ? (
+                        <code className="updates-changelog__tag">{release.version}</code>
+                      ) : null}
+                    </div>
+                    {release.day ? (
+                      <time className="updates-release__date updates-number" dateTime={release.day}>
+                        {formatShortDate(`${release.day}T12:00`)}
+                      </time>
+                    ) : null}
+                  </div>
+                  {release.changes.length > 0 ? <Points points={release.changes} /> : null}
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {olderCount > 0 ? (
+        <div className="updates-older updates-older--toggle">
+          <Button
+            variant="default"
+            size="xs"
+            aria-expanded={showOlder}
+            onClick={() => setShowOlder((open) => !open)}
+          >
+            {showOlder ? `Hide ${olderLabel}` : `Show ${olderLabel}`}
+          </Button>
         </div>
       ) : null}
     </section>
   );
 }
 
-function InstallHistory({ installs }: { installs: readonly InstallHistoryEntry[] }) {
-  const older = installs.slice(OPEN_INSTALLS);
-  const list = (entries: readonly InstallHistoryEntry[]) => (
-    <ol className="updates-installs">
-      {entries.map((install) => (
-        <li key={`${install.at} ${install.version}`} className="updates-fact">
-          <strong className={install.error ? "updates-failed" : undefined}>
-            {install.label}{install.error ? " did not install" : null}
-          </strong>
-          {install.error ? <span>{install.error}</span>
-            : install.from ? <span className="updates-quiet">Replaced {install.from.label}</span> : null}
-          <time className="updates-quiet updates-number" dateTime={install.at}>{formatDateTime(install.at)}</time>
-        </li>
-      ))}
-    </ol>
-  );
+function InstallHistory({ installs, currentVersion }: { installs: readonly InstallHistoryEntry[]; currentVersion: string }) {
+  const [showOlder, setShowOlder] = useState(false);
+  const olderCount = Math.max(0, installs.length - OPEN_INSTALLS);
+  const visible = showOlder ? installs : installs.slice(0, OPEN_INSTALLS);
+  const currentIndex = installs.findIndex((item) => !item.error && item.version === currentVersion);
+  const olderLabel = olderCount === 1 ? "1 older entry" : `${olderCount} older entries`;
+
   return (
     <section className="updates-card" aria-labelledby="updates-installs-heading">
       <div className="updates-card__head"><h2 id="updates-installs-heading">Install history</h2></div>
-      {list(installs.slice(0, OPEN_INSTALLS))}
-      {older.length > 0 ? (
-        <div className="updates-older">
-          <Disclosure label={older.length === 1 ? "1 older entry" : `${older.length} older entries`}>{list(older)}</Disclosure>
+      <ol className="updates-installs">
+        {visible.map((install, index) => {
+          const isCurrent = index === currentIndex;
+          const tone = install.error ? "failed" : isCurrent ? "current" : "installed";
+          return (
+            <li key={`${install.at} ${install.version}`} className="updates-install" data-tone={tone}>
+              <span className="updates-install__rail" aria-hidden="true">
+                <span className="updates-install__node" data-tone={tone} />
+              </span>
+              <div className="updates-install__body">
+                <div className="updates-install__head">
+                  <strong className={install.error ? "updates-failed" : undefined}>
+                    {install.label}{install.error ? " did not install" : null}
+                  </strong>
+                  {isCurrent ? <span className="updates-badge updates-badge--installed">Current</span> : null}
+                  {install.error ? <span className="updates-badge updates-badge--failed">Failed</span> : null}
+                </div>
+                {install.error ? <span className="updates-install__detail">{install.error}</span>
+                  : install.from ? <span className="updates-install__transition">Replaced {install.from.label}</span> : null}
+                <time className="updates-install__time updates-number" dateTime={install.at}>{formatDateTime(install.at)}</time>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+      {olderCount > 0 ? (
+        <div className="updates-older updates-older--toggle">
+          <Button
+            variant="default"
+            size="xs"
+            aria-expanded={showOlder}
+            onClick={() => setShowOlder((open) => !open)}
+          >
+            {showOlder ? `Hide ${olderLabel}` : `Show ${olderLabel}`}
+          </Button>
         </div>
       ) : null}
     </section>

@@ -170,7 +170,10 @@ export function runPlugin(plugin: PluginDefinition): void {
     emit: async (type, payload, opts) => {
       const id = nextId();
       send({ id, op: "emit", payload: { type, payload, ...opts } });
-      await waitForResponse(id);
+      const raw = (await waitForResponse(id)) as { ok?: boolean; error?: string } | undefined;
+      if (raw && typeof raw === "object" && "error" in raw && raw.error) {
+        throw new Error(String(raw.error));
+      }
     },
     invoke: async (capability, operation, payload) => {
       const id = nextId();

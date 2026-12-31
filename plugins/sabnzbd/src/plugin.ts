@@ -73,6 +73,10 @@ function sabApi(cfg: Record<string, unknown>): SabApi {
 let api: SabApi | null = null;
 let emitFn: ((type: string, payload: Record<string, unknown>, opts?: { correlationId?: string }) => Promise<void>) | null =
   null;
+/** Tracks already-reported failure states keyed by SABnzbd mark to avoid duplicate DownloadFailed events. */
+const reportedFailures = new Map<string, string>();
+/** Remembers full downloadId, itemKey, and correlationId per mark for failure events observed via list/status. */
+const jobMeta = new Map<string, { downloadId: string; itemKey: string; correlationId?: string }>();
 
 /**
  * SABnzbd gives a job a new ID when a person retries it, and it keeps the name. So a download is known by a mark at
@@ -152,6 +156,35 @@ function toStatus(job: Job, downloadId: string): DownloadStatus {
   };
 }
 
+function markOf(downloadId: string): string {
+  return DOWNLOAD_ID.exec(downloadId)?.[1] ?? downloadId;
+}
+
+async function maybeEmitFailure(status: DownloadStatus): Promise<void> {
+  const key = markOf(status.downloadId);
+  if (status.state !== "failed") {
+    reportedFailures.delete(key);
+    return;
+  }
+  const reasonKey = status.error ?? "failed";
+  if (reportedFailures.get(key) === reasonKey) return;
+  reportedFailures.set(key, reasonKey);
+  const meta = jobMeta.get(key);
+  const correlationId = meta?.correlationId;
+  try {
+    await emitFn?.(EventTypes.DownloadFailed, {
+      downloadId: meta?.downloadId ?? status.downloadId,
+      itemKey: meta?.itemKey ?? status.itemKey,
+      state: "failed",
+      progressPercent: status.progressPercent,
+      sizeBytes: status.sizeBytes,
+      ...(status.error ? { error: status.error } : {}),
+    }, correlationId !== undefined ? { correlationId } : undefined);
+  } catch {
+    // Status and list reads must still succeed if event emission fails transiently.
+  }
+}
+
 /** SABnzbd answers 200 also when it did nothing. */
 function accept(answer: Answer, message: string): void {
   if (answer.status !== true) throw new DownloadClientError("unavailable", message);
@@ -188,17 +221,22 @@ async function retry(payload: Record<string, unknown>): Promise<DownloadStatus> 
   const { job, downloadId } = await findOrThrow(payload);
   if (job.place === "queue") await control(payload, "resume");
   else if (job.status === "Failed") accept(await api!("retry", { value: job.id }), "SABnzbd did not start this download again. Its files may be gone. Search for the release again.");
-  return toStatus((await findOrThrow(payload)).job, downloadId);
+  const next = toStatus((await findOrThrow(payload)).job, downloadId);
+  await maybeEmitFailure(next);
+  return next;
 }
 
 async function remove(payload: Record<string, unknown>): Promise<void> {
-  const { job } = await findOrThrow(payload);
+  const { job, downloadId } = await findOrThrow(payload);
   // Files stay, unless the caller asks for their deletion.
   const deleteFiles = payload.keepFiles === false;
   if (job.place === "history" && job.status !== "Failed" && deleteFiles) {
     throw new DownloadClientError("blocked", "SABnzbd cannot delete the files of a finished download for another program. Remove the download without deleting its files.");
   }
   accept(await api!(job.place, { name: "delete", value: job.id, del_files: deleteFiles ? "1" : "0" }), "SABnzbd did not remove this download.");
+  const key = markOf(downloadId);
+  reportedFailures.delete(key);
+  jobMeta.delete(key);
 }
 
 /** The finished files, at the path that SABnzbd sees. The importer checks that they are in a permitted folder. */
@@ -230,6 +268,8 @@ const plugin: PluginDefinition = definePlugin({
   unmount(ctx) {
     api = null;
     emitFn = null;
+    reportedFailures.clear();
+    jobMeta.clear();
     ctx.log("info", "sabnzbd plugin unmounted");
   },
   handlers: {
@@ -239,6 +279,11 @@ const plugin: PluginDefinition = definePlugin({
         case "add": {
           const req: DownloadRequest = validateDownloadRequest(payload);
           const status = await add(req);
+          jobMeta.set(markOf(status.downloadId), {
+            downloadId: status.downloadId,
+            itemKey: status.itemKey,
+            ...(req.correlationId !== undefined ? { correlationId: req.correlationId } : {}),
+          });
           await emitFn?.(EventTypes.DownloadQueued, {
             downloadId: status.downloadId,
             itemKey: status.itemKey,
@@ -248,11 +293,25 @@ const plugin: PluginDefinition = definePlugin({
         }
         case "status": {
           const { job, downloadId } = await findOrThrow(payload);
-          return toStatus(job, downloadId);
+          const status = toStatus(job, downloadId);
+          const key = markOf(downloadId);
+          if (DOWNLOAD_ID.exec(downloadId)?.[2]) {
+            const existing = jobMeta.get(key);
+            jobMeta.set(key, {
+              downloadId,
+              itemKey: status.itemKey,
+              ...(existing?.correlationId !== undefined ? { correlationId: existing.correlationId } : {}),
+            });
+          }
+          await maybeEmitFailure(status);
+          return status;
         }
-        case "list":
+        case "list": {
           // Other jobs in SABnzbd are not downloads of Tantalar.
-          return { downloads: (await jobs("tantalar-")).map((job) => toStatus(job, NAME_MARK.exec(job.name)![0])) };
+          const downloads = (await jobs("tantalar-")).map((job) => toStatus(job, NAME_MARK.exec(job.name)![0]));
+          for (const status of downloads) await maybeEmitFailure(status);
+          return { downloads };
+        }
         case "completed-files":
           return completedFiles(payload);
         case "pause":

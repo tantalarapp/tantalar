@@ -49,6 +49,7 @@ export function SetupPage({ onFinished, onExit, onAccountLoaded, bootstrapRequir
   const [lastStep, setLastStep] = useState<{ id: SetupFlowStepId; detail: string } | null>(null);
   const [blocked, setBlocked] = useState<string | null>(null);
   const [editingPicture, setEditingPicture] = useState(false);
+  const [experienceChosen, setExperienceChosen] = useState(false);
   const current = state?.currentStep;
   const me = useQuery({ queryKey: ["setup", "me"], queryFn: api.me, enabled: bootstrapped, retry: false });
   useEffect(() => {
@@ -134,6 +135,8 @@ export function SetupPage({ onFinished, onExit, onAccountLoaded, bootstrapRequir
   const accountReason = current === "appearance" && !user
     ? me.isPending ? "Loading account…" : "The account did not load. Reload the page or skip this step."
     : null;
+  const experiencePending = current === "experience" && currentState.status === "pending" && !state.mediaEnabled && !experienceChosen;
+  const experienceReason = experiencePending ? "Choose where you will watch to continue." : null;
   const downloadsOff = current === "acquisition" && state.acquisitionMode === "none";
   const primary = current === "final-health" ? "Finish setup"
     : current === "libraries" || (current === "acquisition" && !downloadsOff) ? "Check and continue" : "Continue";
@@ -198,8 +201,8 @@ export function SetupPage({ onFinished, onExit, onAccountLoaded, bootstrapRequir
           {current === "appearance" && user ? <SetupAppearance userId={user.id} onBlocked={setBlocked} /> : null}
 
           {current === "experience" ? <Stack gap="sm">
-            <SetupChoice label="Where will you watch?" value={state.mediaEnabled ? "media" : "control"} disabled={busy}
-              onChange={value => void save({ mediaEnabled: value === "media" })} options={[
+            <SetupChoice label="Where will you watch?" value={experiencePending ? "" : state.mediaEnabled ? "media" : "control"} disabled={busy}
+              onChange={value => { setExperienceChosen(true); void save({ mediaEnabled: value === "media" }); }} options={[
                 { value: "control", label: "Another app", description: "Watch in a Jellyfin app, an Emby app or another player. This browser shows Control only." },
                 { value: "media", label: "Tantalar in this browser", description: "Also browse and play your media here. Control stays available." },
               ]} />
@@ -229,10 +232,10 @@ export function SetupPage({ onFinished, onExit, onAccountLoaded, bootstrapRequir
             <Group gap="xs" justify="flex-end" className="tantalar-setup__actions-end">
               {onExit ? <Button variant="subtle" disabled={busy} onClick={() => { if (state) onExit(state); }}>Save and exit</Button> : null}
               {OPTIONAL(current!) && !downloadsOff ? <Button variant="default" disabled={busy} onClick={() => void step("skip")}>Skip for now</Button> : null}
-              <Button loading={busy} disabled={Boolean(blocked || finishReason || accountReason)}
+              <Button loading={busy} disabled={Boolean(blocked || finishReason || accountReason || experienceReason)}
                 onClick={() => void step("complete").then(next => { if (current === "final-health" && next?.complete) onFinished(next); })}>{primary}</Button>
             </Group>
-            {blocked || finishReason || accountReason ? <Text size="sm" c="dimmed" className="tantalar-setup__hint" role="status">{blocked ?? finishReason ?? accountReason}</Text> : null}
+            {blocked || finishReason || accountReason || experienceReason ? <Text size="sm" c="dimmed" className="tantalar-setup__hint" role="status">{blocked ?? finishReason ?? accountReason ?? experienceReason}</Text> : null}
           </footer>
         </Stack>
       </Paper>

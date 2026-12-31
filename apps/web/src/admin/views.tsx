@@ -1380,24 +1380,63 @@ function ClientRemotePanel({ protocol, status, remote }: { protocol: ClientProto
   );
 }
 
+const CLIENT_PORT_SYNC_PREFIX = "tantalar.client-port.";
+
+function formatClientPortError(port: number, message: string): string {
+  if (port > 0 && port < 1024 && !/1024|privileged|reserved|administrator|root/i.test(message)) {
+    return `Port ${port} is reserved by the operating system (ports below 1024 require administrator privileges). Choose port 1024 or higher, or run behind a reverse proxy.`;
+  }
+  return message;
+}
+
 /** Port that apps use. In Docker it corrects the shown address; elsewhere it moves the listener at the next start. */
 function ClientPortField({ protocol, status, setting }: { protocol: ClientProtocol; status: ClientListenerStatus; setting: NonNullable<ClientListenerStatus["portSetting"]> }) {
   const qc = useQueryClient();
   const [value, setValue] = useState(String(setting.port));
+  const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const port = /^\d{1,5}$/.test(value.trim()) ? Number(value) : 0;
   const docker = setting.scope === "address";
+  const syncKey = `${CLIENT_PORT_SYNC_PREFIX}${protocol}`;
+
+  useEffect(() => {
+    if (!dirty) setValue(String(setting.port));
+  }, [dirty, setting.port]);
+
+  useEffect(() => {
+    const refresh = () => { void qc.invalidateQueries({ queryKey: ["admin", protocol] }); };
+    const onFocus = () => refresh();
+    const onVisibility = () => { if (document.visibilityState === "visible") refresh(); };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === syncKey) {
+        setDirty(false);
+        refresh();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [protocol, qc, syncKey]);
+
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     if (port < 1 || port > 65535) { setError("Enter a number from 1 to 65535."); return; }
     setSaving(true);
     setError(null);
     try {
-      qc.setQueryData(["admin", protocol], await api.setClientPort(protocol, port));
-      setValue(String(port));
+      const updated = await api.setClientPort(protocol, port);
+      qc.setQueryData(["admin", protocol], updated);
+      setValue(String(updated.portSetting?.port ?? port));
+      setDirty(false);
+      try { window.localStorage.setItem(syncKey, `${port}:${Date.now()}`); } catch { /* Storage can be unavailable. */ }
     } catch (err) {
-      setError((err as Error).message);
+      setError(formatClientPortError(port, (err as Error).message));
     } finally {
       setSaving(false);
     }
@@ -1409,7 +1448,12 @@ function ClientPortField({ protocol, status, setting }: { protocol: ClientProtoc
         <form className="client-apps__port" onSubmit={(event) => void save(event)} noValidate>
           <TextInput id={`${protocol}-port`} size="sm" inputMode="numeric" autoComplete="off" maxLength={5} value={value}
             error={error} aria-describedby={`${protocol}-port-help`} disabled={saving}
-            onChange={(event) => { setValue(event.currentTarget.value); setError(null); }} />
+            onChange={(event) => {
+              const next = event.currentTarget.value;
+              setValue(next);
+              setDirty(next.trim() !== String(setting.port));
+              setError(null);
+            }} />
           <Button type="submit" variant="default" size="sm" loading={saving} disabled={port === setting.port}>Save port</Button>
         </form>
         <p className="tantalar-settings-help" id={`${protocol}-port-help`} role="status">
@@ -1493,7 +1537,7 @@ export function ClientAppsView({ protocol }: { readonly protocol: ClientProtocol
                 <>
                   <span>Not available while the listener is off</span>
                   <p className="tantalar-settings-help">
-                    To turn the listener on, set <code>{`${protocol}.enabled`}</code> in <code>tantalar.yaml</code> and restart Tantalar.
+                    To turn the listener on, set <code>{`${protocol}.enabled`}</code> to <code>true</code> in <code>tantalar.yaml</code> and restart Tantalar.
                   </p>
                 </>
               )}

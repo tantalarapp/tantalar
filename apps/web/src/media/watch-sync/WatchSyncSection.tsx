@@ -244,7 +244,7 @@ function ProviderRow({ userId, provider, isAdmin }: { userId: string; provider: 
       {!provider.configured && isAdmin ? (
         <Text component="p" size="xs" className="tantalar-profile-row__hint tantalar-watch-sync__setup">
           One {provider.name} application serves every account. Set its client ID as <code>{envName}</code> and restart
-          Tantalar. The watch history guide lists the steps.
+          Tantalar. The <a href="https://docs.tantalar.app/use/watch-history/" target="_blank" rel="noopener noreferrer">watch history guide</a> lists the steps.
         </Text>
       ) : null}
 

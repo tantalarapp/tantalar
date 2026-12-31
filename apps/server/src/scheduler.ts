@@ -22,6 +22,8 @@ export interface JobDefinition {
   resource?: string;
   successRetention?: number;
   manualOnly?: boolean;
+  /** Delay before the first scheduled run of a job that has not run yet. */
+  initialDelayMs?: number;
   /** The schedule and the enabled state come from this policy only. Regular job controls refuse a change with this message. */
   policy?: string;
   /** Skip a due scheduled run, without any database write, while this returns true. Manual runs still run. */
@@ -68,26 +70,69 @@ export class Scheduler {
   readonly #resources = new Set<string>();
   /** IDs of the jobs that run in this process, from the claim until the lock is released. */
   readonly #running = new Set<string>();
+  #lastRunMs = 0;
+  #runSeq = 0;
   #timer: NodeJS.Timeout | null = null;
   #onError: (error: unknown) => void = error => process.stderr.write(`scheduler: ${safeJobError(error)}\n`);
   constructor(private readonly db: Kysely<Db>, private readonly tickMs = 1000, private readonly bus?: EventBus) {}
+
+  /**
+   * Monotonic RFC 9562 UUIDv7 run identity so runs created within the same
+   * millisecond keep deterministic creation order when sorted by (startedAt, id).
+   */
+  #nextRunIdentity(nowMs = Date.now()): { readonly runId: string; readonly startedAt: string } {
+    let ms = nowMs;
+    if (ms <= this.#lastRunMs) {
+      if (this.#runSeq < 0xfff) {
+        ms = this.#lastRunMs;
+        this.#runSeq += 1;
+      } else {
+        ms = this.#lastRunMs + 1;
+        this.#lastRunMs = ms;
+        this.#runSeq = 0;
+      }
+    } else {
+      this.#lastRunMs = ms;
+      this.#runSeq = 0;
+    }
+    const time = ms.toString(16).padStart(12, "0");
+    const seq = this.#runSeq.toString(16).padStart(3, "0");
+    const rand = uuidv7(ms).slice(18);
+    return {
+      runId: `${time.slice(0, 8)}-${time.slice(8)}-7${seq}${rand}`,
+      startedAt: new Date(ms).toISOString(),
+    };
+  }
 
   async declareJob(pluginId: string, jobKey: string, schedule: string, handler: JobHandler, definition: JobDefinition = {}): Promise<string> {
     if (!nextRunAt(schedule)) throw new Error(`unparseable schedule: ${schedule}`);
     const composite = `${pluginId}::${jobKey}`;
     const existing = await this.db.selectFrom("scheduler_jobs").selectAll().where("jobKey", "=", composite).executeTakeFirst();
+    const initialRun = typeof definition.initialDelayMs === "number" && Number.isFinite(definition.initialDelayMs) && definition.initialDelayMs >= 0
+      ? new Date(Date.now() + definition.initialDelayMs)
+      : null;
     if (existing) {
       const changedDefault = existing.defaultSchedule !== schedule;
       const overridden = existing.schedule !== (existing.defaultSchedule ?? schedule);
+      const shouldShortenFirstRun = Boolean(
+        initialRun
+        && existing.enabled
+        && existing.lastRunAt === null
+        && (!existing.nextRunAt || Date.parse(existing.nextRunAt) > initialRun.getTime()),
+      );
       await this.db.updateTable("scheduler_jobs").set({
         defaultSchedule: schedule,
-        ...(changedDefault && !overridden ? { schedule, nextRunAt: existing.enabled ? nextRunAt(schedule)!.toISOString() : null } : {}),
+        ...(changedDefault && !overridden
+          ? { schedule, nextRunAt: existing.enabled ? (shouldShortenFirstRun ? initialRun! : nextRunAt(schedule)!).toISOString() : null }
+          : shouldShortenFirstRun
+            ? { nextRunAt: initialRun!.toISOString() }
+            : {}),
       }).where("id", "=", existing.id).execute();
     } else {
       await this.db.insertInto("scheduler_jobs").values({
         id: uuidv7(), pluginId, jobKey: composite, schedule, defaultSchedule: schedule,
         enabled: definition.enabled === false ? 0 : 1, lastRunAt: null,
-        nextRunAt: definition.enabled === false ? null : nextRunAt(schedule)!.toISOString(), lockedAt: null,
+        nextRunAt: definition.enabled === false ? null : (initialRun ?? nextRunAt(schedule)!).toISOString(), lockedAt: null,
       }).onConflict(oc => oc.column("jobKey").doNothing()).execute();
     }
     this.#handlers.set(composite, handler);
@@ -192,7 +237,7 @@ export class Scheduler {
     const sort = ["startedAt", "durationMs", "state", "jobKey", "trigger", "outcome"].includes(String(query.sort)) ? String(query.sort) : "startedAt";
     const direction = query.sort ? query.desc === "true" ? "desc" : "asc" : "desc";
     const count = await q.select(eb => eb.fn.countAll<number>().as("count")).executeTakeFirstOrThrow();
-    const runs = await q.selectAll().orderBy(sort as "startedAt", direction).orderBy("id", "desc")
+    const runs = await q.selectAll().orderBy(sort as "startedAt", direction).orderBy("id", direction)
       .limit(size).offset((current - 1) * size).execute();
     return { runs: runs.map(run => ({ ...run, traceAvailable: !(this.#definitions.get(run.jobKey)?.successRetention && run.trigger === "scheduled" && ["running", "succeeded"].includes(run.state)), name: this.#definitions.get(run.jobKey)?.name ?? run.jobKey, scope: this.#definitions.get(run.jobKey)?.scope ?? "System" })), page: current, pageSize: size, total: Number(count.count) };
   }
@@ -207,24 +252,22 @@ export class Scheduler {
   /** API dispatch returns after the durable running record exists. */
   async dispatch(jobKey: string, retryOf: string | null = null, input?: Record<string, unknown>): Promise<string> {
     const job = await this.#job(jobKey);
-    const now = new Date().toISOString();
+    const { runId, startedAt } = this.#nextRunIdentity();
     await this.#releaseLost(job);
-    if (!await this.#claim(job.id, now)) return fail("Job is already running.");
-    const runId = uuidv7();
-    await this.#begin(job, runId, now, retryOf ? "retry" : "manual", retryOf, input);
-    const work = this.#run(job, runId, now).catch(this.#onError).finally(() => this.#active.delete(runId));
+    if (!await this.#claim(job.id, startedAt)) return fail("Job is already running.");
+    await this.#begin(job, runId, startedAt, retryOf ? "retry" : "manual", retryOf, input);
+    const work = this.#run(job, runId, startedAt).catch(this.#onError).finally(() => this.#active.delete(runId));
     this.#active.set(runId, work);
     return runId;
   }
 
   async runNow(jobKey: string): Promise<string> {
     const job = await this.#job(jobKey);
-    const now = new Date().toISOString();
+    const { runId, startedAt } = this.#nextRunIdentity();
     await this.#releaseLost(job);
-    if (!await this.#claim(job.id, now)) return fail("Job is already running.");
-    const runId = uuidv7();
-    await this.#begin(job, runId, now, "manual", null);
-    return this.#run(job, runId, now);
+    if (!await this.#claim(job.id, startedAt)) return fail("Job is already running.");
+    await this.#begin(job, runId, startedAt, "manual", null);
+    return this.#run(job, runId, startedAt);
   }
 
   async retryRun(runId: string): Promise<string> {
@@ -329,11 +372,11 @@ export class Scheduler {
       if (definition?.idle && await definition.idle().catch(() => false)) continue;
       // A job that finds its resource busy also stays due, and runs after the other job.
       if (this.#resources.has(definition?.resource ?? job.jobKey)) continue;
-      if (!await this.#claim(job.id, now, true)) continue;
-      const runId = uuidv7();
+      const { runId, startedAt } = this.#nextRunIdentity();
+      if (!await this.#claim(job.id, startedAt, true)) continue;
       try {
-        await this.#begin(job, runId, now, "scheduled", null);
-        await this.#run(job, runId, now, onFire);
+        await this.#begin(job, runId, startedAt, "scheduled", null);
+        await this.#run(job, runId, startedAt, onFire);
       } catch (error) { errors.push(error); }
       fired++;
     }

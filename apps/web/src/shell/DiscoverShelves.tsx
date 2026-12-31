@@ -144,8 +144,31 @@ export function DiscoverShelves({
   }
   const [status, setStatus] = useState<string | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  /** Retain suggestions added during this visit across background refetches and Restore hidden titles. */
+  const retainedCandidates = useRef(new Map<string, DiscoverSuggestion>());
+  const retainedSimilar = useRef(new Map<string, { groupKey: string; match: DiscoverSuggestions["similar"][number]["items"][number] }>());
   // Refresh and Restore are disabled or removed while they run. Keep keyboard focus next to them.
   useEffect(() => { if (status) statusRef.current?.focus(); }, [status]);
+
+  for (const key of [...retainedCandidates.current.keys()]) {
+    if (!added[key]) retainedCandidates.current.delete(key);
+  }
+  for (const key of [...retainedSimilar.current.keys()]) {
+    if (!added[key]) retainedSimilar.current.delete(key);
+  }
+  if (feed.data) {
+    for (const candidate of feed.data.candidates) {
+      const key = keyOf(candidate);
+      if (added[key]) retainedCandidates.current.set(key, candidate);
+    }
+    for (const group of feed.data.similar) {
+      const groupKey = `${group.kind}:${group.title}`;
+      for (const match of group.items) {
+        const key = `${group.kind}:${match.provider}:${match.externalId}`;
+        if (added[key]) retainedSimilar.current.set(key, { groupKey, match });
+      }
+    }
+  }
 
   if (feed.isPending) return <Text mt="lg" role="status" c="dimmed">Finding titles…</Text>;
   if (!feed.data) return <Group mt="lg">
@@ -158,6 +181,8 @@ export function DiscoverShelves({
     setStatus(null);
     const { isError } = await feed.refetch();
     if (!isError) {
+      retainedCandidates.current.clear();
+      retainedSimilar.current.clear();
       setTurn(turn + 1);
       setChanges([]);
       onRefresh?.();
@@ -186,9 +211,24 @@ export function DiscoverShelves({
   const undoAdded = async (item: DiscoverSuggestion, entry: AddedSuggestion) => {
     if (!onUndoAdded) return;
     const key = keyOf(item);
+    const similarEntry = retainedSimilar.current.get(key);
     setStatus(null);
     setChanges(previous => previous.filter(other => !(other.key === key && other.state === "undo-failed")));
     const ok = await onUndoAdded(item, entry, () => {
+      // If a background refetch or Restore dropped this title while it was managed, put it back in the feed.
+      queryClient.setQueryData<DiscoverSuggestions>(feedKey, data => {
+        if (!data) return data;
+        const candidates = data.candidates.some(candidate => keyOf(candidate) === key)
+          ? data.candidates
+          : [...data.candidates, item];
+        const similar = similarEntry
+          ? data.similar.map(group => `${group.kind}:${group.title}` === similarEntry.groupKey
+              && !group.items.some(match => sameTitle(match, similarEntry.match))
+            ? { ...group, items: [...group.items, similarEntry.match] }
+            : group)
+          : data.similar;
+        return { ...data, candidates, similar };
+      });
       if (currentKind.current === "all" || currentKind.current === item.kind) {
         focusNext.current = `restored:${key}`;
       }
@@ -218,12 +258,32 @@ export function DiscoverShelves({
   const inView = (item: DiscoverSuggestion) => inKind(item) && (Boolean(added[keyOf(item)]) || !isManaged(item));
   const hidden = feed.data.hidden.filter(item => inKind(item) && !added[keyOf(item)] && !isManaged(item));
   const undoable = (item: DiscoverSuggestion) => changes.some(change => change.state === "hidden" && change.key === keyOf(item));
-  const items = feed.data.candidates.filter(item => inView(item)
+  const serverKeys = new Set(feed.data.candidates.map(keyOf));
+  const mergedCandidates = [
+    ...feed.data.candidates,
+    ...[...retainedCandidates.current.entries()]
+      .filter(([key]) => Boolean(added[key]) && !serverKeys.has(key))
+      .map(([, item]) => item),
+  ];
+  const items = mergedCandidates.filter(item => inView(item)
     && (Boolean(added[keyOf(item)]) || undoable(item) || !hidden.some(other => keyOf(other) === keyOf(item))));
-  const groups = feed.data.similar.map(group => ({ ...group, items: group.items.flatMap(match => {
-    const item = items.find(candidate => candidate.kind === group.kind && sameTitle(candidate, match));
-    return item ? [{ item, reason: `Shares ${list.format(match.sharedGenres)}` }] : [];
-  }) })).filter(group => group.items.length);
+  const groups = feed.data.similar.map(group => {
+    const groupKey = `${group.kind}:${group.title}`;
+    const mergedMatches = [
+      ...group.items,
+      ...[...retainedSimilar.current.entries()]
+        .filter(([key, entry]) => Boolean(added[key]) && entry.groupKey === groupKey
+          && !group.items.some(match => sameTitle(match, entry.match)))
+        .map(([, entry]) => entry.match),
+    ];
+    return {
+      ...group,
+      items: mergedMatches.flatMap(match => {
+        const item = items.find(candidate => candidate.kind === group.kind && sameTitle(candidate, match));
+        return item ? [{ item, reason: `Shares ${list.format(match.sharedGenres)}` }] : [];
+      }),
+    };
+  }).filter(group => group.items.length);
   const group = groups[turn % (groups.length || 1)];
   const popular = (shelf: "movie" | "series") => items
     .filter(item => item.kind === shelf && !group?.items.some(match => match.item === item))

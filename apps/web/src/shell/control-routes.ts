@@ -30,6 +30,7 @@ export const CONTROL_CHILDREN = {
     { value: "torrent", label: "Torrents" },
     { value: "vpn", label: "VPN" },
     { value: "downloads", label: "Downloads" },
+    { value: "lists", label: "Film lists" },
     { value: "quality", label: "Quality management" },
     { value: "versions", label: "Version profiles" },
   ],

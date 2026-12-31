@@ -34,9 +34,28 @@ export interface UpdateInstaller {
   lastResult(): UpdateResult | null;
 }
 
+function isUnraidContainer(env: NodeJS.ProcessEnv): boolean {
+  if (env["HOST_OS"]?.trim().toLowerCase() === "unraid") return true;
+  if (env["UNRAID_VERSION"]?.trim()) return true;
+  if (env["TANTALAR_CONTAINER_MANAGER"]?.trim().toLowerCase() === "unraid") return true;
+  return false;
+}
+
 export function installKind(env: NodeJS.ProcessEnv = process.env): InstallKind {
-  const kind = env["TANTALAR_INSTALL"] as InstallKind;
-  return INSTALL_KINDS.includes(kind) ? kind : "source";
+  const raw = env["TANTALAR_INSTALL"]?.trim().toLowerCase();
+  if (raw === "docker") {
+    if (!env["TANTALAR_DOCKER_UPDATE"]?.trim()) {
+      if (env["KUBERNETES_SERVICE_HOST"]?.trim()) return "kubernetes";
+      if (isUnraidContainer(env)) return "unraid";
+    }
+    return "docker";
+  }
+  return raw && (INSTALL_KINDS as readonly string[]).includes(raw) ? raw as InstallKind : "source";
+}
+
+export function isContainerInstall(env: NodeJS.ProcessEnv = process.env): boolean {
+  const kind = installKind(env);
+  return kind === "docker" || kind === "unraid" || kind === "kubernetes";
 }
 
 export interface InstallerOptions {
@@ -53,10 +72,10 @@ export function createUpdateInstaller(options: InstallerOptions): UpdateInstalle
   const env = options.env ?? process.env;
   const kind = installKind(env);
   if (kind === "docker") {
-    const folder = env["TANTALAR_DOCKER_UPDATE"];
+    const folder = env["TANTALAR_DOCKER_UPDATE"]?.trim();
     return folder ? new DockerInstaller(folder, options.sqlitePath) : null;
   }
-  if (!env["TANTALAR_HOME"] || kind === "source") return null;
+  if (!env["TANTALAR_HOME"] || kind === "source" || kind === "unraid" || kind === "kubernetes") return null;
   return kind === "linux" ? new LinuxInstaller(options, env) : new AppInstaller(options, env, kind);
 }
 

@@ -308,7 +308,7 @@ p.tantalar-global-search__privacy {
 
 /* Narrow phones: the brand symbol replaces the wordmark so the search button, activity and the Media switch fit. */
 .tantalar-brand__mark { display: none; }
-@media (max-width: 23.99em) {
+@media (max-width: 26.99em) {
   .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand .tantalar-logo,
   .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand .tantalar-surface-name,
   .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand .tantalar-version { display: none; }

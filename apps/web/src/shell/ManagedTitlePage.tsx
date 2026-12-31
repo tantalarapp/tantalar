@@ -524,7 +524,7 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
                   data={[{ value: "yes", label: "Monitored" }, { value: "no", label: "Unmonitored" }]} />
               )}
               <NativeSelect label="Quality profile" value={form.qualityProfile} onChange={event => setForm({ ...form, qualityProfile: event.currentTarget.value as ManageForm["qualityProfile"] })}
-                data={[{ value: "any", label: "Any quality" }, { value: "hd", label: "HD, prefer 1080p" }, { value: "uhd", label: "UHD, prefer 2160p" }]} />
+                data={[{ value: "any", label: "Any quality" }, { value: "hd", label: "HD — prefer 1080p" }, { value: "uhd", label: "UHD — prefer 2160p" }]} />
               <NativeSelect label="Minimum availability" value={form.minimumAvailability} onChange={event => setForm({ ...form, minimumAvailability: event.currentTarget.value as ManageForm["minimumAvailability"] })}
                 data={[{ value: "announced", label: "Announced" }, { value: "in-cinemas", label: "In cinemas" }, { value: "released", label: "Released" }]} />
               <TextInput label="Languages" name="languages" autoComplete="off" description="Separate languages with commas. Leave empty to accept all." value={form.languages} onChange={event => setForm({ ...form, languages: event.currentTarget.value })} />

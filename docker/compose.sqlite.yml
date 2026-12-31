@@ -6,15 +6,19 @@ services:
       context: ..
       dockerfile: Dockerfile
       args:
-        TANTALAR_BUILD_VERSION: ${TANTALAR_IMAGE_TAG:-0.1.0-alpha.20261231.1507}
+        TANTALAR_BUILD_VERSION: ${TANTALAR_IMAGE_TAG:-0.1.0-alpha.20261231.1560}
         TANTALAR_BUILD_REVISION: ${TANTALAR_BUILD_REVISION:-}
         TANTALAR_BUILD_DATE: ${TANTALAR_BUILD_DATE:-}
-    image: tantalar:${TANTALAR_IMAGE_TAG:-0.1.0-alpha.20261231.1507}
+    image: tantalar:${TANTALAR_IMAGE_TAG:-0.1.0-alpha.20261231.1560}
     ports:
       - "8790:8790"
     volumes:
       - tantalar-data:/data
+      - tantalar-config:/config
+      # Your films and series. Change the part before the colon to your folder.
+      - ./media:/media
     restart: unless-stopped
 
 volumes:
   tantalar-data:
+  tantalar-config:

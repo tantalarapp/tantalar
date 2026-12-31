@@ -6,6 +6,7 @@
 import http from "node:http";
 import https from "node:https";
 import { isIP, type LookupFunction } from "node:net";
+import { networkInterfaces } from "node:os";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import { IndexerError } from "@tantalar/contracts";
 import { isPrivateLiteral, publicLookup as makePublicLookup } from "@tantalar/plugin-sdk";
@@ -18,17 +19,65 @@ const refused = () => new IndexerError("unavailable", "the site file asks for an
 
 const publicLookup = makePublicLookup(refused);
 
-function checkUrl(url: URL): void {
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw refused();
-  if (isPrivateLiteral(url.hostname)) throw refused();
+function normalizeIp(address: string): string {
+  const bare = address.trim().replace(/^\[|\]$/g, "").split("%")[0]!.toLowerCase();
+  return bare.startsWith("::ffff:") && isIP(bare.slice(7)) === 4 ? bare.slice(7) : bare;
 }
 
-/** Refuse a download link to a private address before a download client opens it. */
-export async function checkPublicUrl(address: string): Promise<void> {
+/** Collect all IPv4 and IPv6 addresses currently bound to this host's network interfaces. */
+export function localHostAddresses(ifaces = networkInterfaces()): Set<string> {
+  const out = new Set<string>();
+  for (const entries of Object.values(ifaces)) {
+    for (const entry of entries ?? []) {
+      if (entry?.address) out.add(normalizeIp(entry.address));
+    }
+  }
+  return out;
+}
+
+/** True when `address` matches one of this host's own bound interface addresses (including a public IP). */
+export function isLocalHostAddress(address: string, localAddresses: ReadonlySet<string> = localHostAddresses()): boolean {
+  const normalized = normalizeIp(address);
+  return isIP(normalized) !== 0 && localAddresses.has(normalized);
+}
+
+function checkUrl(url: URL, localAddresses: ReadonlySet<string>): void {
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw refused();
+  if (isPrivateLiteral(url.hostname)) throw refused();
+  if (isLocalHostAddress(url.hostname, localAddresses)) throw refused();
+}
+
+function guardLookup(base: LookupFunction, localAddresses: ReadonlySet<string>): LookupFunction {
+  return ((hostname: string, options: unknown, callback: unknown) => {
+    const cb = (typeof options === "function" ? options : callback) as (err: NodeJS.ErrnoException | null, address: unknown, family?: number) => void;
+    const opts = typeof options === "function" ? {} : options;
+    (base as (h: string, o: unknown, c: typeof cb) => void)(hostname, opts, (err, address, family) => {
+      if (err) return cb(err, address, family);
+      if (Array.isArray(address)) {
+        if (address.some((entry) => typeof entry?.address === "string" && isLocalHostAddress(entry.address, localAddresses))) {
+          return cb(refused() as unknown as NodeJS.ErrnoException, []);
+        }
+        return cb(null, address, family);
+      }
+      if (typeof address === "string" && isLocalHostAddress(address, localAddresses)) {
+        return cb(refused() as unknown as NodeJS.ErrnoException, "", 0);
+      }
+      return cb(null, address, family);
+    });
+  }) as LookupFunction;
+}
+
+/** Refuse a download link to a private address or this server's own IP before a download client opens it. */
+export async function checkPublicUrl(
+  address: string,
+  lookup: LookupFunction = publicLookup,
+  localAddresses: ReadonlySet<string> = localHostAddresses(),
+): Promise<void> {
   const url = new URL(address);
-  checkUrl(url);
+  checkUrl(url, localAddresses);
   if (isIP(url.hostname.replace(/^\[|\]$/g, ""))) return;
-  await new Promise<void>((resolve, reject) => publicLookup(url.hostname, { all: true }, (error) => (error ? reject(error) : resolve())));
+  const checked = guardLookup(lookup, localAddresses);
+  await new Promise<void>((resolve, reject) => checked(url.hostname, { all: true }, (error) => (error ? reject(error) : resolve())));
 }
 
 const OWN_HEADERS = new Set(["host", "connection", "content-length", "transfer-encoding", "accept-encoding", "upgrade"]);
@@ -63,14 +112,22 @@ function unpack(body: Buffer, encoding: string | undefined): Buffer {
   }
 }
 
-/** `lookup` changes only in tests. */
-export async function fetchSitePage(request: SiteRequest, lookup: LookupFunction = publicLookup): Promise<SiteAnswer> {
+/** `lookup` and `localAddresses` change only in tests. */
+export async function fetchSitePage(
+  request: SiteRequest,
+  lookup: LookupFunction = publicLookup,
+  localAddresses?: ReadonlySet<string>,
+): Promise<SiteAnswer> {
   const signal = AbortSignal.timeout(10_000);
+  const hostAddresses = localAddresses ?? localHostAddresses();
+  const checkedLookup = lookup === publicLookup || localAddresses !== undefined
+    ? guardLookup(lookup, hostAddresses)
+    : lookup;
   let url = new URL(request.url);
   let current = request;
   for (let redirects = 0; ; redirects++) {
-    checkUrl(url);
-    const { response, body } = await send(url, current, signal, lookup);
+    checkUrl(url, hostAddresses);
+    const { response, body } = await send(url, current, signal, checkedLookup);
     const status = response.statusCode ?? 0;
     if ([301, 302, 303, 307, 308].includes(status) && response.headers.location && redirects < MAX_REDIRECTS) {
       const next = new URL(response.headers.location, url);

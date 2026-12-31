@@ -280,6 +280,61 @@ describe("Jellyfin listener gate", () => {
     expect(recovered.json().AccessToken).toEqual(expect.any(String));
   });
 
+  it("isolates per-account lockouts by forwarded client IP and exposes throttle status", async () => {
+    clock += 120_000;
+    signIns = 0;
+    const signInAsClient = (clientIp: string, password: string) => enabledApp.inject({
+      method: "POST", url: "/Users/AuthenticateByName", remoteAddress: PLAYBACK_PROXY,
+      headers: { host: PUBLIC_HOST, "x-forwarded-for": clientIp, authorization: DEVICE, "content-type": "application/json" },
+      payload: { Username: "viewer", Pw: password },
+    });
+    for (let i = 0; i < 3; i += 1) expect((await signInAsClient("198.51.100.10", "wrong-password")).statusCode).toBe(401);
+    // Client A is locked out and throttle status surfaces the active lockout.
+    expect((await signInAsClient("198.51.100.10", "viewer-password-1")).statusCode).toBe(429);
+    expect(enabled.throttleStatus("jellyfin")).toMatchObject({ activeLockouts: 1, lastScope: "account" });
+    expect(enabled.status("jellyfin").throttle).toMatchObject({ activeLockouts: 1, lastScope: "account" });
+    // Client B on another IP is NOT locked out of the same account by Client A's failed attempts.
+    const otherViewer = await signInAsClient("203.0.113.20", "viewer-password-1");
+    expect(otherViewer.statusCode).toBe(200);
+    expect(otherViewer.json().AccessToken).toEqual(expect.any(String));
+  });
+
+  it("rate limits direct Jellyfin and Emby sign-ins per peer and account", async () => {
+    let directNow = Date.parse("2026-12-22T12:00:00.000Z");
+    const settings = { serverName: "Tantalar", reportedVersion: "10.10.7" };
+    const identity = { serverId: "1".repeat(32), idKey: "2".repeat(64) };
+    for (const protocol of ["jellyfin", "emby"] as const) {
+      const app = await buildJellyfinServer({
+        protocol,
+        settings,
+        identity,
+        deviceTokens: new DeviceTokenService(db, auth, { protocol }),
+        source,
+        directSignInLimits: { accountAttempts: 3, accountWindowMs: 60_000, peerAttempts: 20, peerWindowMs: 60_000, now: () => directNow },
+      });
+      try {
+        const attempt = (peer: string, password: string) => app.inject({
+          method: "POST",
+          url: protocol === "emby" ? "/emby/Users/AuthenticateByName" : "/Users/AuthenticateByName",
+          remoteAddress: peer,
+          headers: { host: "media.local:8096", authorization: DEVICE, "content-type": "application/json" },
+          payload: { Username: "viewer", Pw: password },
+        });
+        for (let i = 0; i < 3; i += 1) expect((await attempt("192.168.1.50", "wrong-password")).statusCode).toBe(401);
+        const throttled = await attempt("192.168.1.50", "viewer-password-1");
+        expect(throttled.statusCode).toBe(429);
+        expect(Number(throttled.headers["retry-after"])).toBeGreaterThan(0);
+        // Another LAN peer can still sign in cleanly.
+        expect((await attempt("192.168.1.51", "viewer-password-1")).statusCode).toBe(200);
+        // Original peer recovers once the window expires.
+        directNow += 60_000;
+        expect((await attempt("192.168.1.50", "viewer-password-1")).statusCode).toBe(200);
+      } finally {
+        await app.close();
+      }
+    }
+  });
+
   it("applies a shared per-proxy limit across account names", async () => {
     clock += 120_000;
     signIns = 0;

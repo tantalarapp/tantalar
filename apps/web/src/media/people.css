@@ -7,9 +7,9 @@
   --avatar-size: 6rem;
   position: relative; display: grid; place-items: center; flex: 0 0 auto;
   width: var(--avatar-size); height: var(--avatar-size); overflow: hidden; border-radius: 50%;
-  background: var(--tantalar-color-surface-raised, #22263a); color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  background: var(--tantalar-color-surface-raised, #22263a); color: var(--tantalar-color-text-dimmed, #a3a8b3);
   /* A 1px image edge at low opacity, the same in both schemes. */
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 10%, transparent);
 }
 .tantalar-person-avatar[data-size="lg"] { --avatar-size: 8rem; }
 .tantalar-person-avatar__initials {
@@ -40,7 +40,7 @@
 .tantalar-cast__person .tantalar-person-avatar { transition: filter 150ms ease; }
 .tantalar-cast__person:hover .tantalar-person-avatar { filter: brightness(1.08); }
 .tantalar-cast__person:hover .tantalar-cast__name { text-decoration: underline; text-underline-offset: 3px; }
-.tantalar-cast__person:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 2px; }
+.tantalar-cast__person:focus-visible { outline: 2px solid var(--tantalar-color-primary, #c4f000); outline-offset: 2px; }
 .tantalar-cast__name {
   display: -webkit-box; overflow: hidden; max-width: 100%; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); font-weight: 500; line-height: 1.3; overflow-wrap: anywhere;
@@ -56,7 +56,7 @@
 .tantalar-cast__step svg { fill: currentColor; }
 .tantalar-title__crew a { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 36%, transparent); text-underline-offset: 3px; }
 .tantalar-title__crew a:hover { text-decoration-color: currentColor; }
-.tantalar-title__crew a:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: 2px; border-radius: 2px; }
+.tantalar-title__crew a:focus-visible { outline: 2px solid var(--tantalar-color-primary, #c4f000); outline-offset: 2px; border-radius: 2px; }
 
 /* Touch screens scroll the rail directly; the buttons only help a mouse. */
 @media (hover: none), (max-width: 47.99em) {

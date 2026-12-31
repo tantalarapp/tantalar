@@ -24,11 +24,15 @@ const NIGHTLY = "This is a nightly build. Pull the nightly image again to update
 /** Why "Update now" does not work in a copy without an installer. */
 const NO_INSTALLER: Readonly<Record<InstallKind, string>> = {
   docker: "This Docker installation cannot update itself without the host update service.",
+  unraid: "Unraid manages updates for this container from the Unraid Docker tab.",
+  kubernetes: "Kubernetes manages updates for this container. Update the image tag in your deployment or Helm values.",
   source: "This copy runs from the source code, so Tantalar cannot update itself here.",
   mac: "This copy of Tantalar cannot update itself.",
   windows: "This copy of Tantalar cannot update itself.",
   linux: "This copy of Tantalar cannot update itself.",
 };
+/** First automatic check runs shortly after startup on a new server instead of waiting 24 hours. */
+const INITIAL_CHECK_DELAY_MS = 60_000;
 
 /** The last release that a check read, and how the newest check ended. A failed check keeps the release. */
 interface Saved { readonly release: Release | null; readonly lastCheckedAt: string | null; readonly error: string | null }
@@ -74,7 +78,11 @@ export class Updates {
       if (error) return { state: "skipped", outcome: error };
       const release = this.#newer((await this.#saved()).release);
       return { outcome: release ? `Tantalar ${release.label} is available.` : "No newer version." };
-    }, { name: "Update check", scope: "Tantalar releases" });
+    }, {
+      name: "Update check",
+      scope: "Tantalar releases",
+      ...(this.#nightly ? {} : { initialDelayMs: INITIAL_CHECK_DELAY_MS }),
+    });
   }
 
   async status(): Promise<UpdateStatus> {
@@ -172,7 +180,10 @@ export class Updates {
     let last = (await this.#installs()).filter(install => !install.error).at(-1);
     if (!last) last = await this.#recordOlder();
     if (last?.version === this.#current.version) return;
-    const at = new Date().toISOString();
+    const nowMs = Date.now();
+    const prevMs = last ? Date.parse(last.at) : Number.NaN;
+    // Keep install timestamps strictly increasing so fast restarts never collide on key or sort order.
+    const at = new Date(Number.isFinite(prevMs) && nowMs <= prevMs ? prevMs + 1 : nowMs).toISOString();
     await this.#add(`installed:${at}`, { at, version: this.#current.version, label: this.#current.label, from: last?.version ?? null, error: null });
   }
 

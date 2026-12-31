@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, cleanupTempDirectories } from "./support/temp-directory.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -134,6 +134,48 @@ describe("scheduler persistence and idempotency", () => {
     expect(history.map((run) => [run.trigger, run.state])).toEqual([["scheduled", "succeeded"], ["manual", "blocked"]]);
     const row = await db.selectFrom("scheduler_jobs").select("nextRunAt").where("jobKey", "=", upgrade).executeTakeFirstOrThrow();
     expect(Date.parse(row.nextRunAt!)).toBeGreaterThan(Date.now() + 5 * 3_600_000);
+  });
+
+  it("orders runs with identical start timestamps deterministically by creation order", async () => {
+    const frozenMs = Date.parse("2027-02-01T12:00:00.000Z");
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(frozenMs);
+    try {
+      const sameMs = new Scheduler(db, 1000);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let started = false;
+      const holder = await sameMs.declareJob("test.equal-ts", "holder", "every 6h", async () => {
+        started = true;
+        await held;
+      }, { resource: "shared-slot" });
+      const waiter = await sameMs.declareJob("test.equal-ts", "waiter", "every 6h", () => ({ outcome: "ran after release" }), { resource: "shared-slot" });
+
+      const due = (...keys: string[]) => db.updateTable("scheduler_jobs").set({ nextRunAt: "2020-01-01T00:00:00Z" }).where("jobKey", "in", keys).execute();
+      await due(holder);
+      const first = sameMs.tick();
+      while (!started) await new Promise((resolve) => setTimeout(resolve, 2));
+
+      await due(waiter);
+      // Both the blocked manual run and the later scheduled run share the exact same frozen timestamp.
+      await sameMs.runNow(waiter);
+      release();
+      await first;
+      await sameMs.tick();
+
+      const { runs: descRuns } = await sameMs.listRuns(waiter);
+      expect(descRuns).toHaveLength(2);
+      expect(descRuns[0]!.startedAt).toBe(descRuns[1]!.startedAt);
+      expect(descRuns.map((run) => [run.trigger, run.state])).toEqual([
+        ["scheduled", "succeeded"],
+        ["manual", "blocked"],
+      ]);
+      expect(descRuns[0]!.id > descRuns[1]!.id).toBe(true);
+
+      const jobRow = (await sameMs.listJobs()).find((job) => job.jobKey === waiter);
+      expect(jobRow?.latestRun?.state).toBe("succeeded");
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it("ends a run whose start was saved while the database reported an error, and runs the job again", async () => {

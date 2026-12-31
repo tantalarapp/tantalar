@@ -14,7 +14,14 @@ import { safeJobError } from "./scheduler.js";
 export const FLOW_DOWNLOAD_CLIENT_PLUGINS = {
   "torrent-native": "dev.tantalar.plugin.torrent-native",
   "usenet-native": "dev.tantalar.plugin.usenet-native",
+  qbittorrent: "dev.tantalar.plugin.qbittorrent",
+  sabnzbd: "dev.tantalar.plugin.sabnzbd",
 } as const;
+
+const PROTOCOL_CLIENT_GROUPS: Readonly<Record<string, readonly string[]>> = {
+  "torrent-native": ["dev.tantalar.plugin.torrent-native", "dev.tantalar.plugin.qbittorrent"],
+  "usenet-native": ["dev.tantalar.plugin.usenet-native", "dev.tantalar.plugin.sabnzbd"],
+};
 
 export interface CoreFlowActionDeps {
   db: Kysely<Db>;
@@ -63,15 +70,32 @@ export function createCoreFlowActions(deps: CoreFlowActionDeps): FlowBuiltinActi
     },
 
     async downloads({ operation, clients }, ctx) {
-      const pluginIds: string[] = clients === "all" ? Object.values(FLOW_DOWNLOAD_CLIENT_PLUGINS) : [FLOW_DOWNLOAD_CLIENT_PLUGINS[clients]];
+      const mountedProviders = deps.container.providers(DOWNLOAD_CLIENT);
+      const mountedIds = new Set(mountedProviders.map((provider) => provider.pluginId));
+      // When `clients === "all"`, act on every mounted download client (including external
+      // qBittorrent and SABnzbd plugins). For a specific protocol target, fall through to its
+      // external counterpart if the built-in client was replaced.
+      const pluginIds: string[] = clients === "all"
+        ? mountedProviders.map((provider) => provider.pluginId)
+        : (PROTOCOL_CLIENT_GROUPS[clients] ?? [FLOW_DOWNLOAD_CLIENT_PLUGINS[clients as keyof typeof FLOW_DOWNLOAD_CLIENT_PLUGINS] ?? clients])
+            .filter((id) => mountedIds.has(id));
       // Waiting downloads pause first. If not, they start in the slots that the running ones leave.
       const from = operation === "pause" ? ["queued", "downloading"] : ["paused"];
       const to = operation === "pause" ? "paused" : "downloading";
       let changed = 0;
       let failed = 0;
       const errors: string[] = [];
+      const allJobs = await deps.downloadJobs.list();
+      const targetJobs = allJobs.filter((entry) => from.includes(entry.state));
+      if (pluginIds.length === 0) {
+        const unreachedClients = [...new Set(targetJobs.map((job) => job.providerPluginId))];
+        if (unreachedClients.length > 0) {
+          throw new Error(`No matching download client is running to ${operation} downloads (${unreachedClients.join(", ")}).`);
+        }
+        return { operation, clients, changed: 0, failed: 0, note: "No matching download client is running." };
+      }
       for (const pluginId of pluginIds) {
-        if (!deps.container.providers(DOWNLOAD_CLIENT).some(provider => provider.pluginId === pluginId)) continue;
+        if (!mountedIds.has(pluginId)) continue;
         if (operation === "resume" && deps.container.hasProviders(VPN_BINDING)) {
           // Same gate as the queue resume action: never resume while the VPN binding blocks network use.
           const gate = await deps.container.resolve(VPN_BINDING).invoke("pre-dispatch-check", { clientId: pluginId }) as { allowDispatch?: boolean; health?: string };
@@ -81,8 +105,7 @@ export function createCoreFlowActions(deps: CoreFlowActionDeps): FlowBuiltinActi
           }
         }
         const owner = deps.container.resolveProvider(DOWNLOAD_CLIENT, pluginId);
-        const jobs = await deps.downloadJobs.list();
-        for (const job of from.flatMap(state => jobs.filter(entry => entry.state === state))) {
+        for (const job of from.flatMap(state => allJobs.filter(entry => entry.state === state))) {
           if (ctx.signal.aborted) throw ctx.signal.reason;
           if (job.providerPluginId !== pluginId || !job.providerJobId) continue;
           try {

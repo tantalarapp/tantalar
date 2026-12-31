@@ -4,10 +4,10 @@
    opaque, frosted and clear blur the picture. A gradient above it softens its top edge. */
 .tantalar-player {
   --player-unit: var(--tantalar-space-unit, 4px);
-  --player-text: var(--tantalar-color-media-text, #eef0f6);
+  --player-text: var(--tantalar-color-media-text, #f2f4ee);
   --player-overlay: var(--tantalar-color-media-overlay, #10121a);
-  --player-accent: var(--tantalar-color-media-accent, #80b4ff);
-  --player-surface: var(--tantalar-color-media-surface, #222634);
+  --player-accent: var(--tantalar-color-media-accent, #c4f000);
+  --player-surface: var(--tantalar-color-media-surface, #1f222b);
   --player-ease: var(--tantalar-media-ease, cubic-bezier(0.23, 1, 0.32, 1));
   --player-gutter: calc(var(--player-unit) * 6);
   position: relative; height: 100dvh; min-width: 0; overflow: hidden;
@@ -71,8 +71,113 @@
 .tantalar-player__controls:has(:focus-visible) { opacity: 1; transform: none; pointer-events: auto; }
 .tantalar-player__surface:has(.tantalar-player__controls :focus-visible) .tantalar-player__top { opacity: 1; transform: none; }
 
-.tantalar-player__timeline { display: flex; align-items: center; margin-bottom: var(--player-unit); }
+.tantalar-player__timeline { position: relative; display: flex; align-items: center; margin-bottom: var(--player-unit); }
 .tantalar-player__timeline input { flex: 1; min-width: 0; }
+
+/* Seek-bar trickplay thumbnail preview bubble. Concentric 8px outer / 4px inner frame. */
+.tantalar-player__seek-preview {
+  position: absolute;
+  bottom: calc(100% + calc(var(--player-unit) * 3));
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--player-unit);
+  padding: var(--player-unit);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: color-mix(in srgb, var(--player-overlay) 92%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--player-text) 22%, transparent), 0 10px 28px rgb(0 0 0 / 55%);
+  pointer-events: none;
+  animation: tantalar-player-fade-up 140ms var(--player-ease);
+}
+.tantalar-player__seek-preview-frame {
+  border-radius: calc(var(--tantalar-radius-md, 8px) - var(--player-unit));
+  background-color: var(--player-overlay);
+  background-repeat: no-repeat;
+  overflow: hidden;
+}
+.tantalar-player__seek-preview-time {
+  padding: 0 var(--player-unit) 2px;
+  color: var(--player-text);
+  font-size: calc(var(--tantalar-font-size-base, 15px) * 12 / 15);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+/* Skip intro / recap / credits floating overlay anchored bottom-right above transport. */
+.tantalar-player__skip-wrap {
+  position: absolute;
+  right: var(--player-gutter);
+  bottom: calc(var(--player-controls-height, 104px) + calc(var(--player-unit) * 4));
+  z-index: 2;
+  pointer-events: none;
+  transition: bottom 200ms var(--player-ease);
+}
+.tantalar-player__skip-wrap[data-controls-hidden="true"] {
+  bottom: calc(var(--player-unit) * 6);
+}
+.tantalar-player__skip-segment {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--player-unit) * 2);
+  min-height: 44px;
+  padding: 0 calc(var(--player-unit) * 4.5);
+  border: 1px solid color-mix(in srgb, var(--player-text) 30%, transparent);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: color-mix(in srgb, var(--player-overlay) 88%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: var(--player-text);
+  font: inherit;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 42%);
+  animation: tantalar-player-fade-up 180ms var(--player-ease);
+  transition: background-color 140ms var(--player-ease), border-color 140ms var(--player-ease), transform 120ms var(--player-ease);
+}
+.tantalar-player__skip-segment svg {
+  width: calc(var(--player-unit) * 4);
+  height: calc(var(--player-unit) * 4);
+  fill: currentColor;
+  flex-shrink: 0;
+}
+.tantalar-player__skip-key {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--player-text) 24%, transparent);
+  background: color-mix(in srgb, var(--player-text) 10%, transparent);
+  color: color-mix(in srgb, var(--player-text) 86%, transparent);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1;
+}
+@media (hover: hover) and (pointer: fine) {
+  .tantalar-player__skip-segment:hover {
+    background: color-mix(in srgb, var(--player-surface) 94%, transparent);
+    border-color: var(--player-accent);
+  }
+}
+.tantalar-player__skip-segment:active { transform: scale(0.97); }
+.tantalar-player__skip-segment:focus-visible {
+  outline: 2px solid var(--player-accent);
+  outline-offset: 2px;
+}
+@media (max-width: 47.99em), (pointer: coarse) {
+  .tantalar-player__skip-key { display: none; }
+}
+@keyframes tantalar-player-fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .tantalar-player__transport { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: calc(var(--player-unit) * 2); }
 .tantalar-player__cluster { display: flex; align-items: center; gap: var(--player-unit); min-width: 0; }
 .tantalar-player__cluster--center { gap: calc(var(--player-unit) * 3); }
@@ -145,6 +250,14 @@
   max-height: min(var(--player-panel-height, 70dvh), 70dvh);
 }
 .tantalar-player__panel-title { margin: 0; padding: calc(var(--player-unit) * 2); font-size: inherit; font-weight: 600; }
+.tantalar-player__menu-note {
+  margin: 0;
+  padding: 0 calc(var(--player-unit) * 2) calc(var(--player-unit) * 2);
+  max-width: 28ch;
+  font-size: 0.85em;
+  line-height: 1.35;
+  color: color-mix(in srgb, var(--player-text) 78%, var(--player-surface));
+}
 .tantalar-player__panel-header { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--player-unit) * 2); }
 .tantalar-player__panel .tantalar-player__button { border-radius: var(--tantalar-radius-md, 8px); }
 .tantalar-player__menu-row {
@@ -217,7 +330,7 @@
 .tantalar-player__notice > [role="alert"] { display: flex; flex-direction: column; align-items: center; gap: var(--player-unit); }
 .tantalar-player__notice .tantalar-player__notice-title { font-weight: 600; }
 .tantalar-player__notice-text { color: color-mix(in srgb, var(--player-text) 80%, var(--player-overlay)); }
-.tantalar-player__notice-warning { color: color-mix(in srgb, var(--tantalar-color-warning, #f5a524) 45%, var(--player-text)); }
+.tantalar-player__notice-warning { color: color-mix(in srgb, var(--tantalar-color-warning, #ffb547) 45%, var(--player-text)); }
 .tantalar-player__notice-detail { font-size: calc(var(--tantalar-font-size-base, 15px) * 13 / 15); color: color-mix(in srgb, var(--player-text) 65%, var(--player-overlay)); }
 .tantalar-player__spinner {
   width: calc(var(--player-unit) * 10); height: calc(var(--player-unit) * 10); margin-bottom: var(--player-unit);
@@ -322,10 +435,11 @@
 }
 @keyframes tantalar-player-wait { to { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) {
-  .tantalar-player__controls, .tantalar-player__top, .tantalar-player__button, .tantalar-player__action { transition: none; }
+  .tantalar-player__controls, .tantalar-player__top, .tantalar-player__button, .tantalar-player__action, .tantalar-player__skip-wrap, .tantalar-player__skip-segment { transition: none; }
+  .tantalar-player__skip-segment, .tantalar-player__seek-preview { animation: none; }
   /* A slow opacity change still shows that the player works. */
   .tantalar-player__spinner { animation: tantalar-player-wait 2s ease-in-out infinite alternate; }
   .tantalar-player__controls[data-hidden="true"], .tantalar-player__top[data-hidden="true"] { transform: none; }
-  .tantalar-player__button:active:not(:disabled), .tantalar-player__action:active { transform: none; }
+  .tantalar-player__button:active:not(:disabled), .tantalar-player__action:active, .tantalar-player__skip-segment:active { transform: none; }
   .tantalar-player__controls input[type="range"]::-webkit-slider-thumb { transition: none; }
 }

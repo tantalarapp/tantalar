@@ -98,7 +98,9 @@ export async function libraryTitles(rows: readonly Row[], seriesFiles?: Discover
   const titles: Title[] = [...movies.values()];
   const files = seriesFiles && series.length ? await seriesFiles(series.map(row => row.fileId)) : new Map<string, SeriesFile>();
   for (const group of groupSeries(series, files)) {
-    const members = group.members.map(member => member.item);
+    const episodes = group.members.filter(member => !member.isTrailer);
+    const active = episodes.length > 0 ? episodes : group.members;
+    const members = active.map(member => member.item);
     titles.push({ key: `series:${group.key}`, kind: "series", members, order: Math.max(...members.map(row => order.get(row.fileId)!)) });
   }
   return titles;

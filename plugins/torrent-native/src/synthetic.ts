@@ -51,7 +51,14 @@ export interface SyntheticTorrent {
 export function makeSyntheticTorrent(
   dir: string,
   name: string,
-  opts?: { fileCount?: number; fileBytes?: number; pieceLength?: number; announceUrls?: string[]; isPrivate?: boolean },
+  opts?: {
+    fileCount?: number;
+    fileBytes?: number;
+    pieceLength?: number;
+    announceUrls?: string[];
+    webSeeds?: string[];
+    isPrivate?: boolean;
+  },
 ): SyntheticTorrent {
   mkdirSync(dir, { recursive: true });
   const fileCount = opts?.fileCount ?? 2;
@@ -81,6 +88,7 @@ export function makeSyntheticTorrent(
     ? [...new Set(opts.announceUrls)]
     : [`https://${name.toLowerCase()}.invalid/announce`];
   const announce = announceUrls[0]!;
+  const webSeeds = opts?.webSeeds?.length ? [...new Set(opts.webSeeds)] : [];
   const infoDict = bdict({
     name: bstr(name),
     "piece length": bint(pieceLength),
@@ -94,13 +102,12 @@ export function makeSyntheticTorrent(
     ...(announceUrls.length > 1
       ? { "announce-list": blist(announceUrls.map((url) => blist([bstr(url)]))) }
       : {}),
+    ...(webSeeds.length > 0
+      ? { "url-list": blist(webSeeds.map((url) => bstr(url))) }
+      : {}),
   });
 
-  const infoMarker = Buffer.from("4:info", "ascii");
-  const idx = metainfo.indexOf(infoMarker);
-  // The outer dict closes with a single 'e' after the info dict value.
-  const infoEnd = metainfo.length - 1;
-  const infoHash = createHash("sha1").update(metainfo.subarray(idx + infoMarker.length, infoEnd)).digest("hex");
+  const infoHash = createHash("sha1").update(infoDict).digest("hex");
 
   const torrentPath = join(dir, `${name}.torrent`);
   writeFileSync(torrentPath, metainfo);

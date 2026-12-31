@@ -850,14 +850,41 @@ function extraOfShow(path: string, root: string): ReturnType<typeof showExtra> {
 }
 
 /**
+ * True when an episode-numbered file sits inside an extras or trailers subfolder
+ * of its own show (for example "Show/Trailers/Show S01E01.mkv"), while allowing
+ * an unrelated show nested under a folder whose name disagrees with the files.
+ */
+function seriesExtraFolder(path: string, root: string, title: string): boolean {
+  const inside = relative(root, path);
+  if (inside.startsWith("..") || isAbsolute(inside)) return false;
+  const folders = inside.split(sep).slice(0, -1);
+  if (folders.length < 2) return false;
+  const plain = (text: string) => text.replace(/[._]+/g, " ").toLowerCase();
+  const file = plain(basename(path, extname(path)));
+  const shows = folders.map(folder => plain(naming(folder, true)?.title ?? folder));
+  const show = shows.findLast(name => file.startsWith(name)) ?? "";
+  const extraIndex = folders.findIndex((folder, index) => index > 0 && shows[index] !== show && showExtra([folder], "") === "folder");
+  if (extraIndex < 1) return false;
+  return folders.slice(0, extraIndex).some(folder => {
+    const folderTitle = naming(folder, true)?.title ?? folder;
+    return sameTitleOrArticle(folderTitle, title) || relatedNames(folderTitle, title);
+  });
+}
+
+/**
  * Titles that lost a file: `lost` rows are deleted, or their files have another match now. A movie version or
  * an episode without any other file is no longer acquired, so a monitored title is wanted again.
  * An unmatched file with the same name, in any library, can be the renamed or moved file, so that title does not change.
  * Without a readable episode number, such a file holds all episodes of its show. The extras of a show hold nothing.
  * `elsewhere` are files in the folders of other libraries that no scan has found yet. They count as unmatched files.
  */
-export async function releaseMissingTitles(db: Kysely<Db>, container: ServiceContainer,
-  lost: ReadonlyArray<{ itemKey: string; versionId: string; path: string }>, elsewhere: ReadonlyArray<{ path: string; rootPath: string }> = []): Promise<void> {
+export async function releaseMissingTitles(
+  db: Kysely<Db>,
+  container: ServiceContainer,
+  lost: ReadonlyArray<{ itemKey: string; versionId: string; path: string }>,
+  elsewhere: ReadonlyArray<{ path: string; rootPath: string }> = [],
+  options: { unmonitor?: boolean } = {},
+): Promise<void> {
   const unmatchedFiles = elsewhere.map(file => ({ fileId: `disk:${file.path}`, ...file }));
   unmatchedFiles.push(...await db.selectFrom("media_catalog").innerJoin("libraries", "libraries.id", "media_catalog.libraryId")
     .select(["media_catalog.fileId", "media_catalog.path", "libraries.rootPath"]).where("itemKey", "like", "existing:%").execute());
@@ -897,13 +924,22 @@ export async function releaseMissingTitles(db: Kysely<Db>, container: ServiceCon
       episodes.set(episode.seriesId, keys);
       for (const key of episode.episodeKeys) if (!held.has(key)) keys.add(key);
     } else if (!left.length) {
-      const record = await automation("movies").invoke("get-movie", { movieId: itemKey }).catch(() => null) as { title?: unknown } | null;
+      const record = await automation("movies").invoke("get-movie", { movieId: itemKey }).catch(() => null) as { title?: unknown; monitored?: boolean } | null;
       const names = [record?.title, fileTitle(row.path)];
-      if (!record || unmatched.some(file => !file.marker && file.titles.some(title => names.some(name => sameTitleOrArticle(name, title))))) continue;
+      if (!record || (!options.unmonitor && unmatched.some(file => !file.marker && file.titles.some(title => names.some(name => sameTitleOrArticle(name, title)))))) continue;
+      if (options.unmonitor && record.monitored) {
+        await automation("movies").invoke("set-monitoring", { movieId: itemKey, monitored: false }).catch(() => undefined);
+      }
       await automation("movies").invoke("release-acquired", { movieId: itemKey, versionId: row.versionId });
     }
   }
-  for (const [seriesId, keys] of episodes) if (keys.size) await automation("series").invoke("release-acquired", { seriesId, episodeKeys: [...keys] });
+  for (const [seriesId, keys] of episodes) {
+    if (!keys.size) continue;
+    if (options.unmonitor) {
+      await automation("series").invoke("set-monitoring", { seriesId, monitored: false }).catch(() => undefined);
+    }
+    await automation("series").invoke("release-acquired", { seriesId, episodeKeys: [...keys] });
+  }
 }
 
 /**
@@ -951,7 +987,7 @@ export async function identifyCatalogFile(container: ServiceContainer, path: str
   if (identity.kind === "movie" && movieExtra(path, assignment?.root)) {
     throw Object.assign(new Error("This file is a trailer or another extra of a film. It was left unmatched"), { statusCode: 409 });
   }
-  if (identity.kind === "series" && episodeExtra(path, assignment?.durationMs)) {
+  if (identity.kind === "series" && (episodeExtra(path, assignment?.durationMs) || (assignment?.root && seriesExtraFolder(path, assignment.root, identity.title)))) {
     throw Object.assign(new Error("This file is a trailer or another extra of an episode. It was left unmatched"), { statusCode: 409 });
   }
   if (identity.kind === "movie" && assignment) {

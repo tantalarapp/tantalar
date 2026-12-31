@@ -6,8 +6,8 @@
   --activity-label: 6.5rem;
   --activity-gap: 0.75rem;
   padding: 0.75rem 1rem;
-  border-block: 1px solid var(--tantalar-color-border, #2c3143);
-  background: color-mix(in srgb, var(--tantalar-color-surface, #191c27) 62%, transparent);
+  border-block: 1px solid var(--tantalar-color-border, #2d3039);
+  background: color-mix(in srgb, var(--tantalar-color-surface, #171920) 62%, transparent);
 }
 
 .tantalar-activity-map__head,
@@ -31,7 +31,7 @@
 
 .tantalar-activity-map__range.mantine-Text-root,
 .tantalar-activity-map__lane > span {
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
 }
 
 .tantalar-activity-map__chart {
@@ -61,18 +61,18 @@
   position: absolute;
   inset-block: 0;
   width: 1px;
-  background: color-mix(in srgb, var(--tantalar-color-border, #2c3143) 60%, transparent);
+  background: color-mix(in srgb, var(--tantalar-color-border, #2d3039) 60%, transparent);
 }
 
 .tantalar-activity-map__plot > i[data-day] {
-  background: color-mix(in srgb, var(--tantalar-color-text-dimmed, #9aa0b4) 55%, transparent);
+  background: color-mix(in srgb, var(--tantalar-color-text-dimmed, #a3a8b3) 55%, transparent);
 }
 
 .tantalar-activity-map__band {
   position: absolute;
   inset-block: 0;
   min-width: 2px;
-  background: color-mix(in srgb, var(--tantalar-color-primary, #4d8df6) 18%, transparent);
+  background: color-mix(in srgb, var(--tantalar-color-primary, #c4f000) 18%, transparent);
 }
 
 .tantalar-activity-map__lane {
@@ -91,7 +91,7 @@
   position: relative;
   min-width: 0;
   height: 1.75rem;
-  border-block-end: 1px solid var(--tantalar-color-border, #2c3143);
+  border-block-end: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .tantalar-activity-map__bar {
@@ -119,18 +119,18 @@
 }
 
 .tantalar-activity-map__bar[aria-pressed="true"]::before {
-  background: var(--tantalar-color-text, #eef0f6);
+  background: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-activity-map__bar:focus-visible {
   z-index: 1;
-  outline: 2px solid var(--tantalar-color-primary, #4d8df6);
+  outline: 2px solid var(--tantalar-color-primary, #c4f000);
   outline-offset: 1px;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .tantalar-activity-map__bar:hover {
-    background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 14%, transparent);
+    background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 14%, transparent);
   }
 }
 
@@ -140,7 +140,7 @@
   align-items: center;
   justify-content: center;
   gap: 0.75rem;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.875rem;
 }
 
@@ -154,7 +154,7 @@
 }
 
 .tantalar-activity-map__connection:not(:empty) {
-  color: var(--tantalar-color-warning, #f5a524);
+  color: var(--tantalar-color-warning, #ffb547);
   font-size: 0.75rem;
   font-weight: 600;
 }
@@ -163,7 +163,7 @@
   position: relative;
   height: 1.25rem;
   margin-inline-start: calc(var(--activity-label) + var(--activity-gap));
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
@@ -176,7 +176,7 @@
 }
 
 .tantalar-activity-map__axis > span[data-day] {
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   font-weight: 600;
 }
 

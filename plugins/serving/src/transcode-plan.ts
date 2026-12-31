@@ -29,6 +29,10 @@ export interface TranscodePlan {
   maxHeight: number;
   /** Output video bitrate limit. */
   maxBitrateKbps: number;
+  /** Human-readable explanation when the bitrate ceiling is below the policy ceiling (e.g. 720p remote limit). */
+  bitrateLimitReason?: string;
+  /** Human-readable explanation when output height is capped below the requested height (e.g. software HDR tone mapping). */
+  heightLimitReason?: string;
   /** Average video bitrate for an encoder that cannot aim at a quality. */
   targetBitrateKbps: number;
   /** Output size when the source size is known. */
@@ -220,6 +224,13 @@ export function planTranscode(input: PlanInput): TranscodePlan {
     // Not the limit: a small film must not become larger than its source.
     targetBitrateKbps: Math.min(maxBitrateKbps, Math.max(ladderBitrate(maxHeight), entry.bitrateKbps ?? 0)),
   };
+  if (!copyVideo && toneMap && maxHeight < heightLimit) {
+    plan.heightLimitReason = `Output height is capped at ${maxHeight}p because HDR-to-SDR software transcoding without a GPU limits output to ${maxHeight}p.`;
+  }
+  const heightCapKbps = heightBitrate(maxHeight, network, policy.transcodeCacheMaxBytes, entry.durationMs);
+  if (!copyVideo && maxBitrateKbps < policyBitrate && heightCapKbps <= maxBitrateKbps) {
+    plan.bitrateLimitReason = `Applied ceiling (${maxBitrateKbps.toLocaleString("en-US")} kbps) is set by the ${maxHeight}p ${network === "remote" ? "remote " : ""}resolution limit instead of the ${policyBitrate.toLocaleString("en-US")} kbps ${network} ceiling.`;
+  }
   // H.264 with AAC stays in MPEG-TS, which plays on each device.
   if (takesFmp4 && (copySurround || (copyVideo && entry.videoCodec !== "h264"))) plan.fmp4 = true;
   if (plan.fmp4 && copyVideo && entry.videoCodec === "hevc") plan.videoTag = "hvc1";

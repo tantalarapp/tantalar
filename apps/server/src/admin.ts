@@ -278,13 +278,15 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps): void
     if (!await requireAdmin(request, reply)) return;
     const { id } = request.params as { id: string };
     if (id.startsWith("default:")) {
-      if (!["diver", "ghost", "jellyfish", "monster", "moon", "octopus", "penguin", "popcorn", "projector", "whale", "logo-cinematic"].some(name => id === `default:${name}`)) return reply.code(404).send({ error: "Picture not found." });
-      await deps.db.insertInto("plugin_documents").values({ pluginId: albumOwner, docKey: id, doc: "{}", updatedAt: new Date().toISOString() })
-        .onConflict(conflict => conflict.columns(["pluginId", "docKey"]).doNothing()).execute();
-    } else {
-      await deps.db.deleteFrom("plugin_documents").where("pluginId", "=", albumOwner).where("docKey", "=", id).execute();
+      return reply.code(400).send({ error: "Built-in profile pictures cannot be deleted." });
     }
+    await deps.db.deleteFrom("plugin_documents").where("pluginId", "=", albumOwner).where("docKey", "=", id).execute();
     return reply.code(204).send();
+  });
+  app.post("/api/v1/profile-album/restore-defaults", async (request: Req, reply: any) => {
+    if (!await requireAdmin(request, reply)) return;
+    await deps.db.deleteFrom("plugin_documents").where("pluginId", "=", albumOwner).where("docKey", "like", "default:%").execute();
+    return { restored: true };
   });
 
   // ---- Users management -------------------------------------------------

@@ -180,6 +180,12 @@ export class KeptLists {
     return list;
   }
 
+  /** Immediately clear kept lists for one viewer (or all viewers) after watch-state changes. */
+  invalidate(viewerId?: string): void {
+    if (viewerId !== undefined) this.#viewers.delete(viewerId);
+    else this.#viewers.clear();
+  }
+
   /** The timer starts again only while a viewer has lists. */
   #removeExpired(): void {
     const now = performance.now();

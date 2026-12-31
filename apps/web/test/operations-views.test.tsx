@@ -411,6 +411,34 @@ describe("Control operation views", () => {
       expect(screen.getByRole("button", { name: /View Recep Ivedik 8/ })).toBeTruthy();
     });
 
+    it("keeps cards added during the current visit after Restore hidden titles and stale feed refreshes", async () => {
+      const managedItems: Array<{ id: string; kind: "movie" | "series"; provider: string; externalId: string; monitored: boolean }> = [];
+      apiMock.discovery
+        .mockResolvedValueOnce({ candidates: [lost, recep], hidden: [doraemon], similar: [] })
+        // Refreshed server feed omits recep because it is now managed.
+        .mockResolvedValue({ candidates: [lost, doraemon], hidden: [], similar: [] });
+      apiMock.managedIdentities.mockImplementation(async () => ({ items: [...managedItems] }));
+      apiMock.addManagedMedia.mockImplementation(async () => {
+        managedItems.push({ id: "movie-tmdb-3", kind: "movie", provider: "tmdb", externalId: "tmdb-3", monitored: true });
+        return { item: { id: "movie-tmdb-3", kind: "movie", title: recep.title, monitored: true }, created: true };
+      });
+      apiMock.deleteManagedMedia.mockImplementation(async () => { managedItems.length = 0; });
+      mount(<DiscoveryView />);
+      fireEvent.click(await screen.findByRole("button", { name: /View Recep Ivedik 8 details/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Add only" }));
+      await screen.findByRole("button", { name: "Undo, remove Recep Ivedik 8 from managed titles" });
+
+      fireEvent.click(screen.getByRole("button", { name: "Restore hidden titles (1)" }));
+      expect(await screen.findByText("Doraemon is restored.")).toBeTruthy();
+      // The added card stays visible with Undo even though the refreshed feed omitted managed titles.
+      expect(screen.getByRole("button", { name: /View Recep Ivedik 8 details, added/ })).toBeTruthy();
+      const undo = screen.getByRole("button", { name: "Undo, remove Recep Ivedik 8 from managed titles" });
+      fireEvent.click(undo);
+      expect(await screen.findByRole("button", { name: /View Recep Ivedik 8 details,/ })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Undo, remove Recep Ivedik 8/ })).toBeNull();
+    });
+
     it("keeps a title when it cannot be hidden", async () => {
       apiMock.discovery.mockResolvedValue(feed);
       apiMock.dismissSuggestion.mockRejectedValueOnce(new Error("Unavailable"));
@@ -1625,7 +1653,7 @@ describe("Control operation views", () => {
     expect((await screen.findByTestId("metadata-mode")).textContent).toBe("Hosted by Tantalar");
     expect(screen.getByTestId("metadata-state").textContent).toBe("Connected");
     // The privacy note sits beside the mode, and the attribution stays visible.
-    expect(screen.getByText(/Tantalar sends your search to TMDB. Only Tantalar sees your server’s IP address./)).toBeTruthy();
+    expect(screen.getByText(/only Tantalar sees your server’s IP address for searches\. Artwork and images load directly from TMDB\./)).toBeTruthy();
     expect(screen.getByText(/Tantalar is not endorsed or certified by TMDB/)).toBeTruthy();
     expect(screen.queryByLabelText("TMDB API key")).toBeNull();
 
@@ -2449,6 +2477,14 @@ describe("Control operation views", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(await screen.findByText(/Editing is paused/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add server" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("explains in the manual Add Usenet job form that manual downloads are not linked to a library title", async () => {
+    apiMock.usenetConfiguration.mockResolvedValue(savedUsenet);
+    apiMock.plugins.mockResolvedValue(usenetPlugin("healthy"));
+    mount(<AcquisitionControl adminId="admin-1" activeSection="usenet" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add Usenet job" }));
+    expect(await screen.findByText(/Manual downloads are not automatically linked to a library title\./)).toBeTruthy();
   });
 
   it("keeps the last good Usenet list read-only after a failed refresh and unlocks it on Retry", async () => {

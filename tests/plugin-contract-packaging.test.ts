@@ -18,6 +18,7 @@ import {
   PackageError,
   installDirFor,
 } from "@tantalar/plugin-sdk";
+import { inspectPluginPackage } from "../apps/server/src/plugin-package.js";
 
 const goodManifest = {
   id: "dev.tantalar.plugin.sample",
@@ -124,6 +125,22 @@ describe(".tpk packaging security", () => {
     writePackage(dir, goodManifest);
     symlinkSync("/etc/hosts", join(dir, "link"));
     await expect(packPlugin(dir)).rejects.toThrow(PackageError);
+  });
+
+  it("skips symlinks inside node_modules and produces a gzip tar archive accepted by the server", async () => {
+    const root = mkdtempSync(join(tmpdir(), "tpk-server-compat-"));
+    const dir = join(root, "pkg");
+    const communityManifest = { ...goodManifest, id: "com.example.plugin.sample" };
+    writePackage(dir, communityManifest);
+    mkdirSync(join(dir, "node_modules"), { recursive: true });
+    symlinkSync("/etc/hosts", join(dir, "node_modules", "linked-dep"));
+    const packedA = await packPlugin(dir);
+    const packedB = await packPlugin(dir);
+    expect(packedA.archive.equals(packedB.archive)).toBe(true);
+    expect(packedA.entries.some((entry) => entry.name.startsWith("node_modules"))).toBe(false);
+    const inspected = await inspectPluginPackage(packedA.archive);
+    expect(inspected.manifest.id).toBe(communityManifest.id);
+    expect(inspected.fileCount).toBe(packedA.entries.length);
   });
 });
 

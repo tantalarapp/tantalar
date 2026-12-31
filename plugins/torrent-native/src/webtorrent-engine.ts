@@ -8,11 +8,12 @@
  *    torrents. Private torrents (BEP 27 `info.private === 1`) always keep DHT
  *    and PEX disabled.
  *
- * In "public" mode an HTTP tracker, also after a redirect, and a peer that
- * Tantalar contacts must have a public address. A torrent can name any address.
+ * In "public" mode an HTTP tracker, a web seed, also after a redirect, and a
+ * peer that Tantalar contacts must have a public address. A torrent can name any
+ * address.
  *
- * LSD, web seeds, NAT traversal (UPnP/PMP), and uTP stay disabled. No external
- * daemon is started or contacted.
+ * LSD, NAT traversal (UPnP/PMP), and uTP stay disabled. Web seeds stay disabled
+ * outside "public" mode. No external daemon is started or contacted.
  *
  * WebTorrent and the quarantine store are MIT licensed. WebTorrent is pinned
  * to 1.9.7 because later releases require either obsolete JSON import syntax
@@ -40,12 +41,16 @@ import {
   type TorrentEngine,
   type TorrentInputLimits,
 } from "./engine.js";
+import { attachWebSeedAgent, installTrackerSafety } from "./tracker-transport.js";
 
 type NativeTorrent = WebTorrent.Torrent & {
   readonly torrentFile: Buffer;
   readonly pieces: Array<unknown | null>;
   readonly wires: Array<{ destroy(): void }>;
   readonly private?: boolean;
+  readonly urlList?: readonly string[];
+  readonly _peers?: Record<string, unknown>;
+  readonly addWebSeed?: (url: string) => void;
   readonly discovery?: { tracker?: { update(): void } };
 };
 
@@ -179,6 +184,8 @@ export class WebTorrentEngine implements TorrentEngine {
   #maxConns: number;
   /** Bytes per second for all peers together. -1 is no limit; WebTorrent reads 0 as a stop. */
   #downloadLimit: number;
+  /** Upload bytes per second for all peers together. -1 is no limit; WebTorrent reads 0 as a stop. */
+  #uploadLimit: number;
   #destroyed = false;
   #limits: TorrentInputLimits;
   readonly #trackerMode: TrackerMode;
@@ -209,16 +216,17 @@ export class WebTorrentEngine implements TorrentEngine {
       : false;
     this.#maxConns = WebTorrentEngine.#connectionLimit(options.maxConnections);
     this.#downloadLimit = options.downloadLimitBytesPerSecond || -1;
+    this.#uploadLimit = options.uploadLimitBytesPerSecond || -1;
     this.#clientOptions = {
       tracker: this.#trackerMode === "disabled" ? false : {},
       dht: dhtOption,
       lsd: false,
-      webSeeds: false,
+      webSeeds: allowPublic,
       utp: false,
       // WebTorrent 1.9.7 controls PEX per-torrent via the `private` option
       // (passed in #fetchMagnetMetadata and #waitForReady) and does not run
       // UPnP/NAT-PMP port mapping.
-      uploadLimit: options.uploadLimitBytesPerSecond ?? -1,
+      uploadLimit: this.#uploadLimit,
     } as WebTorrent.Options;
   }
 
@@ -226,9 +234,17 @@ export class WebTorrentEngine implements TorrentEngine {
   #start(): Promise<WebTorrent.Instance> {
     this.#starting ??= Promise.all([import("webtorrent"), import("@tantalar/plugin-sdk/public-agent")]).then(([{ default: Client }, { PublicAgent }]) => {
       if (this.#destroyed) throw new Error("torrent: engine is destroyed");
-      const agent = new PublicAgent();
-      const tracker = this.#trackerMode === "public" ? { tracker: { proxyOpts: { httpAgent: agent, httpsAgent: agent } } } : {};
-      const client = new Client({ ...this.#clientOptions, ...tracker, maxConns: this.#maxConns, downloadLimit: this.#downloadLimit });
+      installTrackerSafety();
+      const agent = this.#trackerMode === "public" ? new PublicAgent() : undefined;
+      const tracker = agent ? { tracker: { proxyOpts: { httpAgent: agent, httpsAgent: agent } } } : {};
+      const client = new Client({
+        ...this.#clientOptions,
+        ...tracker,
+        maxConns: this.#maxConns,
+        downloadLimit: this.#downloadLimit,
+        uploadLimit: this.#uploadLimit,
+      });
+      if (agent) attachWebSeedAgent(client, agent);
       client.on("error", (error) => {
         this.#fatalError = errorOf(error);
       });
@@ -253,7 +269,12 @@ export class WebTorrentEngine implements TorrentEngine {
    * Apply changed download settings to live torrents. WebTorrent reads the
    * per-torrent connection cap on every peer drain, so no torrent restarts.
    */
-  updateLimits(options: { readonly maxConnections?: number; readonly maxPayloadBytes?: number; readonly downloadLimitBytesPerSecond?: number }): void {
+  updateLimits(options: {
+    readonly maxConnections?: number;
+    readonly maxPayloadBytes?: number;
+    readonly downloadLimitBytesPerSecond?: number;
+    readonly uploadLimitBytesPerSecond?: number;
+  }): void {
     if (options.maxConnections !== undefined) {
       this.#maxConns = WebTorrentEngine.#connectionLimit(options.maxConnections);
       if (this.#client) (this.#client as WebTorrent.Instance & { maxConns: number }).maxConns = this.#maxConns;
@@ -265,6 +286,14 @@ export class WebTorrentEngine implements TorrentEngine {
       this.#downloadLimit = options.downloadLimitBytesPerSecond || -1;
       this.#client?.throttleDownload(this.#downloadLimit);
     }
+    if (options.uploadLimitBytesPerSecond !== undefined) {
+      this.#uploadLimit = options.uploadLimitBytesPerSecond || -1;
+      this.#client?.throttleUpload(this.#uploadLimit);
+    }
+  }
+
+  get uploadLimitBytesPerSecond(): number {
+    return this.#uploadLimit > 0 ? this.#uploadLimit : 0;
   }
 
   get connectionLimit(): number {
@@ -359,6 +388,11 @@ export class WebTorrentEngine implements TorrentEngine {
       if (live.view.files[index]?.selected) file.select();
     }
     live.native.resume();
+    if (this.#trackerMode === "public" && !live.native.done && Array.isArray(live.native.urlList)) {
+      for (const url of live.native.urlList) {
+        if (!live.native._peers?.[url]) live.native.addWebSeed?.(url);
+      }
+    }
     live.native.discovery?.tracker?.update();
     live.view.paused = false;
   }
@@ -611,7 +645,7 @@ export class WebTorrentEngine implements TorrentEngine {
       const metadata = await new Promise<Buffer>((resolvePromise, reject) => {
         timer = setTimeout(() => reject(new Error("torrent: magnet metadata timed out")), timeoutMs);
         torrent.once("metadata", () => resolvePromise(Buffer.from(torrent.torrentFile)));
-        torrent.once("error", (error) => reject(errorOf(error)));
+        torrent.on("error", (error) => reject(errorOf(error)));
       });
       if (metadata.length > this.#limits.maxMetadataBytes) throw new Error("torrent: metadata exceeds limit");
       return metadata;

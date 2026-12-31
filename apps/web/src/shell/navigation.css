@@ -26,12 +26,12 @@
 .tantalar-nav-collapse {
   flex: 0 0 auto;
   margin: 0;
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
 }
 
 .tantalar-nav-collapse:hover {
-  color: var(--tantalar-color-text, #eef0f6);
-  background: var(--tantalar-color-surface-raised, #222634);
+  color: var(--tantalar-color-text, #f2f4ee);
+  background: var(--tantalar-color-surface-raised, #1f222b);
 }
 
 /* The switch between Media and Control: the same place and size in both headers. */
@@ -67,17 +67,17 @@
     transition: none;
   }
 }
-.tantalar-account-footer { margin-top: auto; padding: calc(var(--tantalar-space-unit, 4px) * 2); display: flex; align-items: center; gap: var(--tantalar-space-unit, 4px); border-top: 1px solid var(--tantalar-color-border, #2c3143); }
-.tantalar-account-footer__profile { display: flex; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 2); flex: 1; min-width: 0; min-height: 44px; border: 0; background: transparent; padding: var(--tantalar-space-unit, 4px); color: var(--tantalar-color-text, #eef0f6); font: inherit; text-align: left; cursor: pointer; border-radius: var(--tantalar-radius-md, 8px); }
-.tantalar-account-footer__profile:hover { background: var(--tantalar-color-surface-raised, #222634); }
-.tantalar-account-footer__profile:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); }
+.tantalar-account-footer { margin-top: auto; padding: calc(var(--tantalar-space-unit, 4px) * 2); display: flex; align-items: center; gap: var(--tantalar-space-unit, 4px); border-top: 1px solid var(--tantalar-color-border, #2d3039); }
+.tantalar-account-footer__profile { display: flex; align-items: center; gap: calc(var(--tantalar-space-unit, 4px) * 2); flex: 1; min-width: 0; min-height: 44px; border: 0; background: transparent; padding: var(--tantalar-space-unit, 4px); color: var(--tantalar-color-text, #f2f4ee); font: inherit; text-align: left; cursor: pointer; border-radius: var(--tantalar-radius-md, 8px); }
+.tantalar-account-footer__profile:hover { background: var(--tantalar-color-surface-raised, #1f222b); }
+.tantalar-account-footer__profile:focus-visible { outline: 2px solid var(--tantalar-color-primary, #c4f000); }
 .tantalar-account-footer__avatar { width: calc(var(--tantalar-space-unit, 4px) * 8); flex-shrink: 0; }
 .tantalar-account-footer__copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; line-height: 1.25; }
 .tantalar-account-footer__name, .tantalar-account-footer__role { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tantalar-account-footer__name { font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); font-weight: 600; }
-.tantalar-account-footer__role { color: var(--tantalar-color-text-dimmed, #9aa0b4); font-size: calc(var(--tantalar-font-size-base, 15px) * 12 / 15); }
-.tantalar-account-footer__profile[aria-current="page"] { background: var(--tantalar-color-surface-raised, #222634); }
-.tantalar-account-footer > button:not(.tantalar-account-footer__profile) { flex-shrink: 0; min-width: 44px; min-height: 44px; color: var(--tantalar-color-text-dimmed, #9aa0b4); }
+.tantalar-account-footer__role { color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: calc(var(--tantalar-font-size-base, 15px) * 12 / 15); }
+.tantalar-account-footer__profile[aria-current="page"] { background: var(--tantalar-color-surface-raised, #1f222b); }
+.tantalar-account-footer > button:not(.tantalar-account-footer__profile) { flex-shrink: 0; min-width: 44px; min-height: 44px; color: var(--tantalar-color-text-dimmed, #a3a8b3); }
 .tantalar-account-footer[data-collapsed="true"] { flex-direction: column; }
 .tantalar-account-footer[data-collapsed="true"] .tantalar-account-footer__profile { flex: none; justify-content: center; width: 44px; }
 
@@ -95,7 +95,13 @@
     min-width: 44px;
   }
   .tantalar-shell-header .mantine-Button-root { padding-inline: 8px; }
-  .tantalar-shell-header .tantalar-brand > a { display: block; }
+  .tantalar-shell-header .tantalar-brand > a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
   .tantalar-shell-header .tantalar-brand .tantalar-logo { max-width: clamp(84px, 28vw, 120px); }
 }
 
@@ -115,7 +121,7 @@
   flex: none;
   align-items: center;
   gap: calc(var(--tantalar-space-unit, 4px) * 1.5);
-  color: var(--tantalar-color-text-dimmed, #9aa0b4);
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.75rem;
   font-weight: 500;
   line-height: 1;
@@ -137,7 +143,7 @@
 .tantalar-nav-activity--rail i { box-shadow: 0 0 0 2px var(--tantalar-color-surface, #171920); }
 /* The rail shows the cell of the most urgent kind. */
 .tantalar-nav-link--rail:is(:hover, [data-active]) .tantalar-nav-activity--rail i {
-  box-shadow: 0 0 0 2px var(--tantalar-color-surface-raised, #222634);
+  box-shadow: 0 0 0 2px var(--tantalar-color-surface-raised, #1f222b);
 }
 /* Child rows pad 8px and group rows 12px. The offset keeps every count in one column. */
 @media (min-width: 48em) {
@@ -146,7 +152,7 @@
 
 /* Rail group menu: the group's pages beside the icon. The current page keeps the row surface and weight. */
 .tantalar-nav-flyout .tantalar-nav-flyout__item { min-height: 36px; font-size: 0.875rem; }
-.tantalar-nav-flyout .tantalar-nav-flyout__item[data-active] { background: var(--tantalar-color-surface-raised, #222634); font-weight: 600; }
+.tantalar-nav-flyout .tantalar-nav-flyout__item[data-active] { background: var(--tantalar-color-surface-raised, #1f222b); font-weight: 600; }
 .tantalar-nav-flyout .tantalar-nav-activity { margin-inline-start: calc(var(--tantalar-space-unit, 4px) * 2); }
 
 /* The badge on a group heading is a link to the issue. It covers the mark and stops before the chevron. */
@@ -158,5 +164,5 @@
   width: 44px;
   border-radius: 4px;
 }
-.tantalar-nav-issue:hover { background: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 10%, transparent); }
-.tantalar-nav-issue:focus-visible { outline: 2px solid var(--tantalar-color-primary, #4d8df6); outline-offset: -2px; }
+.tantalar-nav-issue:hover { background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 10%, transparent); }
+.tantalar-nav-issue:focus-visible { outline: 2px solid var(--tantalar-color-primary, #c4f000); outline-offset: -2px; }

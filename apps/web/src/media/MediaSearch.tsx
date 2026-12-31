@@ -230,7 +230,7 @@ export function MediaSearch() {
         <div className="tantalar-global-search__field">
           <IconMagnifyingglass className="tantalar-global-search__icon" aria-hidden="true" fill="currentColor" />
           <input ref={inputRef} type="text" name="media-search" className="tantalar-global-search__input"
-            placeholder={compact ? "Search" : LABEL} aria-label={LABEL} data-testid="media-search-input"
+            placeholder={compact ? "Titles and people" : LABEL} aria-label={LABEL} data-testid="media-search-input"
             role="combobox" aria-autocomplete="list" aria-expanded={showPanel} aria-controls={showPanel && options.length ? listId : undefined}
             aria-activedescendant={showPanel && selected >= 0 ? optionId(selected) : undefined}
             autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} enterKeyHint="search" maxLength={160}

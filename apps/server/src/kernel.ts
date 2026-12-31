@@ -2,7 +2,8 @@
  * Kernel boot (architecture §4): config -> DB migrate -> event log ->
  * container -> supervisor -> HTTP. Owns graceful shutdown ordering.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, realpath } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, dirname, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -53,25 +54,28 @@ import { embyServerId } from "./jellyfin/emby.js";
 import { loadJellyfinIdentity } from "./jellyfin/ids.js";
 import { buildJellyfinServer } from "./jellyfin/server.js";
 import { ClientPortError, assertPortFree, clientListenProblem, getAppPort, getListenerPort, setAppPort, setListenerPort } from "./jellyfin/port-setting.js";
-import { installKind } from "./update-installer.js";
+import { isContainerInstall } from "./update-installer.js";
 import type { CatalogSource, JellyfinServing } from "./jellyfin/catalog.js";
 import { PluginLifecycleManager, type PluginSet, type PluginSetEntry } from "./lifecycle.js";
 import { LibraryService } from "./library.js";
 import { LibraryScans } from "./library-scans.js";
-import { catalogIdentificationWarning, catalogIdentity, identifyCatalogFile, prepareFilm, releaseMissingTitles, replaceRemovedDestination, SeriesAcquisitions } from "./catalog-identification.js";
+import { catalogIdentificationWarning, catalogIdentity, identifyCatalogFile, prepareFilm, releaseMissingTitles, replaceRemovedDestination, acquireReturnedFiles, SeriesAcquisitions } from "./catalog-identification.js";
 import { movieExtra } from "./movie-evidence.js";
 import { CONFIGURED_INDEXERS, IndexerSettingsService } from "./indexer-settings.js";
 import { SecretStore } from "./secret-store.js";
 import { watchSyncCredentials } from "./watch-sync/providers.js";
 import { DownloadVpn, lastSentTunnelHealth, VPN_CONTROL, VPN_PLUGIN } from "./download-vpn.js";
 import { DownloadUsageRecorder } from "./download-usage.js";
-import { SystemLoadMonitor } from "./system-load.js";
+import { SystemLoadMonitor, parseSystemLoadEvent } from "./system-load.js";
 import { primaryDownloadDisk, readDownloadDisk } from "./ops-routes.js";
 import { FAILED_RECHECK_MS, hasDownloadSyncWork, QueueJobOwners, reportLostDownload, syncDownloadJobs, type ImportHandoff } from "./download-manager.js";
 import { getStrictVerification } from "./import-verification.js";
-import { hasAutomaticIndexer, runAutomaticAcquisition } from "./acquisition/managed-search.js";
+import { autoSearchManaged, hasAutomaticIndexer, normalizeQualityProfile, runAutomaticAcquisition } from "./acquisition/managed-search.js";
+import { candidateMatchesExisting, FilmListService } from "./film-lists.js";
+import { MediaSegmentStore } from "./media-segments.js";
+import { SeekPreviewService } from "./seek-previews.js";
 import { ReleaseDecisionStore } from "@tantalar/db";
-import { EventTypes, CapabilityNames, isVideoFile, mediaContainerOf, parseQualityLabel, uuidv7, type DownloadJobRecord, type ImportResult, type LibraryEntry } from "@tantalar/contracts";
+import { EventTypes, CapabilityNames, isVideoFile, mediaContainerOf, parseEpisodeItemKey, parseQualityLabel, uuidv7, type DownloadJobRecord, type ImportResult, type LibraryEntry } from "@tantalar/contracts";
 
 const SERVING_CAPABILITY = "dev.tantalar.capability.serving";
 const MCP_PLUGIN_ID = "dev.tantalar.plugin.mcp";
@@ -189,6 +193,9 @@ export interface Kernel {
   queueOwners: QueueJobOwners;
   auth: AuthService;
   pluginInstallations: PluginInstallationManager;
+  filmLists: FilmListService;
+  mediaSegments: MediaSegmentStore;
+  seekPreviews: SeekPreviewService;
   ready(): boolean;
   /** Truthful readiness: mount completion alone is NOT capability readiness. */
   readiness(): ReadinessReport;
@@ -567,6 +574,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     bus,
     libraries,
     mediaCatalog,
+    log,
     onCatalogUpsert: (record, library, scanning, scanFiles, replaces) => registerCatalogRecord(record, library, scanning ? "scan" : "identify", scanFiles, replaces),
     onScanAhead: (record, library) => {
       if (!container.hasProviders("dev.tantalar.capability.metadata-provider")) return;
@@ -590,7 +598,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
       }
     },
     onCatalogRemove: removeCatalogRecord,
-    onFilesDeleted: (deleted, elsewhere) => releaseMissingTitles(db, container, deleted, elsewhere)
+    onFilesDeleted: (deleted, elsewhere, confirmed) => releaseMissingTitles(db, container, deleted, elsewhere, confirmed ? { unmonitor: true } : undefined)
       .catch(err => { log.warn({ err }, "deleted files could not be marked as missing"); }),
     savedMedia: {
       size: fileId => probes.get(fileId)?.sizeBytes,
@@ -699,6 +707,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
       return downloadVpn.invoke(operation, payload);
     },
   });
+  const mcpProbeToken = randomBytes(32).toString("hex");
   const supervisor: Supervisor = new Supervisor({
     bus,
     container,
@@ -732,20 +741,30 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
       if (!manifest.entry.command.startsWith("node ")) throw new Error(`unsupported entry: ${manifest.entry.command}`);
       const [cmd, script] = manifest.entry.command.split(" ");
       let resolved = script ?? "";
-      // Package-relative entries ("node dist/plugin.js") resolve against the
-      // plugin package root (the directory holding the manifest), NOT the
-      // server process cwd — plugins live in their own directories.
+      const baseRoot = options.pluginRoot ?? process.cwd();
+      const packageDirectory = manifest.id === MCP_PLUGIN_ID
+        ? "mcp-server"
+        : (manifest.id.split(".").pop() ?? "");
+      // Resolve relative entries against the directory holding manifestPath when supplied
+      // (e.g. a plugin added via plugins.set.<id>.manifestPath), falling back to plugins/<name>
+      // when a relocated manifest sits outside the package directory without a sibling script.
+      const manifestDir = manifestPath ? dirname(resolve(baseRoot, manifestPath)) : null;
+      const shippedDir = resolve(baseRoot, "plugins", packageDirectory);
+      let pkgRoot = manifestDir ?? shippedDir;
       if (resolved && !isAbsolute(resolved)) {
-        const packageDirectory = manifest.id === MCP_PLUGIN_ID
-          ? "mcp-server"
-          : (manifest.id.split(".").pop() ?? "");
-        const pkgRoot = resolve(options.pluginRoot ?? process.cwd(), "plugins", packageDirectory);
+        if (manifestDir && !existsSync(join(manifestDir, resolved)) && existsSync(join(shippedDir, resolved))) {
+          pkgRoot = shippedDir;
+        }
         resolved = join(pkgRoot, resolved);
       }
       return {
         command: cmd ?? "node",
         args: [...(manifest.entry.args ?? []), resolved],
-        env: (manifest.id === VPN_PLUGIN ? { TANTALAR_MANAGED_VPN: "1" } : {}) as Record<string, string>,
+        env: {
+          ...(manifest.id === VPN_PLUGIN ? { TANTALAR_MANAGED_VPN: "1" } : {}),
+          ...(manifest.id === MCP_PLUGIN_ID ? { TANTALAR_MCP_PROBE_TOKEN: mcpProbeToken } : {}),
+        } as Record<string, string>,
+        cwd: pkgRoot,
       };
     },
   });
@@ -789,8 +808,8 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
 
   let listening = false;
   let serverApp: Awaited<ReturnType<typeof buildServer>> | null = null;
-  // Docker owns the host port. A saved port changes only the shown address there.
-  const inDocker = installKind(options.env) === "docker";
+  // Container runtimes own the host port. A saved port changes only the shown address there.
+  const inDocker = isContainerInstall(options.env);
   let controlPort: number | null = null;
   // One listener for Jellyfin apps and one for Emby apps, each with its own settings, port and device tokens.
   const clientListeners = await Promise.all(CLIENT_PROTOCOLS.map(async (protocol) => {
@@ -980,10 +999,171 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     : undefined;
   const downloadDisk = primaryDownloadDisk(desiredPlugins, storedTorrentRoots);
   const downloadUsage = new DownloadUsageRecorder({ db, container, log: (message) => log.warn(message), disk: () => readDownloadDisk(downloadDisk) });
+  const lastLoadEvent = (await bus.read({ typePrefix: EventTypes.SystemLoadChanged, limit: 1, newestFirst: true }).catch(() => []))[0];
+  const initialLoadState = lastLoadEvent ? parseSystemLoadEvent(lastLoadEvent.payload, lastLoadEvent.occurredAt) : undefined;
   const systemLoad = new SystemLoadMonitor({
     publish: (payload) => bus.publish({ type: EventTypes.SystemLoadChanged, producer: "core", payload: { ...payload } }),
     log: (message) => log.warn(message),
+    ...(initialLoadState ? { initialState: initialLoadState } : {}),
   });
+  const releaseDecisions = new ReleaseDecisionStore(db);
+  const qualitySettings = new QualitySettings(db);
+  const mediaSegments = new MediaSegmentStore(db);
+  const seekPreviews = new SeekPreviewService({ cacheDir: join(runtimeDataDir, "cache") });
+
+  const resolveSeasonEpisodes = async (fileId: string): Promise<Array<{ fileId: string; filePath: string; durationSec: number | null }>> => {
+    const row = await mediaCatalog.get(fileId);
+    if (!row) return [];
+    const parsed = parseEpisodeItemKey(row.itemKey);
+    const candidates = parsed
+      ? (await db.selectFrom("media_catalog").select(["fileId", "itemKey"]).where("itemKey", "like", `${parsed.seriesId}:%`).execute())
+        .filter((entry) => parseEpisodeItemKey(entry.itemKey)?.season === parsed.season)
+      : [{ fileId: row.fileId, itemKey: row.itemKey }];
+    const out: Array<{ fileId: string; filePath: string; durationSec: number | null }> = [];
+    for (const item of candidates) {
+      const resolved = await resolveMediaPath(item.fileId).catch(() => null);
+      if (!resolved) continue;
+      const durationMs = probes.detail(item.fileId)?.durationMs;
+      out.push({
+        fileId: item.fileId,
+        filePath: resolved,
+        durationSec: typeof durationMs === "number" && durationMs > 0 ? durationMs / 1000 : null,
+      });
+    }
+    return out;
+  };
+
+  const listManagedMovies = async (): Promise<Array<{ movieId: string; title: string; year?: number; provider?: string; externalId?: string; imdbId?: string }>> => {
+    if (!container.hasProviders("dev.tantalar.capability.automation.movies")) return [];
+    try {
+      const result = await container.resolve("dev.tantalar.capability.automation.movies").invoke("list-movies", {}) as { movies?: unknown[] };
+      return Array.isArray(result?.movies)
+        ? result.movies.filter((item): item is { movieId: string; title: string; year?: number; provider?: string; externalId?: string; imdbId?: string } =>
+          Boolean(item && typeof item === "object" && typeof (item as { movieId?: unknown }).movieId === "string"))
+        : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const filmLists = new FilmListService({
+    store: documents,
+    catalog: {
+      isManaged: async (candidate) => {
+        const managed = await listManagedMovies();
+        return managed.some((movie) => candidateMatchesExisting(candidate, {
+          title: movie.title,
+          year: typeof movie.year === "number" ? movie.year : null,
+          tmdbId: movie.provider === "tmdb" && movie.externalId ? Number(movie.externalId) || null : null,
+          imdbId: movie.imdbId ?? (movie.provider === "imdb" ? movie.externalId ?? null : null),
+        }));
+      },
+      isInLibrary: async (candidate) => {
+        const managed = await listManagedMovies();
+        const managedById = new Map(managed.map((movie) => [movie.movieId, movie]));
+        const rows = await db.selectFrom("media_catalog")
+          .innerJoin("libraries", "libraries.id", "media_catalog.libraryId")
+          .select(["media_catalog.itemKey", "media_catalog.path", "libraries.kind"])
+          .where("libraries.enabled", "=", 1)
+          .execute();
+        for (const row of rows) {
+          if (row.itemKey.startsWith("series-")) continue;
+          const movie = managedById.get(row.itemKey);
+          if (movie) {
+            if (candidateMatchesExisting(candidate, {
+              title: movie.title,
+              year: typeof movie.year === "number" ? movie.year : null,
+              tmdbId: movie.provider === "tmdb" && movie.externalId ? Number(movie.externalId) || null : null,
+              imdbId: movie.imdbId ?? (movie.provider === "imdb" ? movie.externalId ?? null : null),
+            })) return true;
+            continue;
+          }
+          if (row.kind === "series") continue;
+          const identity = catalogIdentity(row.path, row.itemKey, row.kind);
+          if (identity.kind === "movie" && identity.title && candidateMatchesExisting(candidate, {
+            title: identity.title,
+            year: identity.year ?? null,
+          })) {
+            return true;
+          }
+        }
+        return false;
+      },
+    },
+    addManagedMovie: async ({ candidate, qualityProfileId, searchOnAdd }) => {
+      const moviesProvider = container.resolve("dev.tantalar.capability.automation.movies");
+      let externalId = candidate.tmdbId ? String(candidate.tmdbId) : (candidate.imdbId ?? "");
+      let provider = candidate.tmdbId ? "tmdb" : (candidate.imdbId ? "imdb" : "tmdb");
+      let title = candidate.title;
+      let year = candidate.year ?? undefined;
+      let overview: string | undefined;
+      let artworkUrl: string | undefined;
+      let availableAt: string | undefined;
+
+      if (container.hasProviders(CapabilityNames.MetadataProvider)) {
+        const meta = container.resolve(CapabilityNames.MetadataProvider);
+        if (candidate.tmdbId) {
+          const detail = await meta.invoke("details", { kind: "movie", externalId: String(candidate.tmdbId), name: candidate.title }).catch(() => null) as {
+            found?: boolean;
+            metadata?: { name?: string; year?: number; overview?: string; artworkUrl?: string; releaseDate?: string };
+          } | null;
+          if (detail?.found && detail.metadata) {
+            title = detail.metadata.name ?? title;
+            year = typeof detail.metadata.year === "number" ? detail.metadata.year : year;
+            overview = detail.metadata.overview;
+            artworkUrl = detail.metadata.artworkUrl;
+            availableAt = detail.metadata.releaseDate;
+          }
+        } else {
+          const search = await meta.invoke("search", { kind: "movie", query: candidate.title }).catch(() => null) as {
+            candidates?: Array<{ externalId: string; provider: string; name: string; year?: number; overview?: string; artworkUrl?: string }>;
+          } | null;
+          const hit = (search?.candidates ?? []).find((entry) =>
+            candidateMatchesExisting(candidate, { title: entry.name, year: entry.year ?? null }),
+          ) ?? search?.candidates?.[0];
+          if (hit) {
+            externalId = hit.externalId;
+            provider = hit.provider;
+            title = hit.name;
+            year = typeof hit.year === "number" ? hit.year : year;
+            overview = hit.overview;
+            artworkUrl = hit.artworkUrl;
+          }
+        }
+      }
+      if (!externalId) {
+        externalId = candidate.key;
+        provider = "film-list";
+      }
+      const profileName = qualityProfileId === "uhd" || qualityProfileId === "any" || qualityProfileId === "hd"
+        ? qualityProfileId
+        : "hd";
+      const profile = normalizeQualityProfile({
+        name: profileName,
+        preferredQualities: profileName === "uhd" ? ["2160p", "1080p", "720p"] : profileName === "any" ? ["2160p", "1080p", "720p", "480p"] : ["1080p", "720p"],
+      });
+      const result = await moviesProvider.invoke("add-movie", {
+        externalId,
+        provider,
+        title,
+        ...(year !== undefined ? { year } : {}),
+        ...(overview !== undefined ? { overview } : {}),
+        ...(artworkUrl ? { artworkUrl } : {}),
+        ...(availableAt ? { availableAt } : {}),
+        minimumAvailability: "released",
+        profile,
+        monitored: true,
+      }) as { movieId?: unknown };
+      const movieId = String(result?.movieId ?? "");
+      if (!movieId) throw new Error("managed movies provider returned no movieId");
+      await acquireReturnedFiles(db, container, "movie", movieId, result);
+      if (searchOnAdd && await hasAutomaticIndexer(container)) {
+        await autoSearchManaged(container, releaseDecisions, downloadJobs, bus, qualitySettings, "movie", movieId).catch(() => undefined);
+      }
+      return { id: movieId };
+    },
+  });
+
   const kernel: Kernel = {
     config: loaded,
     db,
@@ -995,6 +1175,9 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     systemLoad,
     queueOwners,
     pluginInstallations,
+    filmLists,
+    mediaSegments,
+    seekPreviews,
     auth,
     ready: () => readiness().ready,
     readiness,
@@ -1034,6 +1217,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
           managedRevision: createManagedRevision(db, container, () => probes.changes() + sources.changes()),
           backups,
           pluginInstallations,
+          filmLists,
           scheduler,
           updates,
           auth,
@@ -1053,6 +1237,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
           mcp: {
             getDesiredConfig: getMcpDesiredConfig,
             applyDesiredConfig: applyMcpDesiredConfig,
+            probeToken: mcpProbeToken,
           },
           clientListeners: clientListeners.map((listener) => ({
             protocol: listener.protocol,
@@ -1080,10 +1265,16 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
               if (inDocker) return setAppPort(db, protocol, port);
               if (port === controlPort) throw new ClientPortError(`Port ${port} is in use by Tantalar Control.`);
               for (const other of clientListeners) {
-                if (other === listener || !other.settings.enabled) continue;
-                // Its new port can be saved and not in use yet.
-                if (port === await getListenerPort(db, other.protocol, other.configPort))
-                  throw new ClientPortError(`Port ${port} is in use for ${other.protocol === "emby" ? "Emby" : "Jellyfin"} apps.`);
+                if (other === listener) continue;
+                // Check disabled listeners too so a port configured for Emby/Jellyfin cannot be taken before that listener is enabled.
+                if (port === await getListenerPort(db, other.protocol, other.configPort)) {
+                  const otherName = other.protocol === "emby" ? "Emby" : "Jellyfin";
+                  throw new ClientPortError(
+                    other.settings.enabled
+                      ? `Port ${port} is in use for ${otherName} apps.`
+                      : `Port ${port} is reserved for ${otherName} apps. Choose another port, or change ${other.protocol}.port in tantalar.yaml first.`,
+                  );
+                }
               }
               // The running listener holds its own port.
               if (!listener.address || port !== settings.port) await assertPortFree({ host: settings.host, port });
@@ -1116,6 +1307,9 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
                 upcoming: (viewer, from) => upcomingReleases(db, container, viewer, from),
                 listRevision,
                 watchSync: { secrets, credentials: () => watchSyncCredentials(), publish: (event) => bus.publish(event) },
+                mediaSegments,
+                resolveSeasonEpisodes,
+                seekPreviews,
               }),
             }
           : {}),
@@ -1277,6 +1471,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
               source,
               log,
               remote: remoteAccess,
+              mediaSegments,
             });
             listener.serverId = protocol === "emby" ? embyServerId(identity.idKey) : identity.serverId;
             // An address that cannot open must not stop the main server. Control shows the reason.
@@ -1285,7 +1480,15 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
               listener.app = server;
               log.info({ address: listener.address }, `${protocol} listener started`);
             } catch (error) {
-              listener.problem = clientListenProblem(error, settings);
+              const code = (error as NodeJS.ErrnoException | null)?.code;
+              const conflictingListener = code === "EADDRINUSE"
+                ? enabledListeners.find((other) => other !== listener && other.address !== null && other.settings.port === settings.port)
+                : undefined;
+              listener.problem = conflictingListener
+                ? `Port ${settings.port} is already in use for ${conflictingListener.protocol === "emby" ? "Emby" : "Jellyfin"} apps.`
+                : code === "EADDRINUSE" && controlPort === settings.port
+                  ? `Port ${settings.port} is already in use by Tantalar Control.`
+                  : clientListenProblem(error, settings);
               log.error({ err: error, host: settings.host, port: settings.port }, `${protocol} listener did not start`);
               await server.close().catch(() => {});
             }
@@ -1348,6 +1551,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
       // Save the last minute of transfer usage while the clients still answer.
       await downloadUsage.stop();
       await systemLoad.stop();
+      seekPreviews.shutdown();
       await pluginInstallations.close();
       // The positions that arrived after the first request.
       await flushWatch();
@@ -1593,8 +1797,6 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     await syncDownloadJobs(downloadJobs, container, importCompletedDownload, (job) => reportLostDownload(db, bus, job), queueOwners);
   }, { name: "Download and import reconciliation", scope: "All downloads", protected: true, successRetention: 30,
     idle: async () => !queueOwners.hasImportFailure && !queueOwners.mustForgetImported(container) && !await hasDownloadSyncWork(downloadJobs, performance.now() - lastDownloadSync < FAILED_RECHECK_MS) });
-  const releaseDecisions = new ReleaseDecisionStore(db);
-  const qualitySettings = new QualitySettings(db);
   await scheduler.declareJob("core", "wanted-search", "every 15m", async ({ runId }) => {
     if (!await hasAutomaticIndexer(container)) return { state: "skipped", outcome: "No indexer allows automatic search." };
     const result = await runAutomaticAcquisition(container, releaseDecisions, downloadJobs, bus, 20, runId, qualitySettings, documents);
@@ -1602,6 +1804,15 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
   }, { name: "Missing media search", scope: "Monitored movies and episodes", resource: "acquisition-search" });
   await scheduler.declareJob("core", "upgrade-search", "every 6h", ({ runId }) => runUpgradeSearch(db, container, downloadJobs, releaseDecisions, bus, qualitySettings, runId),
     { name: "Quality upgrade search", scope: "Installed, monitored movies and episodes", resource: "acquisition-search" });
+  await scheduler.declareJob("core", "film-lists-sync", "every 30m", async () => {
+    const result = await filmLists.runDueLists();
+    if (result.checked === 0) return { state: "skipped", outcome: "No film lists due." };
+    const failed = result.runs.filter((run) => run.status === "error").length;
+    return {
+      state: failed > 0 ? "partial" : "succeeded",
+      outcome: `Checked ${result.checked} film list(s).`,
+    };
+  }, { name: "Film lists sync", scope: "Enabled film lists", resource: "film-lists" });
 
   stopLibraryJobs = await registerLibraryJobs(scheduler, libraryService, container, bus, db);
   // Visual Flows engine: event and schedule triggers, built-in actions.

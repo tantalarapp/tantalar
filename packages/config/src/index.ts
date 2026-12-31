@@ -31,7 +31,7 @@ type Json = Record<string, unknown>;
 export const DEFAULT_CONFIG: Json = {
   server: {
     host: "127.0.0.1",
-    port: 8790, // default surface port; TANTALAR_PORT still overrides in containers
+    port: 8790, // default surface port; in containers, TANTALAR_PORT sets the port only when creating a new starter config
   },
   // Jellyfin-compatible client listener. Off by default; when
   // enabled it opens a second port. An empty host inherits server.host.

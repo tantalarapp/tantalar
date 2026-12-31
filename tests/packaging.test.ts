@@ -80,17 +80,28 @@ describe("copy of the database before an update", () => {
 });
 
 describe("the first start after an update", () => {
-  it("says how to go back, and only then", () => {
+  it("says how to go back using the docs site, from started.json or installed-version", () => {
     const home = folder();
     expect(goBackHint(home, "1.1.0")).toBe("");
     mkdirSync(join(home, "updates"));
     writeFileSync(join(home, "updates", "started.json"), JSON.stringify({ from: "1.0.0", to: "1.1.0" }));
     expect(goBackHint(home, "1.0.0")).toBe("");
     const hint = goBackHint(home, "1.1.0");
-    expect(hint).toContain("To go back to 1.0.0: https://");
-    const [, anchor] = /deploy\.md#(\S+)$/.exec(hint)!;
-    const headings = readFileSync(new URL("../docs/deploy.md", import.meta.url), "utf8").matchAll(/^#+ (.+)$/gm);
-    expect([...headings].map(([, title]) => title!.toLowerCase().replace(/[^a-z0-9 -]/g, "").replaceAll(" ", "-"))).toContain(anchor);
+    expect(hint).toContain("This was the first start after the update from Tantalar 1.0.0.");
+    expect(hint).toContain("To go back to 1.0.0: https://docs.tantalar.app/install/update/#if-the-new-version-does-not-work");
+
+    // Manual/install-command update without updates/started.json falls back to installed-version.
+    const manualHome = folder();
+    writeFileSync(join(manualHome, "installed-version"), "1.0.0\n");
+    expect(goBackHint(manualHome, "1.0.0")).toBe("");
+    const manualHint = goBackHint(manualHome, "1.1.0");
+    expect(manualHint).toContain("This was the first start after the update from Tantalar 1.0.0.");
+    expect(manualHint).toContain("To go back to 1.0.0: https://docs.tantalar.app/install/update/#if-the-new-version-does-not-work");
+
+    // If protectDatabase already updated installed-version in the same boot, previousVersion still names the prior version.
+    writeFileSync(join(manualHome, "installed-version"), "1.1.0\n");
+    expect(goBackHint(manualHome, "1.1.0")).toBe("");
+    expect(goBackHint(manualHome, "1.1.0", "1.0.0")).toContain("To go back to 1.0.0: https://docs.tantalar.app/install/update/#if-the-new-version-does-not-work");
   });
 });
 

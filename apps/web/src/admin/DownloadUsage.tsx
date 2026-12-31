@@ -12,6 +12,30 @@ import { formatBytes } from "../format-bytes";
 import { UsageChart, type ChartPoint, type ChartTick, type SecondarySeries } from "./DownloadUsageChart";
 import "./download-usage.css";
 
+const KNOWN_CLIENT_NAMES: Readonly<Record<string, string>> = {
+  "dev.tantalar.plugin.qbittorrent": "qBittorrent",
+  "dev.tantalar.plugin.sabnzbd": "SABnzbd",
+  "dev.tantalar.plugin.usenet-native": "Native Usenet",
+  "dev.tantalar.plugin.torrent-native": "Native Torrent",
+};
+const CLIENT_ACRONYMS: Readonly<Record<string, string>> = {
+  sabnzbd: "SABnzbd",
+  qbittorrent: "qBittorrent",
+  nzbget: "NZBGet",
+  nntp: "NNTP",
+  vpn: "VPN",
+};
+
+/** Friendly display name for a download client plugin ID. */
+export function friendlyClientName(id: string): string {
+  if (KNOWN_CLIENT_NAMES[id]) return KNOWN_CLIENT_NAMES[id];
+  const slug = id.split(".plugin.").at(-1) ?? id;
+  return slug
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map(word => CLIENT_ACRONYMS[word.toLowerCase()] ?? `${word.charAt(0).toUpperCase()}${word.slice(1)}`)
+    .join(" ") || id;
+}
 const VIEWS = [{ value: "live", label: "Live" }, { value: "7", label: "7 days" }, { value: "30", label: "30 days" }];
 const KIND_LABEL = { usenet: "Usenet", torrent: "Torrent" } as const;
 const DAY_MS = 86_400_000;
@@ -210,15 +234,17 @@ export function DownloadUsage() {
     refetchInterval: 2_000, refetchOnWindowFocus: true, retry: false,
   });
   const usage = useQuery({ queryKey: ["downloads", "usage", days], queryFn: () => api.downloadUsage(Number(days)), refetchInterval: 30_000, retry: false });
+  const speedLimits = useQuery({
+    queryKey: ["admin", "download-speed-limits"],
+    queryFn: () => api.downloadSpeedLimits(),
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
   const samples = speed.data ? speedPoints(speed.data, speed.isError ? speed.errorUpdatedAt - speed.dataUpdatedAt : null) : [];
 
   const coverage = speed.data ?? usage.data;
-  const excluded = coverage?.excludedClients?.map(id => ({
-    "dev.tantalar.plugin.qbittorrent": "qBittorrent",
-    "dev.tantalar.plugin.sabnzbd": "SABnzbd",
-    "dev.tantalar.plugin.usenet-native": "Native Usenet",
-    "dev.tantalar.plugin.torrent-native": "Native Torrent",
-  })[id] ?? id);
+  const excluded = coverage?.excludedClients?.map(friendlyClientName);
+  const activeLimits = (speedLimits.data?.providers ?? []).filter(limit => limit.bytesPerSecond > 0);
   const today = usage.data ? usage.data.days.find(day => day.date === usage.data?.today)?.totalBytes ?? 0 : undefined;
   const figure = (value: number | undefined) => {
     if (usage.isError || usage.data?.today === null) return "Unavailable";
@@ -305,6 +331,12 @@ export function DownloadUsage() {
         </Button>
       </div>
     </div>
+    {activeLimits.length ? (
+      <Text size="xs" c="dimmed" data-testid="active-speed-limits">
+        {activeLimits.length === 1 ? "Speed limit active: " : "Speed limits active: "}
+        {activeLimits.map(limit => `${limit.name} (${speedLabel(limit.bytesPerSecond)})`).join(", ")}. Change in Settings.
+      </Text>
+    ) : null}
     {excluded?.length ? <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>Excludes {excluded.join(", ")}. These clients do not report usage right now.</Text> : null}
     {chart}
     <div id={tableId} className="tantalar-download-usage__history" hidden={!open}>

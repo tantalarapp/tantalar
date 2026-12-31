@@ -168,7 +168,11 @@ const WEB_PAGE = `<!doctype html>
 export function registerEmbyRoutes(app: FastifyInstance, context: JellyfinRouteContext): void {
   const { deps } = context;
   // An app reads these files of the web client before it accepts an address. Tantalar has no Emby web client, so it says what it is.
-  app.get("/web/index.html", async (_request, reply) => reply.type("text/html; charset=utf-8").send(WEB_PAGE));
+  // Also answer `/`, `/web`, `/web/` (and `/emby`, `/emby/web`, `/emby/web/` via withoutEmbyPrefix) so a browser sees the info page instead of 404 JSON.
+  const sendWebPage = async (_request: FastifyRequest, reply: FastifyReply) => reply.type("text/html; charset=utf-8").send(WEB_PAGE);
+  app.get("/", sendWebPage);
+  app.get("/web", sendWebPage);
+  app.get("/web/index.html", sendWebPage);
   app.get("/web/manifest.json", async () => ({ name: "Tantalar", short_name: "Tantalar", start_url: "index.html" }));
   app.get("/web/strings/en-US.json", async () => ({}));
   app.get("/Branding/Css.css", async (_request, reply) => reply.type("text/css").send(""));

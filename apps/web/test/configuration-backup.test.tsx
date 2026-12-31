@@ -61,3 +61,22 @@ it("keeps malformed-file errors beside the import control", async () => {
   await screen.findByText("Select a valid Tantalar configuration JSON file.");
   expect(mock.importConfiguration).not.toHaveBeenCalled();
 });
+
+it("shows the loading spinner only on the button that started the action", async () => {
+  let resolveBackup!: (value: { path: string }) => void;
+  mock.backup.mockReturnValue(new Promise(resolve => { resolveBackup = resolve; }));
+  mount(<ConfigurationBackup />);
+  const saveSettings = await screen.findByRole("button", { name: "Save backup settings" });
+  const saveServer = screen.getByRole("button", { name: "Save configuration on server" });
+  const exportBtn = screen.getByRole("button", { name: "Export configuration file" });
+  await waitFor(() => expect(saveServer.hasAttribute("disabled")).toBe(false));
+
+  fireEvent.click(saveServer);
+  expect(saveServer.getAttribute("data-loading")).toBe("true");
+  expect(exportBtn.getAttribute("data-loading")).toBeNull();
+  expect(saveSettings.getAttribute("data-loading")).toBeNull();
+  expect(saveSettings.hasAttribute("disabled")).toBe(true);
+
+  resolveBackup({ path: "/data/backups/snap.json" });
+  await waitFor(() => expect(saveServer.getAttribute("data-loading")).toBeNull());
+});

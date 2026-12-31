@@ -74,7 +74,7 @@ import { registerDuplicateRecycleRoutes } from "./duplicate-recycle.js";
 import { registerLocalTitleRoute } from "./local-title.js";
 import { FileMaintenance } from "./file-maintenance.js";
 import { Backups, CONFIGURATION_LIMIT } from "./backups.js";
-import type { PluginInstallationManager } from "./plugin-installation.js";
+import { describePluginDisableImpact, type PluginInstallationManager } from "./plugin-installation.js";
 import { DEFAULT_PLUGIN_PACKAGE_LIMITS } from "./plugin-package.js";
 import { DEFAULT_CONFIG } from "@tantalar/config";
 import { AMBIGUOUS_DOWNLOAD_REASON, isUnknownDownload, LOST_DOWNLOAD_REASON, notImportedNote, QueueJobOwners } from "./download-manager.js";
@@ -88,6 +88,7 @@ import { INCIDENT_DISMISSALS_KEY, readIncidentDismissals, type IncidentDismissal
 import { preferencesText } from "./ui-preferences.js";
 import { duplicateGroups } from "./duplicate-evidence.js";
 import { SEEDS_PER_SOURCE, suggestionGroups, titleIds, watchedTitleIds, type SeedSource } from "./discover-suggestions.js";
+import { FilmListNotFoundError, FilmListValidationError, type FilmListService } from "./film-lists.js";
 
 /** Scanned files keep this key prefix until they are identified. */
 const UNMATCHED_PREFIX = "existing:";
@@ -168,6 +169,8 @@ export interface OpsDeps {
   /** Display-safe summary of the current shared VPN profile. Not exposed to plugins. */
   vpnProfilePreview?: () => Promise<SavedVpnProfilePreview | null>;
   scheduler?: Scheduler;
+  /** Optional Film Lists subscription & review service. */
+  filmLists?: FilmListService;
   /** Release check and "Update now"; absent in test servers without them. */
   updates?: Updates;
   /** Status, port and device tokens of the listeners for Jellyfin and Emby apps. */
@@ -187,10 +190,17 @@ export interface OpsDeps {
       reportedVersion: string;
       serverId: string | null;
       /** Private remote playback route; no proxy addresses or secrets. */
-      remote: { enabled: boolean; publicUrl: string | null; lastRequestAt: string | null };
+      remote: {
+        enabled: boolean;
+        publicUrl: string | null;
+        lastRequestAt: string | null;
+        throttle?: { activeLockouts: number; lastThrottledAt: string | null; lastScope: "proxy" | "account" | null };
+      };
     };
   }>;
   mcp?: {
+    /** Per-process token sent only by internal key self-tests to avoid MCP audit noise. */
+    probeToken?: string;
     getDesiredConfig(): Record<string, unknown>;
     applyDesiredConfig(config: Record<string, unknown>): Promise<{
       state: string;
@@ -519,7 +529,7 @@ interface McpConfig {
   limits: { timeoutMs: number; maxResultBytes: number; rateLimitPerMinute: number };
 }
 
-function normalizeMcpConfig(value: unknown): McpConfig {
+function normalizeMcpConfig(value: unknown, options: { allowEphemeralPort?: boolean } = {}): McpConfig {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw httpError("MCP configuration must be an object", 400);
   const input = value as Partial<McpConfig>;
   // tantalar.yaml can leave out each key. The module then uses the same defaults.
@@ -528,7 +538,10 @@ function normalizeMcpConfig(value: unknown): McpConfig {
   const bind = String(http.bind ?? "").trim();
   if (!bind || !/^[A-Za-z0-9.:-]+$/.test(bind)) throw httpError("MCP bind address is invalid", 400);
   const port = Number(http.port);
-  if (!Number.isInteger(port) || port < 1024 || port > 65_535) throw httpError("MCP port must be between 1024 and 65535", 400);
+  const ephemeralAllowed = options.allowEphemeralPort === true && port === 0;
+  if (!Number.isInteger(port) || (!ephemeralAllowed && (port < 1024 || port > 65_535))) {
+    throw httpError("MCP port must be between 1024 and 65535", 400);
+  }
   const timeoutMs = Number(limits.timeoutMs);
   const maxResultBytes = Number(limits.maxResultBytes);
   const rateLimitPerMinute = Number(limits.rateLimitPerMinute);
@@ -1911,9 +1924,32 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         const provider = kind === "movie" ? moviesProvider() : seriesProvider();
         const result = await provider.invoke(kind === "movie" ? "delete-movie" : "delete-series", kind === "movie" ? { movieId: id } : { seriesId: id }) as { deleted?: boolean };
         if (!result.deleted) return reply.code(404).send({ error: "Managed item not found." });
+        // Cancel and remove any active/unimported queued downloads for this title
+        // so download sync does not later fail to import into a deleted title.
+        let cancelledDownloads = 0;
+        const activeJobs = await jobs.list();
+        for (const job of activeJobs) {
+          const matchesTitle = kind === "movie"
+            ? job.itemKey === id
+            : job.itemKey === id || job.itemKey.startsWith(`${id}:`);
+          if (!matchesTitle) continue;
+          if (job.state === "completed" && job.importHandoffPath !== null) continue;
+          if (job.providerJobId) {
+            try {
+              const owner = deps.container.resolveProvider("dev.tantalar.capability.download-client", job.providerPluginId);
+              await owner.invoke("remove", { downloadId: job.providerJobId, keepFiles: false });
+            } catch {
+              // The download client may be stopped or already dropped this download; still remove the queue entry.
+            }
+          }
+          await jobs.remove(job.jobId).catch(() => undefined);
+          queueOwners.activities.set(job.jobId, undefined);
+          queueOwners.eta.clear(job.jobId);
+          cancelledDownloads += 1;
+        }
         await managedArtwork.remove(kind, id);
         await titleTags.delete(tagOwner, `${kind}:${id}`);
-        await audit(admin, "managed-media.deleted", kind, id, { filesDeleted: false });
+        await audit(admin, "managed-media.deleted", kind, id, { filesDeleted: false, ...(cancelledDownloads > 0 ? { cancelledDownloads } : {}) });
         return reply.code(204).send();
       });
     },
@@ -2904,6 +2940,46 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       if (/internet torrent downloads are disabled/i.test(message)) {
         return reply.code(409).send({ error: "Internet torrent downloads are disabled. Enable them in Acquisition → Torrent." });
       }
+      const fetchStatus = /Indexer release fetch failed \(HTTP (\d{3})\)/i.exec(message);
+      if (fetchStatus) {
+        const httpCode = Number(fetchStatus[1]);
+        if (httpCode === 404 || httpCode === 410) {
+          return reply.code(404).send({
+            error: `The release link returned HTTP ${httpCode} (${httpCode === 404 ? "Not Found" : "Gone"}). Check the URL or choose another release.`,
+          });
+        }
+        if (httpCode === 401 || httpCode === 403) {
+          return reply.code(502).send({
+            error: `The release server denied access (HTTP ${httpCode}). Check your credentials or API key.`,
+          });
+        }
+        if (httpCode === 429) {
+          return reply.code(429).send({
+            error: "The release server rate-limited the download (HTTP 429). Try again later.",
+          });
+        }
+        return reply.code(502).send({
+          error: `Could not download the release file (HTTP ${httpCode}).`,
+        });
+      }
+      if (/Indexer release fetch failed/i.test(message)) {
+        return reply.code(502).send({ error: "Could not download the release file. Check the link and network connection, then try again." });
+      }
+      if (/nzb contains no files|has no segments|invalid segment|malformed nzb|not a valid nzb/i.test(message)) {
+        return reply.code(422).send({ error: "The downloaded file is not a valid NZB release." });
+      }
+      if (/no usenet servers configured|no news servers configured|news server.*not configured/i.test(message)) {
+        return reply.code(409).send({ error: "No Usenet news server is configured. Add one in Acquisition → Usenet." });
+      }
+      if (/insufficient.*space|not enough.*space|disk full/i.test(message)) {
+        return reply.code(507).send({ error: "Not enough free disk space in the download folder." });
+      }
+      if (/sourceUrl must be an absolute \.nzb path/i.test(message)) {
+        return reply.code(400).send({ error: "Provide a valid NZB URL or absolute .nzb file path." });
+      }
+      if (/usenet-native accepts NZB releases only|torrent-native accepts torrent releases only/i.test(message)) {
+        return reply.code(400).send({ error: "The selected download client does not accept this release type." });
+      }
       return reply.code(502).send({ error: "Download provider rejected the job." });
     }
     let createdRecordId: string | null = null;
@@ -3132,7 +3208,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         const removedNote = deletesData && !clientHadDownload
           ? "Removed from the queue. The download client no longer had this download, so file deletion could not be confirmed."
           : deletesData
-          ? "The owning engine accepted the deletion request; file removal is not independently verified."
+          ? "Removed from the queue. Tantalar asked the download client to delete the files; file deletion was not independently verified."
           : "Removed from the queue; downloaded files were kept.";
         return {
           removed: true,
@@ -3164,10 +3240,12 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     const rt = deps.supervisor.get(id) ?? (installed ? { manifest: installed.manifest, state: installed.failure ? "failed" : "disabled", restartCount: 0 } : undefined);
     if (!rt) return reply.code(404).send({ error: "plugin not mounted" });
     const provides = new Set(rt.manifest.provides);
-    const requiredBy = deps.supervisor
-      .list()
+    const running = deps.supervisor.list();
+    const requiredBy = running
       .filter((p) => p.manifest.id !== id && p.manifest.requires.some(cap => provides.has(cap)))
       .map((p) => p.manifest.id);
+    const soleProvides = [...provides].filter(cap => !running.some(p => p.manifest.id !== id && p.manifest.provides.includes(cap)));
+    const impact = describePluginDisableImpact(soleProvides, requiredBy);
     return {
       manifest: {
         id: rt.manifest.id,
@@ -3179,11 +3257,9 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       state: rt.state,
       restartCount: rt.restartCount,
       installed,
-      requiredBy,
-      serviceImpact:
-        requiredBy.length > 0
-          ? `Stopping this module also affects: ${requiredBy.join(", ")}.`
-          : null,
+      requiredBy: impact.requiredBy,
+      coreEffects: impact.coreEffects,
+      serviceImpact: impact.serviceImpact,
     };
   });
 
@@ -3207,10 +3283,21 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
           return { plugin: { id, state: next.state, restartCount: next.restartCount } };
         }
         case "disable": {
+          const running = deps.supervisor.list();
+          const provides = new Set(rt?.manifest.provides ?? []);
+          const requiredBy = running
+            .filter((p) => p.manifest.id !== id && p.manifest.requires.some(cap => provides.has(cap)))
+            .map((p) => p.manifest.id);
+          const soleProvides = [...provides].filter(cap => !running.some(p => p.manifest.id !== id && p.manifest.provides.includes(cap)));
+          const disableImpact = describePluginDisableImpact(soleProvides, requiredBy);
           if (deps.pluginInstallations) await deps.pluginInstallations.disableModule(id);
           else await deps.supervisor.unmount(id);
           await audit(admin, "plugin.disabled", "plugin", id, {});
-          return { plugin: { id, state: "unmounted" }, impact: "The module and its capabilities are now unavailable." };
+          return {
+            plugin: { id, state: "unmounted" },
+            impact: disableImpact.serviceImpact ?? "The module and its capabilities are now unavailable.",
+            coreEffects: disableImpact.coreEffects,
+          };
         }
         case "enable": {
           if (!deps.pluginInstallations) return reply.code(503).send({ error: "Plugin management is unavailable." });
@@ -3499,7 +3586,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     let configError: string | null = null;
     let configuration: McpConfig;
     try {
-      configuration = normalizeMcpConfig(deps.mcp?.getDesiredConfig() ?? MCP_DEFAULT_CONFIG);
+      configuration = normalizeMcpConfig(deps.mcp?.getDesiredConfig() ?? MCP_DEFAULT_CONFIG, { allowEphemeralPort: true });
     } catch (error) {
       configuration = normalizeMcpConfig(MCP_DEFAULT_CONFIG);
       configError = (error as Error).message;
@@ -3635,7 +3722,11 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         try {
           response = await fetch(endpoint, {
             method: "POST",
-            headers: { "content-type": "application/json", "x-tantalar-key": apiKey },
+            headers: {
+              "content-type": "application/json",
+              "x-tantalar-key": apiKey,
+              ...(deps.mcp?.probeToken ? { "x-tantalar-mcp-probe": deps.mcp.probeToken } : {}),
+            },
             body: JSON.stringify({ jsonrpc: "2.0", id: method, method, params: {} }),
             signal: AbortSignal.timeout(10_000),
           });
@@ -4101,6 +4192,149 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       includeMediaNames: body.includeMediaNames === true,
     });
     return { bundle };
+  });
+
+  // ---- Film lists (IMDb, Trakt, RSS subscriptions) ----------------------
+
+  const filmListFailure = (reply: any, err: unknown) => {
+    if (err instanceof FilmListValidationError) return reply.code(400).send({ error: err.message });
+    if (err instanceof FilmListNotFoundError) return reply.code(404).send({ error: err.message });
+    return reply.code(502).send({ error: err instanceof Error ? err.message : "Film list request failed." });
+  };
+
+  const requireFilmLists = (reply: any): FilmListService | null => {
+    if (!deps.filmLists) {
+      void reply.code(503).send({ error: "Film lists are unavailable." });
+      return null;
+    }
+    return deps.filmLists;
+  };
+
+  app.get("/api/v1/film-lists", async (request: Req, reply: any) => {
+    if (!(await requireAdmin(request, reply))) return;
+    const service = requireFilmLists(reply);
+    if (!service) return;
+    const statusParam = typeof request.query?.status === "string" ? request.query.status : undefined;
+    const status = statusParam === "pending_review" || statusParam === "approved" || statusParam === "dismissed"
+      ? statusParam
+      : undefined;
+    const listId = typeof request.query?.listId === "string" && request.query.listId.trim()
+      ? request.query.listId.trim()
+      : undefined;
+    const [lists, reviewQueue, runs] = await Promise.all([
+      service.listConfigs(),
+      service.listReviewQueue(status),
+      service.listRuns(listId),
+    ]);
+    return { lists, reviewQueue, runs };
+  });
+
+  app.post("/api/v1/film-lists", async (request: Req, reply: any) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
+    const service = requireFilmLists(reply);
+    if (!service) return;
+    try {
+      const list = await service.createList((request.body ?? {}) as never);
+      await audit(admin, "film-lists.created", "film_list", list.id, { name: list.name, mode: list.mode, kind: list.source.kind });
+      return reply.code(201).send({ list });
+    } catch (err) {
+      return filmListFailure(reply, err);
+    }
+  });
+
+  app.put("/api/v1/film-lists/:id", async (request: Req, reply: any) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
+    const service = requireFilmLists(reply);
+    if (!service) return;
+    const id = String((request.params as Record<string, string> | undefined)?.["id"] ?? "");
+    try {
+      const list = await service.updateList(id, (request.body ?? {}) as never);
+      await audit(admin, "film-lists.updated", "film_list", list.id, { name: list.name, enabled: list.enabled, mode: list.mode });
+      return { list };
+    } catch (err) {
+      return filmListFailure(reply, err);
+    }
+  });
+
+  app.delete("/api/v1/film-lists/:id", async (request: Req, reply: any) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
+    const service = requireFilmLists(reply);
+    if (!service) return;
+    const id = String((request.params as Record<string, string> | undefined)?.["id"] ?? "");
+    const deleted = await service.deleteList(id);
+    if (!deleted) return reply.code(404).send({ error: `Film list "${id}" not found` });
+    await audit(admin, "film-lists.deleted", "film_list", id, {});
+    return { deleted: true };
+  });
+
+  app.post("/api/v1/film-lists/preview", async (request: Req, reply: any) => {
+    if (!(await requireAdmin(request, reply))) return;
+    const service = requireFilmLists(reply);
+    if (!service) return;
+    try {
+      const preview = await service.preview((request.body ?? {}) as never);
+      return { preview };
+    } catch (err) {
+      return filmListFailure(reply, err);
+    }
+  });
+
+  app.post("/api/v1/film-lists/:id/run", async (request: Req, reply: any) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
+    const service = requireFilmLists(reply);
+    if (!service) return;
+    const id = String((request.params as Record<string, string> | undefined)?.["id"] ?? "");
+    try {
+      const run = await service.runList(id);
+      await audit(admin, "film-lists.run", "film_list", id, {
+        status: run.status,
+        matchedCount: run.matchedCount,
+        addedCount: run.addedCount,
+        queuedCount: run.queuedCount,
+      });
+      return { run };
+    } catch (err) {
+      return filmListFailure(reply, err);
+    }
+  });
+
+  app.post("/api/v1/film-lists/review/:id/approve", async (request: Req, reply: any) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
+    const service = requireFilmLists(reply);
+    if (!service) return;
+    const id = String((request.params as Record<string, string> | undefined)?.["id"] ?? "");
+    try {
+      const item = await service.approveReviewItem(id);
+      await audit(admin, "film-lists.review.approved", "film_list_review", id, {
+        title: item.candidate.title,
+        managedMovieId: item.managedMovieId,
+      });
+      return { item };
+    } catch (err) {
+      return filmListFailure(reply, err);
+    }
+  });
+
+  app.post("/api/v1/film-lists/review/:id/dismiss", async (request: Req, reply: any) => {
+    const admin = await requireAdmin(request, reply);
+    if (!admin) return;
+    const service = requireFilmLists(reply);
+    if (!service) return;
+    const id = String((request.params as Record<string, string> | undefined)?.["id"] ?? "");
+    try {
+      const item = await service.dismissReviewItem(id);
+      await audit(admin, "film-lists.review.dismissed", "film_list_review", id, {
+        title: item.candidate.title,
+      });
+      return { item };
+    } catch (err) {
+      return filmListFailure(reply, err);
+    }
   });
 
 }

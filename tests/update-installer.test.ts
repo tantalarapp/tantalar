@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { cleanupTempDirectories, mkdtempSync } from "./support/temp-directory.js";
 import type { Release } from "../apps/server/src/update-feed.js";
-import { createUpdateInstaller, type UpdateInstaller } from "../apps/server/src/update-installer.js";
+import { createUpdateInstaller, installKind, type UpdateInstaller } from "../apps/server/src/update-installer.js";
 
 const bytes = Buffer.from("the new version".repeat(1_000));
 const file = { size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
@@ -61,8 +61,24 @@ describe("the saved state", () => {
 });
 
 describe("where the button works", () => {
-  it.each(["docker", "source", "", "toString"])("has no installer for %j", (kind) => {
+  it.each(["docker", "unraid", "kubernetes", "source", "", "toString"])("has no installer for %j", (kind) => {
     expect(createUpdateInstaller({ sqlitePath: "/data/tantalar.db", env: { TANTALAR_INSTALL: kind, TANTALAR_HOME: home } })).toBeNull();
+  });
+
+  it("auto-detects Unraid and Kubernetes from safe container env signals without breaking host-managed Docker", () => {
+    expect(installKind({ TANTALAR_INSTALL: "docker" })).toBe("docker");
+    expect(installKind({ TANTALAR_INSTALL: "docker", HOST_OS: "Unraid" })).toBe("unraid");
+    expect(installKind({ TANTALAR_INSTALL: "docker", UNRAID_VERSION: "7.0.0" })).toBe("unraid");
+    expect(installKind({ TANTALAR_INSTALL: "docker", TANTALAR_CONTAINER_MANAGER: "unraid" })).toBe("unraid");
+    expect(installKind({ TANTALAR_INSTALL: "unraid" })).toBe("unraid");
+    expect(installKind({ TANTALAR_INSTALL: "docker", KUBERNETES_SERVICE_HOST: "10.96.0.1" })).toBe("kubernetes");
+    expect(installKind({ TANTALAR_INSTALL: "kubernetes" })).toBe("kubernetes");
+    // Host update service keeps the Docker one-click update path intact.
+    expect(installKind({ TANTALAR_INSTALL: "docker", HOST_OS: "Unraid", TANTALAR_DOCKER_UPDATE: "/run/update" })).toBe("docker");
+    expect(createUpdateInstaller({
+      sqlitePath: "/sqlite/tantalar.db",
+      env: { TANTALAR_INSTALL: "docker", HOST_OS: "Unraid", TANTALAR_DOCKER_UPDATE: base },
+    })).not.toBeNull();
   });
 
   it("does not work with PostgreSQL", async () => {

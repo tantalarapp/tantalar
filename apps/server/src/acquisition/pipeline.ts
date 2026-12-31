@@ -60,6 +60,33 @@ export interface DecideInput {
   readonly refreshContext?: () => Promise<{ profile: QualityProfile; versionId: string; itemKey: string; checkDestination?: () => Promise<void> }>;
 }
 
+/**
+ * True when resolving a release page or fetching its download link failed
+ * because that release link is dead/404/unreachable (not a client outage,
+ * kill-switch block, or active-download conflict).
+ */
+function isDeadReleaseLinkError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === "blocked" || code === "duplicate_release") return false;
+  const msg = String((error as Error).message ?? "");
+  if (/no provider for |kill switch|vpn binding blocks|another version already holds|already active|wanted item changed|internet torrent downloads are disabled|no usenet|no news server|not enough.*space|insufficient.*space|configured download root/i.test(msg)) {
+    return false;
+  }
+  if (code === "not_found" || code === "parse_error" || code === "invalid_query") return true;
+  if (/\b(?:404|410)\b|not found|dead link|no download link|no torrent|failed to fetch|could not be reached|did not answer|empty response|invalid nzb|invalid torrent|malformed nzb|malformed torrent|indexer release fetch failed|choose another release|the site could not be read/i.test(msg)) {
+    return true;
+  }
+  return false;
+}
+
+export interface SkippedDeadRelease {
+  readonly guid: string;
+  readonly title: string;
+  readonly quality: string;
+  readonly reason: string;
+}
+
 export interface DispatchResult {
   readonly grabbed: boolean;
   readonly verdict: ComparisonVerdict;
@@ -70,11 +97,16 @@ export interface DispatchResult {
     | "tunnel_down"
     | "no_download_client"
     | "interactive_pick_missing"
-    | "duplicate_release";
+    | "duplicate_release"
+    | "dead_release_link";
   /** Rejections that a confirmed manual override set aside for this grab. */
   readonly overriddenReasons?: readonly string[];
   /** The release the download client refused, when every fallback was refused. */
   readonly refusedGuid?: string;
+  /** Reason text when the last eligible candidate failed due to a dead release link. */
+  readonly deadLinkReason?: string;
+  /** Candidates skipped during automatic search because their release page or link was dead. */
+  readonly skippedDeadReleases?: readonly SkippedDeadRelease[];
 }
 
 const INDEXER_CAP = "dev.tantalar.capability.indexer";
@@ -172,7 +204,11 @@ export class GrabPipeline {
     }
   }
 
-  async #decide(input: DecideInput, excludedSources: readonly string[] = []): Promise<DispatchResult> {
+  async #decide(
+    input: DecideInput,
+    excludedSources: readonly string[] = [],
+    deadReleases: readonly SkippedDeadRelease[] = [],
+  ): Promise<DispatchResult> {
     let checkDestination: (() => Promise<void>) | undefined;
     if (input.refreshContext) {
       // The refresh may only update policy. A different target would dispatch this search's release to another item.
@@ -255,9 +291,25 @@ export class GrabPipeline {
     }
 
     if (chosenGuid === null) {
-      const reason = excludedSources.length ? "duplicate_release" : "no_qualifying_release";
-      await emit(EventTypes.GrabDecision, { itemKey: input.itemKey, decided: false, reason });
-      return { grabbed: false, verdict, blockedReason: reason };
+      const reason = deadReleases.length
+        ? "dead_release_link"
+        : excludedSources.length
+          ? "duplicate_release"
+          : "no_qualifying_release";
+      const lastDead = deadReleases.at(-1);
+      await emit(EventTypes.GrabDecision, {
+        itemKey: input.itemKey,
+        decided: false,
+        reason,
+        ...(lastDead ? { detail: lastDead.reason } : {}),
+      });
+      return {
+        grabbed: false,
+        verdict,
+        blockedReason: reason,
+        ...(lastDead ? { refusedGuid: lastDead.guid, deadLinkReason: lastDead.reason } : {}),
+        ...(deadReleases.length ? { skippedDeadReleases: deadReleases } : {}),
+      };
     }
 
     const chosen = input.candidates.find((c) => c.release.guid === chosenGuid);
@@ -289,15 +341,47 @@ export class GrabPipeline {
 
     try {
       const status = await this.#dispatch(chosen, input.itemKey, emit, input.correlationId, input.versionId);
-      return { grabbed: true, verdict, ...(status ? { download: status } : {}), ...(overriddenReasons ? { overriddenReasons } : {}) };
+      return {
+        grabbed: true,
+        verdict,
+        ...(status ? { download: status } : {}),
+        ...(overriddenReasons ? { overriddenReasons } : {}),
+        ...(deadReleases.length ? { skippedDeadReleases: deadReleases } : {}),
+      };
     } catch (error) {
-      if (!isDownloadClientError(error, "duplicate_release")) throw error;
-      await emit(EventTypes.GrabDecision, { itemKey: input.itemKey, decided: false, reason: "duplicate_release" });
-      if (input.mode === "automatic") {
-        const next = await this.#decide(input, [...excludedSources, releaseSourceRef(chosen.release.downloadUrl)]);
-        return next.grabbed || next.verdict.winnerGuid ? next : { ...next, refusedGuid: next.refusedGuid ?? chosen.release.guid };
+      if (isDownloadClientError(error, "duplicate_release")) {
+        await emit(EventTypes.GrabDecision, { itemKey: input.itemKey, decided: false, reason: "duplicate_release" });
+        if (input.mode === "automatic") {
+          const next = await this.#decide(input, [...excludedSources, releaseSourceRef(chosen.release.downloadUrl)], deadReleases);
+          return next.grabbed || next.verdict.winnerGuid ? next : { ...next, refusedGuid: next.refusedGuid ?? chosen.release.guid };
+        }
+        return { grabbed: false, verdict, blockedReason: "duplicate_release" };
       }
-      return { grabbed: false, verdict, blockedReason: "duplicate_release" };
+      if (input.mode === "automatic" && isDeadReleaseLinkError(error)) {
+        const detail = error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : "release link could not be downloaded";
+        await emit(EventTypes.GrabDecision, {
+          itemKey: input.itemKey,
+          decided: false,
+          reason: "dead_release_link",
+          releaseId: releaseFingerprint(chosen),
+          detail,
+        });
+        const nextDead: SkippedDeadRelease[] = [
+          ...deadReleases,
+          { guid: chosen.release.guid, title: chosen.release.title, quality: chosen.quality, reason: detail },
+        ];
+        const next = await this.#decide(
+          { ...input, blacklistedGuids: [...(input.blacklistedGuids ?? []), chosen.release.guid] },
+          [...excludedSources, releaseSourceRef(chosen.release.downloadUrl)],
+          nextDead,
+        );
+        return next.grabbed || next.verdict.winnerGuid
+          ? next
+          : { ...next, refusedGuid: next.refusedGuid ?? chosen.release.guid, deadLinkReason: next.deadLinkReason ?? detail };
+      }
+      throw error;
     }
   }
 

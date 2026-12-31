@@ -1550,6 +1550,17 @@ async function loadPersistedSpeedLimits(): Promise<Map<string, number>> {
   }
 }
 
+/** Remove stored speed limits for any server no longer in `servers`. */
+async function pruneRemovedSpeedLimits(servers: readonly UsenetServerConfig[]): Promise<void> {
+  const activeIds = new Set(servers.map((server) => server.id));
+  const next = new Map([...speedLimits].filter(([id]) => activeIds.has(id)));
+  if (next.size === speedLimits.size) return;
+  if (storePut) {
+    await storePut(SPEED_LIMITS_KEY, { limits: Object.fromEntries(next) });
+  }
+  applySpeedLimits(next);
+}
+
 /** Save first, then apply. Open connections use the new limit at once. */
 function setSpeedLimit(payload: Record<string, unknown>): Promise<ReturnType<typeof providerSpeedLimits>> {
   const update = settingsUpdates.then(async () => {
@@ -2006,6 +2017,9 @@ async function saveServers(payload: Record<string, unknown>): Promise<ReturnType
     await engine.close();
     cfg = { ...cfg, servers };
     usePasswords(passwords);
+    await pruneRemovedSpeedLimits(servers).catch((err) => {
+      logFn?.("warn", `could not prune removed server speed limits: ${String((err as Error).message ?? err)}`);
+    });
     replaceEngine(replacement);
     await startRecovery(mountRecoveryGraceMs);
     return configurationStatus();

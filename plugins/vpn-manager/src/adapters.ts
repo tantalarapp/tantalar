@@ -382,7 +382,7 @@ export class WireguardAdapter implements TunnelAdapter {
   constructor(
     private readonly runner: PrivilegedRunner,
     private readonly interfaceName: string,
-    private readonly endpointCheckUrl: string = "https://api.ipify.org",
+    private readonly endpointCheckUrl?: string,
   ) {}
 
   async up(profilePath: string): Promise<void> {
@@ -417,65 +417,15 @@ export class WireguardAdapter implements TunnelAdapter {
   async checkHealth(_iface: string): Promise<"healthy" | "degraded" | "down"> {
     const iface = await this.detectInterface();
     if (!iface) return "down";
+    if (!this.endpointCheckUrl) {
+      const route = await this.runner.run({ argv: ["ip", "route", "show", "dev", iface] });
+      return route.code === 0 && route.stdout.trim().length > 0 ? "healthy" : "down";
+    }
     // Endpoint probe THROUGH the interface only (curl --interface), IPv4 first.
     const argv = ["curl", "--interface", iface, "-4", "-fsS", "--max-time", "5", this.endpointCheckUrl];
     const result = await this.runner.run({ argv });
     if (result.code === 0 && result.stdout.trim().length > 0) return "healthy";
     // One degraded retry before declaring down: distinguishes transient loss.
-    const retry = await this.runner.run({ argv });
-    return retry.code === 0 ? "degraded" : "down";
-  }
-}
-
-/**
- * OpenVPN lifecycle: openvpn --config --daemon writes the device itself, so
- * binding pins source-address rules to the declared tun device and health
- * probes route+endpoint through that device.
- */
-export class OpenVpnAdapter implements TunnelAdapter {
-  readonly protocol = "openvpn" as const;
-  constructor(
-    private readonly runner: PrivilegedRunner,
-    private readonly device: string,
-    private readonly endpointCheckUrl: string = "https://api.ipify.org",
-  ) {}
-
-  async up(profilePath: string): Promise<void> {
-    const argv = ["openvpn", "--config", profilePath, "--dev", this.device, "--daemon"];
-    assertOk(await this.runner.run({ argv }), argv);
-    // Policy loads BEFORE sockets open: wait until the device carries a route.
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      if (await this.hasRoute()) return;
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    throw new RunnerError(argv, `no route appeared on ${this.device} within 10s`);
-  }
-
-  async down(profilePath: string): Promise<void> {
-    // Kill by config so unrelated tunnels survive; then verify the device is gone.
-    const argv = ["pkill", "-f", `openvpn.*${profilePath}`];
-    await this.runner.run({ argv }); // pkill returns 1 when nothing matched: fine
-    const ipArgv = ["ip", "link", "delete", this.device];
-    await this.runner.run({ argv: ipArgv }); // idempotent teardown
-  }
-
-  async detectInterface(): Promise<string | null> {
-    const result = await this.runner.run({ argv: ["ip", "link", "show", this.device] });
-    return result.code === 0 ? this.device : null;
-  }
-
-  private async hasRoute(): Promise<boolean> {
-    const result = await this.runner.run({ argv: ["ip", "route", "show", "dev", this.device] });
-    return result.code === 0 && result.stdout.trim().length > 0;
-  }
-
-  async checkHealth(_iface: string): Promise<"healthy" | "degraded" | "down"> {
-    const iface = await this.detectInterface();
-    if (!iface || !(await this.hasRoute())) return "down";
-    const argv = ["curl", "--interface", iface, "-4", "-fsS", "--max-time", "5", this.endpointCheckUrl];
-    const result = await this.runner.run({ argv });
-    if (result.code === 0 && result.stdout.trim().length > 0) return "healthy";
     const retry = await this.runner.run({ argv });
     return retry.code === 0 ? "degraded" : "down";
   }

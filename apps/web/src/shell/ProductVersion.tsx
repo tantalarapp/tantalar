@@ -22,11 +22,14 @@ export function ProductVersion({ checkUpdates = false }: { checkUpdates?: boolea
   }, []);
 
   if (checkUpdates && available) {
-    return <a className="tantalar-version tantalar-version--update" href={UPDATES_HREF} title={`Tantalar ${available.label}`}>Update available</a>;
+    const title = available.version !== available.label
+      ? `Tantalar ${available.label} (${available.version})`
+      : `Tantalar ${available.label}`;
+    return <a className="tantalar-version tantalar-version--update" href={UPDATES_HREF} title={title}>Update available</a>;
   }
   if (!version?.label) return null;
   return (
-    <Text className="tantalar-version" size="xs" title={version.version ?? version.label}>
+    <Text className="tantalar-version" size="xs" title={version.version ?? version.label} data-version={version.version ?? version.label}>
       {version.label}
     </Text>
   );

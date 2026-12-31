@@ -535,5 +535,4 @@ export function registerItemRoutes(app: FastifyInstance, context: JellyfinRouteC
   app.get("/Genres", stub(empty));
   app.get("/Persons", stub(empty));
   app.get("/Studios", stub(empty));
-  app.get("/MediaSegments/:id", stub(empty));
 }

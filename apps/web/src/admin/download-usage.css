@@ -5,9 +5,9 @@
   gap: calc(var(--tantalar-space-unit, 4px) * 3);
   margin-bottom: calc(var(--tantalar-space-unit, 4px) * 4);
   padding: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 4);
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
   min-width: 0;
 }
 
@@ -42,7 +42,7 @@
 
 .tantalar-download-usage__figures dd {
   margin: 0;
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   font-size: 1rem;
   font-weight: 500;
   line-height: 1.3;
@@ -59,6 +59,12 @@
 
 .tantalar-download-usage__toggle.mantine-Button-root {
   font-weight: 600;
+}
+
+@media (max-width: 47.99em), (pointer: coarse) {
+  .tantalar-download-usage__toggle.mantine-Button-root {
+    min-height: 40px;
+  }
 }
 
 /* Open state looks pressed, like the shared Disclosure toggle. */
@@ -88,7 +94,7 @@
 }
 
 .tantalar-download-usage__scroll:focus-visible {
-  outline: 2px solid var(--tantalar-color-primary, #7aa2f7);
+  outline: 2px solid var(--tantalar-color-primary, #c4f000);
   outline-offset: 2px;
 }
 
@@ -102,7 +108,7 @@
 .tantalar-download-usage__table th,
 .tantalar-download-usage__table td {
   padding: calc(var(--tantalar-space-unit, 4px) * 1.5) calc(var(--tantalar-space-unit, 4px) * 4) calc(var(--tantalar-space-unit, 4px) * 1.5) 0;
-  border-bottom: 1px solid var(--tantalar-color-border, #2c3143);
+  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
   text-align: end;
   white-space: nowrap;
 }
@@ -114,7 +120,7 @@
 .tantalar-download-usage__table thead th {
   position: sticky;
   top: 0;
-  background: var(--tantalar-color-surface, #191c27);
+  background: var(--tantalar-color-surface, #171920);
   vertical-align: bottom;
   color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-weight: 500;
@@ -141,7 +147,7 @@
 }
 
 .tantalar-download-usage__provider {
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-download-usage__kind {
@@ -199,7 +205,7 @@
    the accent line and its fade carry the data. */
 .tantalar-usage-chart {
   /* The data volume line: a neutral step of the text colour, so the speed accent leads. */
-  --tantalar-usage-secondary: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 62%, transparent);
+  --tantalar-usage-secondary: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 62%, transparent);
   display: grid;
   gap: calc(var(--tantalar-space-unit, 4px) * 2);
   min-width: 0;
@@ -226,7 +232,7 @@
 }
 
 .tantalar-usage-chart__value {
-  color: var(--tantalar-color-text, #eef0f6);
+  color: var(--tantalar-color-text, #f2f4ee);
   font-size: 0.875rem;
   font-weight: 500;
 }
@@ -248,7 +254,7 @@
   width: 12px;
   height: 2px;
   border-radius: 1px;
-  background: var(--tantalar-color-primary, #7aa2f7);
+  background: var(--tantalar-color-primary, #c4f000);
 }
 
 .tantalar-usage-chart__key[data-secondary] {
@@ -287,7 +293,7 @@
 }
 
 .tantalar-usage-chart__plot:focus-visible {
-  outline: 2px solid var(--tantalar-color-primary, #7aa2f7);
+  outline: 2px solid var(--tantalar-color-primary, #c4f000);
   outline-offset: 2px;
 }
 
@@ -297,7 +303,7 @@
 }
 
 .tantalar-usage-chart__grid line {
-  stroke: var(--tantalar-color-border, #2c3143);
+  stroke: var(--tantalar-color-border, #2d3039);
   stroke-width: 1;
   shape-rendering: crispEdges;
 }
@@ -315,16 +321,16 @@
 }
 
 .tantalar-usage-chart__x[data-active] {
-  fill: var(--tantalar-color-text, #eef0f6);
+  fill: var(--tantalar-color-text, #f2f4ee);
   font-weight: 500;
 }
 
 .tantalar-usage-chart__slot {
-  fill: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 9%, transparent);
+  fill: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 9%, transparent);
 }
 
 .tantalar-usage-chart__column {
-  fill: var(--tantalar-color-primary, #7aa2f7);
+  fill: var(--tantalar-color-primary, #c4f000);
   fill-opacity: 0.85;
   transition: fill-opacity 120ms ease;
 }
@@ -344,25 +350,25 @@
 }
 
 .tantalar-usage-chart__fill-top {
-  stop-color: var(--tantalar-color-primary, #7aa2f7);
+  stop-color: var(--tantalar-color-primary, #c4f000);
   stop-opacity: 0.3;
 }
 
 .tantalar-usage-chart__fill-bottom {
-  stop-color: var(--tantalar-color-primary, #7aa2f7);
+  stop-color: var(--tantalar-color-primary, #c4f000);
   stop-opacity: 0;
 }
 
 .tantalar-usage-chart__line {
   fill: none;
-  stroke: var(--tantalar-color-primary, #7aa2f7);
+  stroke: var(--tantalar-color-primary, #c4f000);
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
 .tantalar-usage-chart__single {
-  fill: var(--tantalar-color-primary, #7aa2f7);
+  fill: var(--tantalar-color-primary, #c4f000);
 }
 
 .tantalar-usage-chart__line2 {
@@ -378,19 +384,19 @@
 }
 
 .tantalar-usage-chart__cursor line {
-  stroke: color-mix(in srgb, var(--tantalar-color-text, #eef0f6) 40%, transparent);
+  stroke: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 40%, transparent);
   stroke-width: 1;
   shape-rendering: crispEdges;
 }
 
 .tantalar-usage-chart__cursor circle {
-  fill: var(--tantalar-color-primary, #7aa2f7);
-  stroke: var(--tantalar-color-surface, #191c27);
+  fill: var(--tantalar-color-primary, #c4f000);
+  stroke: var(--tantalar-color-surface, #171920);
   stroke-width: 2;
 }
 
 .tantalar-usage-chart__cursor circle[data-secondary] {
-  fill: var(--tantalar-color-text, #eef0f6);
+  fill: var(--tantalar-color-text, #f2f4ee);
 }
 
 .tantalar-usage-chart__message {
@@ -401,5 +407,5 @@
   color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.8125rem;
   text-align: center;
-  border: 1px solid var(--tantalar-color-border, #2c3143);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
 }

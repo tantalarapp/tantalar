@@ -111,8 +111,71 @@ const CORNERS = new Set<NotificationCorner>(["top-left", "top-right", "bottom-le
 const SEVERITIES = new Set<NoticeSeverity>(["success", "warning", "error"]);
 const SEVERITY_RANK: Record<NoticeSeverity, number> = { success: 0, warning: 1, error: 2 };
 const MAX_QUEUED_NOTICES = 50;
-const MAX_FEED_ENTRIES = 20;
+const MAX_FEED_ENTRIES = 50;
 const EVENT_DEDUPE_LIMIT = 1_000;
+const FEED_STORAGE_PREFIX = "tantalar.notifications.feed.v1.";
+
+function feedStorageKey(userId: string): string {
+  return `${FEED_STORAGE_PREFIX}${userId}`;
+}
+
+function sanitizeFeedEntry(value: unknown): FeedEntry | null {
+  const raw = record(value);
+  const rawNotice = record(raw.notice);
+  if (typeof raw.id !== "string" || !raw.id) return null;
+  if (typeof raw.createdAt !== "string" || !raw.createdAt) return null;
+  if (typeof rawNotice.key !== "string" || !rawNotice.key) return null;
+  if (typeof rawNotice.title !== "string" || !rawNotice.title) return null;
+  if (typeof rawNotice.severity !== "string" || !SEVERITIES.has(rawNotice.severity as NoticeSeverity)) return null;
+  const count = boundedInteger(raw.count, 1, 1, 10_000);
+  return {
+    id: raw.id,
+    createdAt: raw.createdAt,
+    count,
+    read: raw.read === true,
+    notice: {
+      key: rawNotice.key,
+      severity: rawNotice.severity as NoticeSeverity,
+      title: rawNotice.title.slice(0, 300),
+      ...(typeof rawNotice.message === "string" ? { message: rawNotice.message.slice(0, 2000) } : {}),
+      ...(typeof rawNotice.actionLabel === "string" ? { actionLabel: rawNotice.actionLabel } : {}),
+      ...(typeof rawNotice.correlationId === "string" ? { correlationId: rawNotice.correlationId } : {}),
+      ...(typeof rawNotice.createdAt === "string" ? { createdAt: rawNotice.createdAt } : {}),
+      ...(rawNotice.inline === true ? { inline: true } : {}),
+    },
+  };
+}
+
+function readStoredFeeds(userId: string | null): Readonly<Record<NotificationSurface, readonly FeedEntry[]>> {
+  if (!userId) return EMPTY_FEEDS;
+  try {
+    const raw = window.localStorage.getItem(feedStorageKey(userId));
+    if (!raw) return EMPTY_FEEDS;
+    const parsed = record(JSON.parse(raw));
+    const listOf = (input: unknown): readonly FeedEntry[] => Array.isArray(input)
+      ? input.map(sanitizeFeedEntry).filter((entry): entry is FeedEntry => entry !== null).slice(0, MAX_FEED_ENTRIES)
+      : [];
+    return {
+      media: listOf(parsed.media),
+      control: listOf(parsed.control),
+    };
+  } catch {
+    return EMPTY_FEEDS;
+  }
+}
+
+function writeStoredFeeds(userId: string | null, feeds: Readonly<Record<NotificationSurface, readonly FeedEntry[]>>): void {
+  if (!userId) return;
+  try {
+    const payload = {
+      media: feeds.media.slice(0, MAX_FEED_ENTRIES),
+      control: feeds.control.slice(0, MAX_FEED_ENTRIES),
+    };
+    window.localStorage.setItem(feedStorageKey(userId), JSON.stringify(payload));
+  } catch {
+    // Browser storage can be disabled or full; in-memory feed still works.
+  }
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -516,7 +579,10 @@ export function NotificationProvider({
   const [preferencesError, setPreferencesError] = useState(false);
   const [savingPreferences, setSavingPreferences] = useState(false);
   const [queue, setQueue] = useState<QueueItem[]>([]);
-  const [feeds, setFeeds] = useState(EMPTY_FEEDS);
+  const [feedState, setFeedState] = useState<{
+    readonly owner: string | null;
+    readonly feeds: Readonly<Record<NotificationSurface, readonly FeedEntry[]>>;
+  }>(() => ({ owner: userId, feeds: readStoredFeeds(userId) }));
   const surfaceRef = useRef(surface);
   surfaceRef.current = surface;
   const [inboxes, setInboxes] = useState(0);
@@ -536,7 +602,7 @@ export function NotificationProvider({
     setPreferencesReady(false);
     setPreferencesError(false);
     setQueue([]);
-    setFeeds(EMPTY_FEEDS);
+    setFeedState({ owner: userId, feeds: readStoredFeeds(userId) });
     historyEntries.current.clear();
     setHistoryError(false);
     seenEventIds.current.clear();
@@ -567,6 +633,11 @@ export function NotificationProvider({
       for (const timer of closeTimers.current.values()) window.clearTimeout(timer);
     };
   }, [userId]);
+
+  useEffect(() => {
+    if (feedState.owner !== userId) return;
+    writeStoredFeeds(userId, feedState.feeds);
+  }, [userId, feedState]);
 
   useEffect(() => {
     if (!preferences.enabled) setQueue([]);
@@ -608,7 +679,8 @@ export function NotificationProvider({
       });
     }
     const quiet = !preferences.enabled || SEVERITY_RANK[notice.severity] < SEVERITY_RANK[preferences.minimumSeverity] || (source === "event" && now - Date.parse(entry.createdAt) > 30_000);
-    setFeeds((all) => {
+    setFeedState((prev) => {
+      const all = prev.owner === userId ? prev.feeds : readStoredFeeds(userId);
       const current = all[target];
       const previousEntry = current.find((item) => item.notice.key === notice.key);
       const repeatEntry = previousEntry && now - Date.parse(previousEntry.createdAt) < 60_000
@@ -621,7 +693,10 @@ export function NotificationProvider({
         // A notice already shown beside its action, or filtered out, does not raise the unread mark.
         read: quiet || notice.inline === true,
       };
-      return { ...all, [target]: [next, ...current.filter((item) => item !== previousEntry)].slice(0, MAX_FEED_ENTRIES) };
+      return {
+        owner: userId,
+        feeds: { ...all, [target]: [next, ...current.filter((item) => item !== previousEntry)].slice(0, MAX_FEED_ENTRIES) },
+      };
     });
     // Media keeps notices in its feed even when playback hides the header.
     if (quiet || notice.inline || inboxCount.current > 0 || target === "media" || target !== surfaceRef.current) return entry.id;
@@ -703,24 +778,31 @@ export function NotificationProvider({
   }, [userId]);
 
   const markRead = useCallback(() => {
-    setFeeds((all) => {
-      const current = all[surfaceRef.current];
+    setFeedState((prev) => {
+      if (prev.owner !== userId) return prev;
+      const current = prev.feeds[surfaceRef.current];
       return current.some((item) => !item.read)
-        ? { ...all, [surfaceRef.current]: current.map((item) => item.read ? item : { ...item, read: true }) }
-        : all;
+        ? { owner: prev.owner, feeds: { ...prev.feeds, [surfaceRef.current]: current.map((item) => item.read ? item : { ...item, read: true }) } }
+        : prev;
     });
-  }, []);
+  }, [userId]);
   const dismissMessage = useCallback((id: string) => {
-    setFeeds((all) => {
-      const current = all[surfaceRef.current];
+    setFeedState((prev) => {
+      if (prev.owner !== userId) return prev;
+      const current = prev.feeds[surfaceRef.current];
       return current.some((item) => item.id === id)
-        ? { ...all, [surfaceRef.current]: current.filter((item) => item.id !== id) }
-        : all;
+        ? { owner: prev.owner, feeds: { ...prev.feeds, [surfaceRef.current]: current.filter((item) => item.id !== id) } }
+        : prev;
     });
-  }, []);
+  }, [userId]);
   const dismissAllMessages = useCallback(() => {
-    setFeeds((all) => all[surfaceRef.current].length ? { ...all, [surfaceRef.current]: [] } : all);
-  }, []);
+    setFeedState((prev) => {
+      if (prev.owner !== userId) return prev;
+      return prev.feeds[surfaceRef.current].length
+        ? { owner: prev.owner, feeds: { ...prev.feeds, [surfaceRef.current]: [] } }
+        : prev;
+    });
+  }, [userId]);
   const registerInbox = useCallback(() => {
     inboxCount.current++;
     setInboxes(inboxCount.current);
@@ -731,7 +813,7 @@ export function NotificationProvider({
       setInboxes(inboxCount.current);
     };
   }, []);
-  const feed = feeds[surface];
+  const feed = (feedState.owner === userId ? feedState.feeds : EMPTY_FEEDS)[surface];
   const feedValue = useMemo<NoticeFeed>(() => ({
     entries: feed,
     unread: unreadSummary(feed),

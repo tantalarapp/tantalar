@@ -540,4 +540,16 @@ describe("usenet-native speed limits", () => {
     await mount();
     await expect(client("speed-limits")).resolves.toEqual({ providers: [{ id: "fixture", name: "Fixture", bytesPerSecond: 0 }] });
   });
+
+  it("clears a removed server's speed limit so a new server with the same name does not inherit it", async () => {
+    configure({ servers: [SERVER, SECOND] });
+    await mount();
+    await expect(client("set-speed-limit", { id: "backup", bytesPerSecond: LIMIT })).resolves.toEqual(limits(0, LIMIT));
+    // Remove the backup server via engine configure.
+    await plugin.handlers![ENGINE]!("configure", { servers: [SERVER] });
+    expect(docs.get("speed-limits")).toEqual({ limits: {} });
+    // Re-add a server with the same name/id -> must start with 0 (unlimited), not the removed server's limit.
+    await plugin.handlers![ENGINE]!("configure", { servers: [SERVER, { ...SECOND, host: "127.0.0.2" }] });
+    await expect(client("speed-limits")).resolves.toEqual(limits(0, 0));
+  });
 });

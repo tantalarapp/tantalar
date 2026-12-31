@@ -12,8 +12,14 @@ import "../components/quality-tag.css";
 import { attachPlayback, BROWSER_RENDERABLE_SUBTITLE_FORMATS, decodeSubtitle, srtToVtt } from "../player/engine";
 import { newViewing, ProgressReporter, type ProgressState } from "../player/progress";
 import { canSeekInStream, playbackTimeline, titleDuration, titlePosition } from "../player/timeline";
-import { PlayerSurface } from "../player/PlayerSurface";
+import { PlayerSurface, type PlayerStepFocus } from "../player/PlayerSurface";
 import { PlayerFailure, PlayerWaiting, type PlaybackFailure } from "../player/PlayerStatus";
+import {
+  fetchMediaSegments,
+  fetchSeekPreviews,
+  type MediaSegment,
+  type SeekPreviewState,
+} from "../player/player-extras-api";
 import { trackInLanguage, type AudioTrack, type PlaybackNegotiation, type PlaybackTrackPreferences, type PlaybackVersion } from "@tantalar/contracts";
 import type { PlayerSetting, SubtitleOption } from "../player/PlayerPanels";
 import { hdrScreen, namesCodec, playbackCapabilities, probeBrowserCodecs, remuxVersion } from "../player/versions";
@@ -23,6 +29,54 @@ import { nextInPlaylist, previousInPlaylist } from "../media/lists";
 import { chunks, playlistBlock, useLookups } from "../media/lookups";
 import { keepVersion, replacePlayer } from "../player/return";
 import { codecLabel, REMUX_LABEL } from "../state-label";
+
+const SEEK_PREVIEW_POLL_MS = 3_000;
+const SEEK_PREVIEW_MAX_POLLS = 10;
+
+function useMediaSegments(mediaId: string | undefined, enabled: boolean): readonly MediaSegment[] {
+  const [segments, setSegments] = useState<readonly MediaSegment[]>([]);
+  useEffect(() => {
+    setSegments([]);
+    if (!enabled || !mediaId) return;
+    const controller = new AbortController();
+    void fetchMediaSegments(mediaId, controller.signal).then((list) => {
+      if (!controller.signal.aborted) setSegments(list);
+    });
+    return () => controller.abort();
+  }, [mediaId, enabled]);
+  return segments;
+}
+
+function useSeekPreviews(mediaId: string | undefined, enabled: boolean): SeekPreviewState | null {
+  const [state, setState] = useState<SeekPreviewState | null>(null);
+  useEffect(() => {
+    setState(null);
+    if (!enabled || !mediaId) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let polls = 0;
+
+    const load = async (prepare: boolean) => {
+      const manifest = await fetchSeekPreviews(mediaId, { prepare, signal: controller.signal });
+      if (controller.signal.aborted || !manifest) return;
+      if (manifest.status === "ready") {
+        setState({ mediaId, manifest });
+        return;
+      }
+      if (manifest.status === "generating" && polls < SEEK_PREVIEW_MAX_POLLS) {
+        polls += 1;
+        timer = setTimeout(() => { void load(false); }, SEEK_PREVIEW_POLL_MS);
+      }
+    };
+
+    void load(true);
+    return () => {
+      controller.abort();
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [mediaId, enabled]);
+  return state;
+}
 
 const RESUME_END_MARGIN_SECONDS = 5;
 /** The server counts a title as finished from this share of its duration. */
@@ -108,9 +162,10 @@ export function PlayerPage({ fileId, playlistId, anyVersion, versionId, onPlayba
   const soundRef = useRef<PlayerSound>({ volume: 1, muted: false });
   const tracksRef = useRef<PlayerTracks>({});
   const stageRef = useRef<HTMLDivElement>(null);
+  const stepFocusRef = useRef<PlayerStepFocus | null>(null);
   return <div ref={stageRef} className="tantalar-player-stage">
     <PlayerSession key={fileId} fileId={fileId} playlistId={playlistId} anyVersion={anyVersion} versionId={versionId} onPlaybackProgress={onPlaybackProgress}
-      autoplayNext={autoplayNext} onAutoplayChange={setAutoplayNext} back={back} soundRef={soundRef} tracksRef={tracksRef} stageRef={stageRef}
+      autoplayNext={autoplayNext} onAutoplayChange={setAutoplayNext} back={back} soundRef={soundRef} tracksRef={tracksRef} stageRef={stageRef} stepFocusRef={stepFocusRef}
       preferences={preferences} onPreferencesChange={setPreferences} speed={speed} onSpeedChange={setSpeed} />
   </div>;
 }
@@ -122,7 +177,7 @@ function PlayerBackButton({ back }: { back?: PlayerBack }) {
   </button>;
 }
 
-function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersion, onPlaybackProgress, autoplayNext, onAutoplayChange, back, soundRef, tracksRef, stageRef,
+function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersion, onPlaybackProgress, autoplayNext, onAutoplayChange, back, soundRef, tracksRef, stageRef, stepFocusRef,
   preferences = {}, onPreferencesChange, speed = 1, onSpeedChange }: {
   fileId: string;
   playlistId?: string;
@@ -132,6 +187,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
   soundRef: RefObject<PlayerSound>;
   tracksRef: RefObject<PlayerTracks>;
   stageRef: RefObject<HTMLDivElement | null>;
+  stepFocusRef: RefObject<PlayerStepFocus | null>;
   onPlaybackProgress?: (positionMs: number, durationMs: number) => void;
   autoplayNext: boolean;
   onAutoplayChange: (value: boolean) => void;
@@ -140,6 +196,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
   speed?: number;
   onSpeedChange?: (value: number) => void;
 }) {
+  const preparingRef = useRef<HTMLElement>(null);
   const library = useQuery({ queryKey: ["library", "file", fileId], queryFn: ({ signal }) => api.lookupLibrary({ files: [fileId] }, signal) });
   const item = library.data?.items.find((candidate) => candidate.fileId === fileId);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -758,6 +815,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
   // Previous and next playlist entries, or outside a playlist the adjacent episodes of the show.
   const seriesAdjacent = useSeriesAdjacent(playlistId ? undefined : item, fileId);
   const playlistAdjacent = usePlaylistAdjacent(playlistId, fileId);
+  const navigationPending = playlistId ? playlistAdjacent.loading : seriesAdjacent.loading;
   const previousFileId = playlistId ? playlistAdjacent.previous?.fileId ?? null : seriesAdjacent.previous?.fileId ?? null;
   const nextFileId = playlistId ? playlistAdjacent.next?.fileId ?? null : seriesAdjacent.next?.fileId ?? null;
   const previousTitle = playlistId
@@ -766,18 +824,34 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
   const nextTitle = playlistId
     ? (playlistAdjacent.next ? `Next in playlist: ${playlistItemLabel(playlistAdjacent.next)}` : undefined)
     : (seriesAdjacent.next ? `Next episode: ${episodeTargetLabel(seriesAdjacent.next)}` : undefined);
-  const navigation = previousFileId || nextFileId ? {
+  const stepTo = (targetFileId: string, direction: "previous" | "next") => {
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement || stageRef.current?.contains(active)) {
+      stepFocusRef.current = direction;
+    }
+    replacePlayer(targetFileId, playlistId);
+  };
+  const showNavigation = Boolean(previousFileId || nextFileId || navigationPending);
+  const navigation = showNavigation ? {
     previous: {
       label: playlistId ? "Previous in playlist" : "Previous episode",
       ...(previousTitle ? { title: previousTitle } : {}),
-      ...(previousFileId ? { onSelect: () => replacePlayer(previousFileId, playlistId) } : {}),
+      ...(previousFileId ? { onSelect: () => stepTo(previousFileId, "previous") } : {}),
     },
     next: {
       label: playlistId ? "Next in playlist" : "Next episode",
       ...(nextTitle ? { title: nextTitle } : {}),
-      ...(nextFileId ? { onSelect: () => replacePlayer(nextFileId, playlistId) } : {}),
+      ...(nextFileId ? { onSelect: () => stepTo(nextFileId, "next") } : {}),
     },
   } : undefined;
+
+  useEffect(() => {
+    if (!(negotiate.isPending || negotiate.isError) || !stepFocusRef.current) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement) {
+      preparingRef.current?.focus({ preventScroll: true });
+    }
+  }, [negotiate.isPending, negotiate.isError, stepFocusRef]);
   const onEnded = useCallback(() => {
     const v = videoRef.current;
     if (v && reporterRef.current) {
@@ -877,6 +951,8 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
       },
     });
   };
+  const hdrSourceAt2160 = Boolean(negotiation?.mediaInfo?.hdr && (sourceHeight ?? 0) >= 2160);
+  const autoConvertsHdrToSdr = hdrSourceAt2160 && Boolean(hlsDecision && !copied) && hdrScreen();
   const settings: PlayerSetting[] = [
     ...(negotiation?.versions && negotiation.versions.length > 1 ? [{
       id: "version", label: "Version", value: negotiation.versionId ?? "",  valueLabel: currentVersion ? versionLabel(currentVersion) : "Default",
@@ -889,8 +965,16 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
       onSelect: value => { const track = audioTracks.find(track => String(track.streamIndex) === value); if (track && !switching && track.streamIndex !== selectedAudio?.streamIndex) void switchPlayback(negotiation?.versionId, track); } },
     { id: "quality", label: "Quality", value: String(preferences.height ?? ""),
       valueLabel: preferences.height ? `${actualHeight ?? preferences.height}p` : actualHeight ? `Auto · ${actualHeight}p` : "Auto",
+      note: autoConvertsHdrToSdr && !preferences.height ? "Auto converts to SDR here. Choose 2160p to keep HDR." : undefined,
       disabled: switching || !decision,
-      options: [{ value: "", label: sourceHeight ? `Auto · up to ${sourceHeight}p` : "Auto" }, ...heights.map(height => ({ value: String(height), label: sourceHeight && height > sourceHeight ? `Up to ${height}p` : `${height}p` }))],
+      options: [
+        { value: "", label: sourceHeight ? `Auto · up to ${sourceHeight}p` : "Auto", ...(autoConvertsHdrToSdr ? { detail: "Converts to SDR" } : {}) },
+        ...heights.map(height => ({
+          value: String(height),
+          label: sourceHeight && height > sourceHeight ? `Up to ${height}p` : `${height}p`,
+          ...(autoConvertsHdrToSdr && height === 2160 ? { detail: "Preserves HDR" } : {}),
+        })),
+      ],
       onSelect: value => {
         const height = value ? Number(value) as NonNullable<PlaybackPreferences["height"]> : undefined;
         if (height !== preferences.height) changePreference({ height }, "Quality changed.", "quality");
@@ -976,7 +1060,11 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
     : decision?.mode === "hls" ? decision.reason
       : "The best compatible version plays directly on your device.";
 
-  if (negotiate.isPending || negotiate.isError) return <section className="tantalar-player tantalar-player--state" aria-busy={negotiate.isPending}>
+  const extrasMediaId = negotiation?.fileId ?? fileId;
+  const mediaSegments = useMediaSegments(extrasMediaId, Boolean(decision));
+  const seekPreviews = useSeekPreviews(extrasMediaId, Boolean(decision));
+
+  if (negotiate.isPending || negotiate.isError) return <section ref={preparingRef} tabIndex={-1} className="tantalar-player tantalar-player--state" aria-busy={negotiate.isPending}>
     <div className="tantalar-player__top"><PlayerBackButton back={back} /></div>
     {negotiate.isError ? <PlayerFailure title="Playback unavailable" message={(negotiate.error as Error).message} onRetry={() => void negotiate.refetch()} />
       : <PlayerWaiting label="Preparing playback…" slow={slow} diskHint={diskHint} loadHint={serverOverloaded} announce />}
@@ -1004,6 +1092,10 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
           onToggle: renderableTracks.length ? toggleSubtitles : undefined }}
         autoplay={playlistId || item?.kind === "series" ? { checked: autoplayNext, onChange: onAutoplayChange } : undefined}
         navigation={navigation}
+        navigationPending={navigationPending}
+        stepFocusRef={stepFocusRef}
+        segments={mediaSegments}
+        seekPreviews={seekPreviews}
         header={<>
           <PlayerBackButton back={back} />
           <div className="tantalar-player__titles">
@@ -1189,20 +1281,22 @@ function selectTrack(
 const NEXT_RETRIES = 10;
 
 /** The previous and next playable entries of the playlist this session started from. */
-function usePlaylistAdjacent(playlistId: string | undefined, fileId: string): { previous: LibraryItem | null; next: LibraryItem | null } {
+function usePlaylistAdjacent(playlistId: string | undefined, fileId: string): { previous: LibraryItem | null; next: LibraryItem | null; loading: boolean } {
   const lists = useMediaLists();
   const playlist = playlistId ? lists?.playlists.playlists.find((candidate) => candidate.id === playlistId) : undefined;
   const library = useLookups(useMemo(() => chunks(playlist?.entries ?? [], LOOKUP_ENTRIES).map(playlistBlock), [playlist]), NEXT_RETRIES);
   return useMemo(() => {
+    if (!playlistId) return { previous: null, next: null, loading: false };
     // An entry of a block without data can look unavailable, so wait for every block.
-    if (!library.complete) return { previous: null, next: null };
+    if (!playlist || !library.complete) return { previous: null, next: null, loading: !playlist ? lists?.status === "loading" : true };
     const previousId = previousInPlaylist(playlist, fileId, library);
     const nextId = nextInPlaylist(playlist, fileId, library);
     return {
       previous: previousId ? library.items.find((candidate) => candidate.fileId === previousId) ?? null : null,
       next: nextId ? library.items.find((candidate) => candidate.fileId === nextId) ?? null : null,
+      loading: false,
     };
-  }, [library, playlist, fileId]);
+  }, [library, playlist, playlistId, lists?.status, fileId]);
 }
 
 const padEpisode = (value: number) => String(value).padStart(2, "0");
@@ -1259,12 +1353,13 @@ export function adjacentEpisodes(files: readonly SeriesEpisode[], fileId: string
 }
 
 /** The previous and next episodes of the show, in season and episode order. Other versions of this episode do not count. */
-function useSeriesAdjacent(item: LibraryItem | undefined, fileId: string): { previous: SeriesEpisode | null; next: SeriesEpisode | null } {
+function useSeriesAdjacent(item: LibraryItem | undefined, fileId: string): { previous: SeriesEpisode | null; next: SeriesEpisode | null; loading: boolean } {
   const q = useQuery({
     queryKey: ["library", "series-episodes", fileId],
     queryFn: ({ signal }) => api.seriesEpisodes(fileId, signal),
     enabled: item?.kind === "series",
     retry: NEXT_RETRIES,
   });
-  return useMemo(() => adjacentEpisodes(q.data?.items ?? [], fileId), [q.data, fileId]);
+  const adjacent = useMemo(() => adjacentEpisodes(q.data?.items ?? [], fileId), [q.data, fileId]);
+  return { ...adjacent, loading: item?.kind === "series" && q.isPending };
 }

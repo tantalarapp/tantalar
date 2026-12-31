@@ -127,6 +127,71 @@ export function registerUserRoutes(app: FastifyInstance, context: JellyfinRouteC
   // An Emby app shows this answer to the person as it is.
   const refusal = (reply: FastifyReply, error: string) => emby ? reply.type("text/plain; charset=utf-8").send(error) : reply.send({ error });
 
+  // Direct sign-in rate limiter (both Jellyfin and Emby listeners).
+  const directLimits = {
+    peerAttempts: deps.directSignInLimits?.peerAttempts ?? 60,
+    peerWindowMs: deps.directSignInLimits?.peerWindowMs ?? 60_000,
+    accountAttempts: deps.directSignInLimits?.accountAttempts ?? 10,
+    accountWindowMs: deps.directSignInLimits?.accountWindowMs ?? 15 * 60_000,
+    now: deps.directSignInLimits?.now ?? Date.now,
+    maxKeys: 10_000,
+  };
+  const directPeerWindows = new Map<string, { start: number; count: number }>();
+  const directAccountWindows = new Map<string, { start: number; count: number }>();
+  const peerKeyOf = (request: FastifyRequest): string => {
+    const raw = request.raw.socket?.remoteAddress || request.ip || "unknown";
+    return raw.replace(/^::ffff:/, "").split("%", 1)[0] ?? "unknown";
+  };
+  const hitWindow = (
+    map: Map<string, { start: number; count: number }>,
+    key: string,
+    limit: number,
+    windowMs: number,
+    now: number,
+  ): number | null => {
+    let win = map.get(key);
+    if (win && now - win.start >= windowMs) {
+      map.delete(key);
+      win = undefined;
+    }
+    if (!win) {
+      if (map.size >= directLimits.maxKeys) {
+        for (const [k, w] of map) {
+          if (now - w.start >= windowMs) map.delete(k);
+        }
+        for (const k of map.keys()) {
+          if (map.size < directLimits.maxKeys) break;
+          map.delete(k);
+        }
+      }
+      win = { start: now, count: 0 };
+      map.set(key, win);
+    }
+    if (win.count >= limit) return Math.max(1, Math.ceil((win.start + windowMs - now) / 1000));
+    win.count += 1;
+    return null;
+  };
+  const beginDirectSignIn = (request: FastifyRequest, username: string): { allowed: true } | { allowed: false; retryAfterSeconds: number } => {
+    const now = directLimits.now();
+    const peer = peerKeyOf(request);
+    const peerWait = hitWindow(directPeerWindows, peer, directLimits.peerAttempts, directLimits.peerWindowMs, now);
+    if (peerWait !== null) {
+      deps.log?.warn({ scope: "direct-peer", peer }, "direct sign-in throttled");
+      return { allowed: false, retryAfterSeconds: peerWait };
+    }
+    const accountKey = `${peer}|${username.trim().toLowerCase().slice(0, 256)}`;
+    const accountWait = hitWindow(directAccountWindows, accountKey, directLimits.accountAttempts, directLimits.accountWindowMs, now);
+    if (accountWait !== null) {
+      deps.log?.warn({ scope: "direct-account", peer }, "direct sign-in throttled");
+      return { allowed: false, retryAfterSeconds: accountWait };
+    }
+    return { allowed: true };
+  };
+  const finishDirectSignIn = (request: FastifyRequest, username: string, success: boolean): void => {
+    if (!success) return;
+    directAccountWindows.delete(`${peerKeyOf(request)}|${username.trim().toLowerCase().slice(0, 256)}`);
+  };
+
   app.post("/Users/AuthenticateByName", async (request, reply) => {
     const body = (request.body && typeof request.body === "object" ? request.body : {}) as Record<string, unknown>;
     const field = (...names: string[]) => {
@@ -135,8 +200,11 @@ export function registerUserRoutes(app: FastifyInstance, context: JellyfinRouteC
     };
     const auth = context.readAuth(request);
     const username = field("Username", "username", "UserName");
-    // Proxied sign-ins are throttled per proxy and per account before Argon2.
-    const gate = deps.remote?.beginSignIn(request, username) ?? { allowed: true };
+    const isProxied = Boolean(deps.remote?.proxied(request));
+    // Proxied sign-ins are throttled by RemoteAccess; direct sign-ins are throttled per peer and per (peer, account) before Argon2.
+    const gate = isProxied
+      ? deps.remote!.beginSignIn(request, username)
+      : beginDirectSignIn(request, username);
     if (!gate.allowed) {
       return refusal(reply.code(429).header("retry-after", String(gate.retryAfterSeconds)), "Too many sign-in attempts. Try again later.");
     }
@@ -148,7 +216,8 @@ export function registerUserRoutes(app: FastifyInstance, context: JellyfinRouteC
       deviceId: auth.deviceId ?? "",
       clientVersion: auth.version ?? "",
     });
-    deps.remote?.finishSignIn(request, username, result !== null);
+    if (isProxied) deps.remote?.finishSignIn(request, username, result !== null);
+    else finishDirectSignIn(request, username, result !== null);
     if (!result) return refusal(reply.code(401), "Invalid username or password.");
     const views = (await context.viewer({ ...result.user, token: result.token, record: result.record, auth }, { enrich: false, progress: false, viewsOnly: true })).catalog.views;
     return {

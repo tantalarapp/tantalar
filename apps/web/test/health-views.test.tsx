@@ -878,4 +878,71 @@ describe("Database storage in System health", () => {
     expect(diskWaitValue.className).not.toContain("health-status--degraded");
     expect(within(screen.getByTestId("health-toolbar")).getByText("Healthy")).toBeTruthy();
   });
+
+  it("labels a CPU-%-only recovery window as Recovering instead of Heavy task queue", async () => {
+    apiMock.diagnostics.mockResolvedValue({
+      ...healthyReport,
+      resources: {
+        ...healthyReport.resources,
+        host: {
+          ...healthyReport.resources.host,
+          load: {
+            level: "high",
+            reasons: ["cpu_load"],
+            cpuUsagePercent: 42,
+            load1m: 2.0,
+            load5m: 1.5,
+            load15m: 1.0,
+            cpuCount: 8,
+            loadPerCpu: 0.25,
+            ioWaitPercent: 2,
+            memoryUsedPercent: 50,
+            memoryAvailableBytes: 8_000_000_000,
+            memoryTotalBytes: 16_000_000_000,
+            eventLoopLagMs: 5,
+            summary: "Heavy CPU load.",
+            since: "2026-08-25T00:00:00.000Z",
+            updatedAt: "2026-08-25T00:01:00.000Z",
+          },
+        },
+      },
+    });
+    mount(<SystemHealthDashboard onNavigate={vi.fn()} />);
+    await screen.findByTestId("system-health-dashboard");
+    expect(screen.getByText("8 CPUs · Recovering")).toBeTruthy();
+    expect(screen.queryByText(/Heavy task queue/)).toBeNull();
+  });
+
+  it("labels high load-per-CPU with low CPU % as Heavy task queue", async () => {
+    apiMock.diagnostics.mockResolvedValue({
+      ...healthyReport,
+      resources: {
+        ...healthyReport.resources,
+        host: {
+          ...healthyReport.resources.host,
+          load: {
+            level: "high",
+            reasons: ["cpu_load"],
+            cpuUsagePercent: 40,
+            load1m: 16.0,
+            load5m: 12.0,
+            load15m: 8.0,
+            cpuCount: 8,
+            loadPerCpu: 2.0,
+            ioWaitPercent: 2,
+            memoryUsedPercent: 50,
+            memoryAvailableBytes: 8_000_000_000,
+            memoryTotalBytes: 16_000_000_000,
+            eventLoopLagMs: 5,
+            summary: "Too many tasks waiting on CPU or drives.",
+            since: "2026-08-25T00:00:00.000Z",
+            updatedAt: "2026-08-25T00:01:00.000Z",
+          },
+        },
+      },
+    });
+    mount(<SystemHealthDashboard onNavigate={vi.fn()} />);
+    await screen.findByTestId("system-health-dashboard");
+    expect(screen.getByText("8 CPUs · Heavy task queue")).toBeTruthy();
+  });
 });

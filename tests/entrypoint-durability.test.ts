@@ -10,7 +10,7 @@
  *   - container installs start without fixture modules and stay ready.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -104,5 +104,73 @@ describe("entrypoint starter-config durability", () => {
       },
     });
     expect(readFileSync(fresh, "utf8")).toContain("port: 7654");
+  });
+
+  it("warns when TANTALAR_PORT differs from server.port in an existing config and healthcheck follows the config port", () => {
+    const bin = join(dir, "bin-health");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "node"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(bin, "node"), 0o755);
+    const curlLog = join(dir, "curl-url.txt");
+    writeFileSync(join(bin, "curl"), `#!/bin/sh\nprintf '%s' "$2" > "${curlLog}"\nexit 0\n`);
+    chmodSync(join(bin, "curl"), 0o755);
+
+    const existing = join(dir, "existing-port.yaml");
+    writeFileSync(existing, "server:\n  host: 0.0.0.0\n  port: 8790\njellyfin:\n  port: 8096\n");
+
+    const startResult = spawnSync(ENTRYPOINT, ["server"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env["PATH"]}`,
+        TANTALAR_CONFIG_FILE: existing,
+        TANTALAR_DATA_DIR: join(dir, "data"),
+        TANTALAR_LEGACY_DATA_DIRS: join(dir, "legacy"),
+        TANTALAR_PORT: "8795",
+      },
+    });
+    expect(startResult.status, startResult.stderr).toBe(0);
+    expect(startResult.stderr).toContain("TANTALAR_PORT=8795 is ignored");
+    expect(startResult.stderr).toContain("server.port=8790");
+
+    // Health check must probe the configured port (8790), not the ignored TANTALAR_PORT (8795).
+    const healthResult = spawnSync(ENTRYPOINT, ["healthcheck"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env["PATH"]}`,
+        TANTALAR_CONFIG_FILE: existing,
+        TANTALAR_PORT: "8795",
+      },
+    });
+    expect(healthResult.status, healthResult.stderr).toBe(0);
+    expect(readFileSync(curlLog, "utf8")).toBe("http://127.0.0.1:8790/healthz");
+
+    // Health check falls back to TANTALAR_PORT when no config file exists yet.
+    const fallbackResult = spawnSync(ENTRYPOINT, ["healthcheck"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env["PATH"]}`,
+        TANTALAR_CONFIG_FILE: join(dir, "missing.yaml"),
+        TANTALAR_PORT: "8795",
+      },
+    });
+    expect(fallbackResult.status, fallbackResult.stderr).toBe(0);
+    expect(readFileSync(curlLog, "utf8")).toBe("http://127.0.0.1:8795/healthz");
+
+    // Reject invalid TANTALAR_PORT values on server start.
+    const invalidPort = spawnSync(ENTRYPOINT, ["server"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env["PATH"]}`,
+        TANTALAR_CONFIG_FILE: existing,
+        TANTALAR_DATA_DIR: join(dir, "data"),
+        TANTALAR_PORT: "99999",
+      },
+    });
+    expect(invalidPort.status).toBe(1);
+    expect(invalidPort.stderr).toContain("TANTALAR_PORT is out of range");
   });
 });

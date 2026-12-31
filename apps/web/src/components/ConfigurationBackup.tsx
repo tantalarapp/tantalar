@@ -64,7 +64,8 @@ export function ConfigurationBackup() {
   const [retention, setRetention] = useState<number | string>(7);
   const [schedule, setSchedule] = useState("daily 02:00");
   const [enabled, setEnabled] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<"save-server" | "export" | "settings" | "restore" | null>(null);
+  const busy = busyAction !== null;
   const [restorePath, setRestorePath] = useState("");
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [note, setNote, severity, revision] = useActionFeedback();
@@ -73,19 +74,19 @@ export function ConfigurationBackup() {
     setDirectory(settings.data.directory); setRetention(settings.data.retention);
     setSchedule(settings.data.schedule); setEnabled(settings.data.enabled);
   }, [settings.data]);
-  const run = async (action: () => Promise<string>) => {
-    setBusy(true);
+  const run = async (kind: "save-server" | "export" | "settings" | "restore", action: () => Promise<string>) => {
+    setBusyAction(kind);
     try { setNote(await action(), "success"); await qc.invalidateQueries({ queryKey: KEY }); }
     catch (cause) { setNote((cause as Error).message, "error"); }
-    finally { setBusy(false); }
+    finally { setBusyAction(null); }
   };
   return <Stack gap="lg" className="tantalar-configuration-backup">
     <Stack gap="sm">
       <Title order={2}>Save and export</Title>
       <Text size="sm">Files contain credentials and all database state. Store them securely. Media files, plugin binaries and external services are excluded.</Text>
       <Group>
-        <Button disabled={busy || !settings.data?.supported} onClick={() => void run(async () => `Configuration saved to ${(await api.backup()).path}.`)}>Save configuration on server</Button>
-        <Button variant="default" disabled={busy || !settings.data?.supported} onClick={() => void run(async () => {
+        <Button loading={busyAction === "save-server"} disabled={busy || !settings.data?.supported} onClick={() => void run("save-server", async () => `Configuration saved to ${(await api.backup()).path}.`)}>Save configuration on server</Button>
+        <Button variant="default" loading={busyAction === "export"} disabled={busy || !settings.data?.supported} onClick={() => void run("export", async () => {
           const file = await api.exportConfiguration();
           const url = URL.createObjectURL(new Blob([JSON.stringify(file)], { type: "application/json" }));
           const link = document.createElement("a");
@@ -101,7 +102,7 @@ export function ConfigurationBackup() {
       <Title order={2}>Automatic backups</Title>
       {settings.isPending ? <Text aria-busy="true">Loading backup settings…</Text> : null}
       {settings.isError ? <Alert role="alert" title="Backup settings unavailable"><Text>{(settings.error as Error).message}</Text><Button variant="default" onClick={() => void settings.refetch()}>Retry</Button></Alert> : null}
-      {settings.data?.supported ? <form onSubmit={event => { event.preventDefault(); void run(async () => {
+      {settings.data?.supported ? <form onSubmit={event => { event.preventDefault(); void run("settings", async () => {
         await api.updateBackupSettings({ directory, retention: Number(retention), schedule, enabled });
         return "Backup settings saved.";
       }); }}><Stack gap="sm">
@@ -111,12 +112,12 @@ export function ConfigurationBackup() {
         <NumberInput label="Automatic backups to retain" description="0 keeps all automatic backups. Manual and safety backups are never removed automatically." value={retention} onChange={setRetention} min={0} max={3650} allowDecimal={false} disabled={busy} />
         <Text size="sm">Next backup (local time): {settings.data.nextRunAt ? formatDateTime(settings.data.nextRunAt) : "Disabled"}</Text>
         {settings.data.latestRun ? <Text size="sm">Last run: {settings.data.latestRun.state}. {settings.data.latestRun.outcome ?? settings.data.latestRun.error}</Text> : <Text size="sm">No backup runs yet. Save a configuration now or wait for the next scheduled run.</Text>}
-        <Group><Button type="submit" loading={busy} disabled={retention === ""}>Save backup settings</Button></Group>
+        <Group><Button type="submit" loading={busyAction === "settings"} disabled={busy || retention === ""}>Save backup settings</Button></Group>
       </Stack></form> : null}
     </Stack>
     <Disclosure label="Server backup restore"><Stack gap="sm">
       <TextInput label="Server backup path" value={restorePath} onChange={event => setRestorePath(event.currentTarget.value)} placeholder="/data/backups/tantalar-config-….json" />
-      <Group><Button variant="default" disabled={busy || !restorePath.trim()} onClick={() => setConfirmRestore(true)}>Validate and restore</Button></Group>
+      <Group><Button variant="default" loading={busyAction === "restore"} disabled={busy || !restorePath.trim()} onClick={() => setConfirmRestore(true)}>Validate and restore</Button></Group>
     </Stack></Disclosure>
     <Stack gap="sm">
       <Title order={2}>Setup</Title>
@@ -124,7 +125,7 @@ export function ConfigurationBackup() {
       <Group><Button component="a" href="#/setup" variant="default">Open setup</Button></Group>
     </Stack>
     <ConfirmDialog opened={confirmRestore} title="Restore this server backup?" confirmLabel="Validate and restore" onCancel={() => setConfirmRestore(false)}
-      onConfirm={() => { setConfirmRestore(false); void run(async () => (await api.restore(restorePath.trim())).note); }}>
+      onConfirm={() => { setConfirmRestore(false); void run("restore", async () => (await api.restore(restorePath.trim())).note); }}>
       {CONSEQUENCE}
     </ConfirmDialog>
     <ActionNotice message={note} severity={severity} revision={revision} title="Configuration and backups" />

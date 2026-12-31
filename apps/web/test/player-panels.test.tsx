@@ -2,7 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { MantineProvider } from "@mantine/core";
-import { PlayerInfo, PlayerSettingsMenu } from "../src/player/PlayerPanels";
+import { PlayerInfo, PlayerSettingsMenu, type PlayerSetting } from "../src/player/PlayerPanels";
 
 beforeEach(() => { Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })) }); });
 afterEach(cleanup);
@@ -79,5 +79,28 @@ describe("player panels", () => {
     expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Info" }));
+  });
+  it("renders a submenu note and option detail when Quality explains HDR preservation", () => {
+    const qualitySettings: PlayerSetting[] = [{
+      id: "quality",
+      label: "Quality",
+      value: "",
+      valueLabel: "Auto · 1080p",
+      note: "Auto converts to SDR here. Choose 2160p to keep HDR.",
+      options: [
+        { value: "", label: "Auto · up to 2160p", detail: "Converts to SDR" },
+        { value: "2160", label: "2160p", detail: "Preserves HDR" },
+      ],
+      onSelect: vi.fn(),
+    }];
+    function QualityHarness() {
+      const [open, setOpen] = useState(false);
+      return <MantineProvider><PlayerSettingsMenu settings={qualitySettings} opened={open} onChange={setOpen} /></MantineProvider>;
+    }
+    render(<QualityHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Quality: Auto · 1080p" }));
+    expect(screen.getByText("Auto converts to SDR here. Choose 2160p to keep HDR.")).toBeTruthy();
+    expect(screen.getByText("Preserves HDR")).toBeTruthy();
   });
 });

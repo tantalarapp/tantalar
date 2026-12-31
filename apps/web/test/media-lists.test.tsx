@@ -87,6 +87,7 @@ describe("a show in a playlist", () => {
     fireEvent.click(within(await openMenu("Breaking Bad")).getByRole("menuitem", { name: "Add Breaking Bad to Night" }));
     await waitFor(() => expect(notices()).toEqual([{ severity: "success",
       message: "Added Breaking Bad S01E01 to Night. Only this episode was added, because a playlist holds single episodes." }]));
+    expect(screen.getByTestId("inline-notice").textContent).toContain("Only this episode was added, because a playlist holds single episodes.");
     fireEvent.click(within(await openMenu("Breaking Bad")).getByRole("menuitem", { name: "New playlist…" }));
     expect((await screen.findByRole("dialog")).textContent).toContain("Breaking Bad S01E01 is added first");
   });

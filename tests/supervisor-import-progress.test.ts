@@ -62,7 +62,7 @@ vi.mock("node:child_process", () => ({
 }));
 
 const { ServiceContainer } = await import("../apps/server/src/container.js");
-const { Supervisor, IMPORT_IDLE_TIMEOUT_MS } = await import("../apps/server/src/supervisor.js");
+const { Supervisor, IMPORT_IDLE_TIMEOUT_MS, IMPORT_PROGRESS_STALE_MS } = await import("../apps/server/src/supervisor.js");
 
 /** Let stream data reach the readline handlers on both sides. */
 async function flush(): Promise<void> {
@@ -165,6 +165,10 @@ describe("importer progress and idle timeout", () => {
     expect(supervisor.getImportProgress("job-1")).toEqual({ phase: "hashing", bytes: 1000, totalBytes: 1000, bytesPerSecond: 100 });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(supervisor.getImportProgress("job-1")?.bytesPerSecond).toBe(50);
+
+    // Once stalled past IMPORT_PROGRESS_STALE_MS (60s), rate drops to 0 so ETA is not held for 30 minutes.
+    await vi.advanceTimersByTimeAsync(IMPORT_PROGRESS_STALE_MS);
+    expect(supervisor.getImportProgress("job-1")?.bytesPerSecond).toBe(0);
 
     // Three 25-minute gaps: far past one 30-minute limit in total.
     for (let step = 1; step <= 3; step++) {

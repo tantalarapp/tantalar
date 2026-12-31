@@ -5,6 +5,17 @@ Control → System → Updates shows these notes to people who have an older ver
 - One section for each version, newest first. `pnpm version:set` gives the section "Unreleased" its version.
 - One list in each section: "Changes". At most 6 points, only what a person notices. Each point is one short line of plain text and starts with its topic and a colon.
 
+## 0.1.0-alpha.20261231.1560 · 0.1.0 alpha.20261231.1560
+
+### Changes
+
+- Updates: Detect Unraid, Kubernetes and Docker setups automatically, and view all releases in one timeline in Control and on the docs site.
+- Film lists: Follow IMDb lists, Trakt charts and RSS feeds under Acquisition, preview matches and hold films for review or add them automatically.
+- Player: Skip intros, recaps and credits with a Skip button or S, and preview scenes while moving along the seek bar.
+- Downloads: Protect the built-in torrent client from hostile tracker redirects, enable public web seeds, limit upload speed and report failed external downloads.
+- Security and apps: Require HTTPS on session cookies behind a proxy, limit Jellyfin and Emby sign-in attempts and improve Jellyfin quality scaling and subtitles.
+- Usability: Larger phone tap targets across Control and Home, persistent notifications per account, plugin rollback confirmation and torrent site files in first setup.
+
 ## 0.1.0-alpha.20261231.1507 · 0.1.0 alpha.20261231.1507
 
 ### Changes

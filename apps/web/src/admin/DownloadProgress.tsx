@@ -1,6 +1,7 @@
 import { Progress, Text } from "@mantine/core";
 import type { DownloadActivity, DownloadJob, ImportProgress } from "../api";
 import { formatBytes } from "../format-bytes";
+import { serverNow } from "../server-clock";
 
 export function downloadRate(previous: DownloadJob | undefined, current: DownloadJob): number | null {
   if (current.state !== "downloading" || current.removed) return 0;
@@ -46,7 +47,7 @@ export function remainingMsFromRate(doneBytes: number, totalBytes: number, bytes
 /** Remaining time in ms for an active download, from the server's smoothed ETA. */
 export function downloadRemainingMs(
   job: Pick<DownloadJob, "receivedBytes" | "sizeBytes" | "etaAt">,
-  now = Date.now(),
+  now = serverNow(),
 ): number | null {
   if (Number.isFinite(job.sizeBytes) && job.sizeBytes > 0 && Number.isFinite(job.receivedBytes) && job.receivedBytes >= job.sizeBytes) {
     return null;
