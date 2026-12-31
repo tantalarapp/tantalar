@@ -79,6 +79,29 @@ jobs:
           echo "$SITE/changelog/ does not name $GITHUB_REF_NAME" >&2
           exit 1
 
+      - name: Check that the live Features catalogue matches the build
+        if: env.LIVE == 'true'
+        run: |
+          # Compare the groups, including the text of each row. Ignore changes outside
+          # the catalogue, such as analytics scripts that the hosting service adds.
+          catalogue() {
+            node -e '
+              const html = require("node:fs").readFileSync(0, "utf8");
+              const groups = html.match(/<section\b[^>]*\sdata-group(?=[\s=>])[^>]*>[\s\S]*?<\/section>/g);
+              if (!groups?.length || groups.some(group => !group.includes("<tbody"))) process.exit(1);
+              console.log(groups.join("\n"));
+            ' < "$1"
+          }
+          catalogue dist/features/index.html > "$RUNNER_TEMP/expected"
+          for i in $(seq 1 10); do
+            if curl -fsS "$SITE/features/?check=$GITHUB_RUN_ID-$i" -o "$RUNNER_TEMP/features.html" &&
+              catalogue "$RUNNER_TEMP/features.html" > "$RUNNER_TEMP/actual" &&
+              cmp -s "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"; then exit 0; fi
+            sleep 6
+          done
+          echo "$SITE/features/ does not match the built catalogue" >&2
+          exit 1
+
       - name: Fetch each download and compare its checksum
         shell: bash # with pipefail
         run: |

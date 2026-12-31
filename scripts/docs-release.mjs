@@ -9,7 +9,7 @@
 //
 //   node scripts/docs-release.mjs pin
 //   node scripts/docs-release.mjs surface
-//   node scripts/docs-release.mjs review --reason "<what the docs review found>"
+//   node scripts/docs-release.mjs review --reason "<what the docs review found>" --features-review "updated: <changes>"
 //   node scripts/docs-release.mjs check
 //   node scripts/docs-release.mjs prepare --docs <docs checkout> --out <dir>
 //        --target production|staging --app-commit <sha>
@@ -131,6 +131,16 @@ export function readLock(appRoot) {
   return lock;
 }
 
+// Both findings belong to the same version, guide revision and app surface.
+export function validFeaturesReview(value) {
+  const match = typeof value === "string" && /^(updated|unchanged): (.+)$/.exec(value);
+  // The lock goes into the public app. Findings describe user-visible changes.
+  if (!match || match[2].trim().length < 10) return false;
+  const commit = /\b(?:[\da-f]{40}|(?=[\da-f]*\d)(?=[\da-f]*[a-f])[\da-f]{7,39})\b/i;
+  const pathOrPlaceholder = /[<>\\]|(?:^|[^\w])\/|\/[^\s/]+\//;
+  return !commit.test(match[2]) && !pathOrPlaceholder.test(match[2]);
+}
+
 /** The release-specific docs review must match this version, docs commit and source surface. */
 export function checkReview(appRoot) {
   const lock = readLock(appRoot);
@@ -142,17 +152,19 @@ export function checkReview(appRoot) {
   if (review.docsCommit !== lock.docs.commit) problems.push(`review is for docs ${review.docsCommit ?? "none"}, not the pinned ${lock.docs.commit}`);
   if (review.appSurface !== surface) problems.push(`review is for app surface ${review.appSurface ?? "none"}, not ${surface}`);
   if (typeof review.reason !== "string" || review.reason.trim().length < 10) problems.push("review needs a reason of 10 or more characters");
+  if (!validFeaturesReview(review.features)) problems.push("Features needs updated: <changes> or unchanged: <reason> with at least 10 characters after the prefix and no placeholders, paths or commit IDs");
   if (problems.length) {
-    fail(`Docs review is not current: ${problems.join("; ")}. Review the docs against this release, then run: node scripts/docs-release.mjs review --reason "<finding>"`);
+    fail(`Docs review is not current: ${problems.join("; ")}. Review the docs against this release, then run: node scripts/docs-release.mjs review --reason "<finding>" --features-review "updated: <changes>"`);
   }
   return { release, lock, surface };
 }
 
-export function recordReview(appRoot, reason) {
+export function recordReview(appRoot, reason, features) {
   if (typeof reason !== "string" || reason.trim().length < 10) fail("Give --reason with 10 or more characters");
   const lock = readLock(appRoot);
   const release = appRelease(appRoot);
-  lock.review = { version: release.version, docsCommit: lock.docs.commit, appSurface: surfaceHash(appRoot), reason: reason.trim() };
+  if (!validFeaturesReview(features)) fail("Give --features-review with updated: <changes> or unchanged: <reason> and at least 10 characters after the prefix and no placeholders, paths or commit IDs");
+  lock.review = { version: release.version, docsCommit: lock.docs.commit, appSurface: surfaceHash(appRoot), reason: reason.trim(), features: features.trim() };
   writeFileSync(join(appRoot, LOCK_PATH), `${JSON.stringify(lock, null, 2)}\n`);
   return lock.review;
 }
@@ -1002,10 +1014,10 @@ async function main(argv) {
   switch (command) {
     case "pin": console.log(readLock(appRoot).docs.commit); break;
     case "surface": console.log(surfaceHash(appRoot)); break;
-    case "review": console.log(JSON.stringify(recordReview(appRoot, option(args, "--reason")), null, 2)); break;
+    case "review": console.log(JSON.stringify(recordReview(appRoot, option(args, "--reason"), option(args, "--features-review")), null, 2)); break;
     case "check": {
       const { release, lock } = checkReview(appRoot);
-      console.log(`Docs review is current for ${release.version} with docs ${lock.docs.commit}`);
+      console.log(`Docs and Features reviews are current for ${release.version} with docs ${lock.docs.commit}`);
       break;
     }
     case "prepare": {

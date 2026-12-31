@@ -422,6 +422,8 @@ export interface CatalogItem extends MoviePresentation {
   readonly matched?: boolean;
   /** Opaque id shared by every file of one suspected duplicate group, the same id as File issues. Sent only with `includeDuplicates` or `duplicate`, and only for a file with a suspected copy. */
   readonly duplicateGroup?: string;
+  /** How close the file or folder name is to the search text, 0 first. Sent only with `titles`. */
+  readonly searchRank?: number;
 }
 
 export interface SeriesBacklog {
@@ -706,10 +708,23 @@ export interface SeriesGroupResult {
   readonly warnings: readonly string[];
 }
 
+/** Aired episodes, and those of them without a file. Specials count apart. */
+export interface MissingEpisodes {
+  readonly aired: number;
+  readonly episodes: number;
+  readonly specials: number;
+  /** Episodes of a season without a file and without an air date. They are not missing, because they can be future ones. */
+  readonly undated: number;
+}
+
 export interface ManagedMediaItem extends MoviePresentation {
   readonly acquiredGuid?: string | null;
   readonly wantedVersionProfileIds?: readonly string[];
   readonly localFileCount?: number;
+  /** Movies: no file, although the movie is released. Absent when the release date is unknown. */
+  readonly missingFile?: boolean;
+  /** Series: absent when the server cannot tell which episodes the files hold. */
+  readonly missingEpisodes?: MissingEpisodes;
   readonly localLibraryIds?: readonly string[];
   /** Distinct qualities parsed from local file names. "unknown" means a file exists without a known quality. */
   readonly fileQualities?: readonly string[];
@@ -1158,6 +1173,8 @@ export interface ManagedMediaPage {
   readonly tags: string[];
   readonly facets?: Record<string, string[]>;
   readonly summary?: ManagedMatchSummary;
+  /** A search by relevance found only titles that are spelled almost the same. */
+  readonly approximate?: boolean;
 }
 
 export interface CatalogPageResult {
@@ -1166,6 +1183,8 @@ export interface CatalogPageResult {
   readonly pageSize: number;
   readonly total: number;
   readonly totalPages: number;
+  /** The search found only files with almost the same name. */
+  readonly approximate?: boolean;
 }
 
 export interface VersionMetadata {
@@ -2243,7 +2262,7 @@ export const api = {
    * `includeDuplicates` adds `duplicateGroup` to each row without filtering;
    * only the Matching Files grid asks for it, so other lists stay fast.
    */
-  catalogPage: (opts: { page?: number; pageSize?: number; search?: string; sort?: string; dir?: string; libraryId?: string; quality?: string; videoCodec?: string; bluRayRemux?: boolean; match?: string; duplicate?: boolean; includeDuplicates?: boolean; signal?: AbortSignal } = {}) => {
+  catalogPage: (opts: { page?: number; pageSize?: number; search?: string; sort?: string; dir?: string; libraryId?: string; quality?: string; videoCodec?: string; bluRayRemux?: boolean; match?: string; duplicate?: boolean; includeDuplicates?: boolean; titles?: boolean; signal?: AbortSignal } = {}) => {
     const q = new URLSearchParams();
     if (opts.page) q.set("page", String(opts.page));
     if (opts.pageSize) q.set("pageSize", String(opts.pageSize));
@@ -2255,6 +2274,8 @@ export const api = {
     if (opts.match) q.set("match", opts.match);
     if (opts.duplicate) q.set("duplicate", "1");
     if (opts.includeDuplicates) q.set("includeDuplicates", "1");
+    // One file for each title, closest name first.
+    if (opts.titles) q.set("titles", "1");
     if (opts.dir) q.set("dir", opts.dir);
     if (opts.libraryId) q.set("libraryId", opts.libraryId);
     const qs = q.toString();

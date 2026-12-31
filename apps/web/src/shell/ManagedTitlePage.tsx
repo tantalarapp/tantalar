@@ -12,9 +12,11 @@ import { QualityTag } from "../components/QualityTag";
 import { metadataLabel } from "../state-label";
 import { TitleTags } from "./ReleaseSearchPage";
 import { useAutoSearch } from "./auto-search";
+import { useSectionScroll } from "./section-scroll";
 import { type Backlog, largeCount, LargeMonitoringDialog, searchesPastEpisodes, wantsPastEpisodes } from "./large-monitoring";
 import { ManagedTitleEpisodes } from "./ManagedTitleEpisodes";
 import { ManagedTitleFiles } from "./ManagedTitleFiles";
+import { TitleAvailability } from "./TitleAvailability";
 import "./managed-title.css";
 
 import {
@@ -149,6 +151,9 @@ const SECTIONS: ReadonlyArray<{ id: ManageSection; label: string; series?: true 
 /** Files and Episodes can be long, so each has its own view. The other sections share one. */
 const viewOf = (section: ManageSection) => section === "files" || section === "episodes" ? section : "overview";
 
+/** The sections of the shared view, in page order. */
+const OVERVIEW = SECTIONS.map(entry => entry.id).filter(section => viewOf(section) === "overview");
+
 /** The full management page for one managed title. Deep link: `#/admin/media/managed/<kind>/<id>`. */
 export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem["kind"]; id: string; section?: ManageSection }) {
   const client = useQueryClient();
@@ -203,25 +208,38 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
-  // A deep link and a section link scroll to the section after it is on the page.
-  const scrollTo = useRef<{ section: ManageSection; smooth: boolean } | null>(section ? { section: current, smooth: false } : null);
+  const mark = (target: ManageSection) => {
+    setCurrent(target);
+    window.history.replaceState(window.history.state, "", managedTitleHref(kind, id, target));
+  };
+  const loaded = Boolean(item && form);
+  // While the person scrolls, the link of the section on screen is marked.
+  const aimAt = useSectionScroll({ ids: OVERVIEW, prefix: "manage-", active: loaded && view === "overview",
+    onSection: seen => { if (seen !== current) mark(seen); } });
+  // On a phone the section links scroll sideways. The marked one goes to the middle.
+  const nav = useRef<HTMLElement>(null);
   useEffect(() => {
-    const target = scrollTo.current;
-    if (!item || !target) return;
-    scrollTo.current = null;
-    // On a phone the section links scroll sideways. The open one goes to the middle.
-    const link = document.querySelector<HTMLElement>(".manage-nav__link[aria-current]");
-    if (link?.parentElement) link.parentElement.scrollLeft = link.offsetLeft - (link.parentElement.clientWidth - link.offsetWidth) / 2;
-    document.getElementById(`manage-${target.section}`)?.scrollIntoView?.({ block: "start",
-      behavior: target.smooth && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "smooth" : "auto" });
+    const link = nav.current?.querySelector<HTMLElement>("[aria-current]");
+    if (nav.current && link) nav.current.scrollLeft = link.offsetLeft - (nav.current.clientWidth - link.offsetWidth) / 2;
+  }, [current, loaded]);
+  // Only a deep link or a change of view needs to wait for the form and section to mount.
+  const pendingSection = useRef<ManageSection | null>(section ? current : null);
+  const revealSection = (target: ManageSection, smooth: boolean) => {
+    pendingSection.current = null;
+    if (viewOf(target) === "overview") aimAt(target);
+    document.getElementById(`manage-${target}`)?.scrollIntoView?.({ block: "start",
+      behavior: smooth && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "smooth" : "auto" });
+  };
+  useEffect(() => {
+    if (loaded && pendingSection.current) revealSection(pendingSection.current, false);
   });
 
   const goTo = (target: ManageSection) => {
-    // From another view the page jumps. A smooth scroll there would run through content that just changed.
-    scrollTo.current = { section: target, smooth: viewOf(target) === view };
-    setCurrent(target);
+    // Selecting the current tab again does not cause a render.
+    if (loaded && viewOf(target) === view) revealSection(target, true);
+    else pendingSection.current = target;
+    mark(target);
     setVisited(open => open.has(target) ? open : new Set([...open, target]));
-    window.history.replaceState(window.history.state, "", managedTitleHref(kind, id, target));
   };
   // A link elsewhere in Control can name another section of the title that is open.
   useEffect(() => {
@@ -402,11 +420,12 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
           <Text size="sm" c="dimmed" className="manage-hero__facts">{facts}</Text>
           <div className="manage-hero__tags" aria-label="Status and quality">
             <span className="tantalar-metadata-tag" data-kind="state">{managedState(item)}</span>
-            {qualities.length ? qualities.map(quality => <QualityTag key={quality} value={quality} />) : <span className="tantalar-metadata-tag">No file</span>}
+            {qualities.length ? qualities.map(quality => <QualityTag key={quality} value={quality} />) : null}
             {distinctCodecs(item.videoCodecs ?? []).map(codec => <CodecTag key={codec} value={codec} />)}
             <RemuxTag value={item.bluRayRemux} />
             {item.qualityProfile ? <QualityTag value={item.qualityProfile} role="target" /> : null}
           </div>
+          <TitleAvailability item={item} />
           {destination ? <Text size="sm">Saves to {destination}</Text> : null}
           <Group gap="xs" mt="sm" className="manage-hero__actions">
             <Button component="a" href={releasesHref(kind, id)} size="sm">Search releases</Button>
@@ -425,8 +444,8 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
       </section> : null}
 
       <div className="manage-layout">
-        <nav className="manage-nav" aria-label="Title sections">
-          {sections.map(entry => <button key={entry.id} type="button" className="manage-nav__link" aria-current={current === entry.id ? "location" : undefined} onClick={() => goTo(entry.id)}>{entry.label}</button>)}
+        <nav ref={nav} className="manage-nav" aria-label="Title sections">
+          {sections.map(entry => <button key={entry.id} type="button" className="manage-nav__link" data-label={entry.label} aria-current={current === entry.id ? "location" : undefined} onClick={() => goTo(entry.id)}>{entry.label}</button>)}
         </nav>
 
         {/* Not a form: the tag editor and file matching inside keep their own Enter behaviour. */}

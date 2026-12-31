@@ -79,6 +79,10 @@ declare module "@tanstack/react-table" {
     compactLabel?: string;
     /** Columns and tiles show the value as plain text in one line at the top, not as a tag. */
     compactText?: boolean;
+    /** `status`: its own line under the facts of a card. `labels`: a quiet line of tags after the other values, left out of small tiles. */
+    compactPlace?: "status" | "labels";
+    /** Only the `compact` list layout shows this value. A tile has less width. */
+    compactList?: boolean;
     /** Another cell for columns and tiles, where a card has less space than a row. */
     compactCell?: (row: TData) => ReactNode;
     /**
@@ -131,8 +135,9 @@ export interface DenseGridProps<T> {
   /**
    * List view only. `fields` (default) labels each value. `summary` puts the
    * values after the title on one line, and keeps their labels for screen readers.
+   * `compact` shows the same short fields as the tiles beside the artwork.
    */
-  listLayout?: "fields" | "summary";
+  listLayout?: "fields" | "summary" | "compact";
   artwork?: (row: T) => ReactNode;
   filters?: readonly { id: string; label: string; options: readonly { value: string; label: string }[] }[];
   /** Remote collections return only the requested page and the full filtered count. */
@@ -456,7 +461,7 @@ export function DenseGrid<T>({
     const values = (Array.isArray(raw) ? raw : [raw]).filter(value => value !== null && value !== undefined && value !== "").map(String);
     const label = typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : cell.column.id;
     const buttons = (subset: string[]) => subset.map(value => <button type="button" className="tantalar-explorer__label-button" key={value} data-tier={tierOf(cell.column.id, value)} data-codec={codecOf(cell.column.id, value)} aria-label={`Filter ${label}: ${metadataLabel(cell.column.id, value)}`} onClick={() => applyFilter(cell.column.id, value)}>{metadataLabel(cell.column.id, value)}</button>);
-    if (compact && cell.column.columnDef.meta?.compactLabel) return <span className="tantalar-file-tags">{buttons(values)}</span>;
+    if (compact && (cell.column.columnDef.meta?.compactLabel || cell.column.columnDef.meta?.compactPlace)) return <span className="tantalar-file-tags">{buttons(values)}</span>;
     return values.length ? <span className="tantalar-explorer__labels">{buttons(values.slice(0, 3))}{values.length > 3 ? <Disclosure label={`${values.length - 3} more ${label.toLowerCase()}`} className="tantalar-explorer__more-labels">{buttons(values.slice(3))}</Disclosure> : null}</span> : "—";
   };
   const renderCell = (cell: Cell<T, unknown>) => view === "details" && artwork && cell.column.id === table.getVisibleLeafColumns()[0]?.id
@@ -477,7 +482,7 @@ export function DenseGrid<T>({
     return label === value && option && !option.includes(value) ? option : label;
   };
   const leadFirst = (cells: Cell<T, unknown>[]) => namedLead ? [...cells].sort((a, b) => Number(b.column.id === namedLead) - Number(a.column.id === namedLead)) : cells;
-  const compact = view !== "details" && view !== "list";
+  const compact = view !== "details" && (view !== "list" || listLayout === "compact");
   const tileView = view === "small" || view === "medium" || view === "large";
   const renderLeading = (row: T) => rowLeading && (!rowLeading.canRender || rowLeading.canRender(row)) ? rowLeading.render(row) : null;
   const renderCompact = (cell: Cell<T, unknown>) => cell.column.columnDef.meta?.compactCell?.(cell.row.original) ?? renderValue(cell);
@@ -485,9 +490,11 @@ export function DenseGrid<T>({
     const fields = cells.filter(cell => cell.column.accessorFn && !cell.column.columnDef.meta?.secondary);
     const [title] = fields;
     const basics = table.getAllLeafColumns().some(column => column.columnDef.meta?.compact)
-      ? fields.filter(cell => cell !== title && cell.column.columnDef.meta?.compact)
+      ? fields.filter(cell => cell !== title && cell.column.columnDef.meta?.compact && (view === "list" || !cell.column.columnDef.meta.compactList))
       : fields.slice(1, 3);
     const shown = basics.filter(hasValue);
+    const placed = (place: "status" | "labels") => cells.filter(cell => cell.column.columnDef.meta?.compactPlace === place && hasValue(cell));
+    const labels = view === "small" ? [] : placed("labels");
     const facts = shown.filter(cell => cell.column.columnDef.meta?.compactText);
     // Neighbours with the same label share it, each on its own line.
     const groups: { label?: string; cells: Cell<T, unknown>[] }[] = [];
@@ -504,9 +511,14 @@ export function DenseGrid<T>({
           : <div className="tantalar-explorer__field" data-primary>{renderValue(title)}</div>
       ) : null}
       {facts.length ? <div className="tantalar-explorer__facts">{facts.map(cell => <span key={cell.id}>{renderCompact(cell)}</span>)}</div> : null}
+      {placed("status").map(cell => <div key={cell.id} className="tantalar-explorer__status">{renderCompact(cell)}</div>)}
       <div className="tantalar-explorer__basics">{groups.map(({ label, cells: group }) => label
-        ? <div key={group[0]!.id} data-labelled><span className="tantalar-explorer__label">{label}</span><div className="tantalar-explorer__group">{group.map(cell => <div key={cell.id}>{renderCompact(cell)}</div>)}</div></div>
+        ? <div key={group[0]!.id} data-labelled={label}><span className="tantalar-explorer__label">{label}</span><div className="tantalar-explorer__group">{group.map(cell => <div key={cell.id}>{renderCompact(cell)}</div>)}</div></div>
         : <div key={group[0]!.id}>{renderCompact(group[0]!)}</div>)}</div>
+      {labels.length ? <div className="tantalar-explorer__tags">{labels.map(cell => <span key={cell.id}>
+        {cell.column.columnDef.meta?.compactLabel ? <span className="tantalar-explorer__label">{cell.column.columnDef.meta.compactLabel}</span> : null}
+        {renderCompact(cell)}
+      </span>)}</div> : null}
       {cells.filter(cell => !cell.column.accessorFn).map(cell => <div key={cell.id} className="tantalar-explorer__field" data-action>{renderCompact(cell)}</div>)}
     </>;
   };
@@ -614,7 +626,7 @@ export function DenseGrid<T>({
   const showPageControls = filteredRowCount > PAGE_SIZES[0] || pagination.pageSize !== PAGE_SIZES[0] || pagination.pageIndex > 0;
 
   return (
-    <Box ref={boxRef} data-testid={testId} className="tantalar-explorer" data-view={view} data-list={summaryList ? "summary" : undefined} data-density={layout.density} data-has-leading={hasLeading || undefined} data-selecting={checkedIds.length > 0 || undefined} aria-busy={loading || pendingQuery || undefined}>
+    <Box ref={boxRef} data-testid={testId} className="tantalar-explorer" data-view={view} data-list={view === "list" && listLayout !== "fields" ? listLayout : undefined} data-density={layout.density} data-has-leading={hasLeading || undefined} data-selecting={checkedIds.length > 0 || undefined} aria-busy={loading || pendingQuery || undefined}>
       <div className="tantalar-dense-grid__toolbar">
         <div className="tantalar-explorer__primary">
           {toolbarStart}

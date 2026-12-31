@@ -3,7 +3,8 @@
  * matches come from the metadata provider and can arrive later or fail on
  * their own. Typing only reads data: it never adds a title or grabs a release.
  */
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { flushSync } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useDebouncedValue, useMediaQuery } from "@mantine/hooks";
 import { IconMagnifyingglass, IconXmarkCircleFill } from "symbols-react";
@@ -12,6 +13,7 @@ import { StatusIndicator } from "../components/StatusIndicator";
 import { initialExplorerQuery } from "../admin/DenseGrid";
 import { matchingPages, matchingSettings, revealSetting, type ControlDestination } from "./control-search";
 import "./global-search.css";
+import "./control-search.css";
 
 /** Library search starts at two characters. Provider search waits for three to save provider quota. */
 export const LOCAL_MIN_CHARS = 2;
@@ -32,6 +34,9 @@ export const STATUS_LABEL: Record<SearchStatus, string> = {
   available: "Available to add",
 };
 
+/** The managed title that a result opens. */
+export type TitleTarget = Pick<ManagedMediaItem, "kind" | "id">;
+
 type Identity = Pick<MediaSearchCandidate, "kind" | "provider" | "externalId"> & { readonly id?: string };
 
 /** One title on this server: a managed title, a scanned title, or both. */
@@ -44,8 +49,14 @@ export interface LocalTitle {
   readonly provider?: string;
   readonly externalId?: string;
   readonly status: SearchStatus;
-  /** Present when Tantalar manages the title. Absent for a scanned file without a managed record. */
+  /** Present when the search for managed titles returned the title. */
   readonly managed?: ManagedMediaItem;
+  /** Present when Tantalar manages the title, also when only its files matched. Absent for a scanned file without a title. */
+  readonly target?: TitleTarget;
+  /** Closeness of the title or of its file names, 0 first. */
+  readonly rank?: number;
+  /** Why the title is a result when its name does not contain the text. */
+  readonly reason?: string;
   readonly fileId?: string;
   readonly identified: boolean;
 }
@@ -54,7 +65,7 @@ export type SearchOption =
   | ReturnType<typeof matchingPages>[number]
   | ReturnType<typeof matchingSettings>[number]
   | { readonly id: string; readonly type: "library"; readonly item: LocalTitle; readonly status: SearchStatus }
-  | { readonly id: string; readonly type: "provider"; readonly candidate: MediaSearchCandidate; readonly status: SearchStatus }
+  | { readonly id: string; readonly type: "provider"; readonly candidate: MediaSearchCandidate; readonly status: SearchStatus; readonly target?: TitleTarget }
   | { readonly id: string; readonly type: "discover"; readonly query: string };
 
 export function identityKey(item: { kind?: string; provider?: string; externalId?: string }): string | null {
@@ -71,24 +82,46 @@ function fileTitle(path: string): string {
   return name.replace(/\.[A-Za-z0-9]{2,4}$/, "") || name;
 }
 
-/** Title matches lead. The server also matches other fields, such as cast or path; those rank after title matches. */
-function titleRank(title: string, query: string): number {
-  const text = title.toLocaleLowerCase();
-  const needle = query.toLocaleLowerCase();
-  if (text === needle) return 0;
-  if (text.startsWith(needle)) return 1;
-  if (text.includes(needle)) return 2;
-  return 3;
-}
-
 function foldSearchText(value: string): string {
   return value
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/['`\u2019]/g, "")
     .toLocaleLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
     .trim();
+}
+
+/** The title does not contain the text. The server matched another field, for example the cast. */
+const OTHER_FIELD = 8;
+
+/**
+ * How close a title is to the text, closest first: the same title, its first
+ * words, its start, later words, later starts, letters inside a word. The
+ * server ranks its results in the same order before it cuts them to one page.
+ */
+export function titleRank(title: string, query: string): number {
+  const text = foldSearchText(title);
+  const wanted = foldSearchText(query);
+  if (!wanted || !text.includes(wanted)) return OTHER_FIELD;
+  const forms = [text, text.replace(/^(?:the|an?) (?=.)/, "")];
+  if (forms.includes(wanted)) return 0;
+  if (forms.some(form => form.startsWith(`${wanted} `))) return 1;
+  if (forms.some(form => form.startsWith(wanted))) return 2;
+  if (` ${text} `.includes(` ${wanted} `)) return 3;
+  return ` ${text}`.includes(` ${wanted}`) ? 4 : 5;
+}
+
+/** Why a title without the text in its name is a result. */
+function matchReason(item: ManagedMediaItem, query: string): string | undefined {
+  const wanted = foldSearchText(query);
+  const named = (names: readonly string[] | undefined) => wanted ? names?.find(name => ` ${foldSearchText(name)}`.includes(` ${wanted}`)) : undefined;
+  const actor = named(item.metadataSnapshot?.actors);
+  if (actor) return `With ${actor}`;
+  const director = named(item.metadataSnapshot?.directors);
+  if (director) return `Directed by ${director}`;
+  const tag = named(item.tags);
+  return tag ? `Tag: ${tag}` : undefined;
 }
 
 /** True when text directly matches the query without typo fallback. */
@@ -126,6 +159,8 @@ function catalogMatchesDirectly(file: CatalogItem, query: string): boolean {
 export function localTitles(managed: readonly ManagedMediaItem[], catalog: readonly CatalogItem[], query = ""): LocalTitle[] {
   const byKey = new Map<string, LocalTitle>();
   for (const item of managed) {
+    const rank = titleRank(item.title, query);
+    const reason = rank === OTHER_FIELD ? matchReason(item, query) : undefined;
     byKey.set(item.id, {
       key: item.id,
       title: item.title,
@@ -136,6 +171,9 @@ export function localTitles(managed: readonly ManagedMediaItem[], catalog: reado
       externalId: item.externalId,
       status: (item.localFileCount ?? 0) > 0 ? "in-library" : "managed-no-file",
       managed: item,
+      target: { kind: item.kind, id: item.id },
+      rank,
+      ...(reason ? { reason } : {}),
       identified: true,
     });
   }
@@ -143,18 +181,25 @@ export function localTitles(managed: readonly ManagedMediaItem[], catalog: reado
   for (const file of catalog) {
     const key = catalogTitleKey(file.itemKey);
     const current = byKey.get(key);
+    // A file name is a weaker match than a title of the same closeness.
+    const nameRank = (file.searchRank ?? titleRank(fileTitle(file.path), query)) + 0.5;
     if (current) {
-      if (current.status !== "in-library") byKey.set(key, { ...current, status: "in-library" });
+      byKey.set(key, { ...current, status: "in-library", rank: Math.min(current.rank ?? nameRank, nameRank) });
       continue;
     }
     if (hasDirectManagedMatch && !catalogMatchesDirectly(file, query)) continue;
     const identified = !file.itemKey.startsWith("existing:") && !!file.title;
-    const kind = (file as CatalogItem & { kind?: "movie" | "series" }).kind;
+    // The server names the kind only for a title that it manages. The title key is then the managed ID.
+    const rank = Math.min(identified ? titleRank(file.title!, query) : OTHER_FIELD, nameRank);
+    const episode = rank >= OTHER_FIELD ? file.episode?.title : undefined;
+    const kind = identified ? (file as CatalogItem & { kind?: "movie" | "series" }).kind : undefined;
     byKey.set(key, {
       key,
       fileId: file.fileId,
       title: identified ? file.title! : fileTitle(file.path),
-      ...(kind ? { kind } : {}),
+      ...(kind ? { kind, target: { kind, id: key } } : {}),
+      rank,
+      ...(episode && titleRank(episode, query) < OTHER_FIELD ? { reason: `Episode “${episode}”` } : {}),
       year: file.year ?? null,
       artworkUrl: file.artworkUrl,
       status: "in-library",
@@ -176,32 +221,38 @@ export function mergeResults(
   managedIdentities: readonly Identity[] = [],
 ): SearchOption[] {
   const local = [...library]
-    .map((item, index) => ({ item, index, rank: titleRank(item.title, query) }))
+    .map((item, index) => ({ item, index, rank: item.rank ?? titleRank(item.title, query) }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .slice(0, LOCAL_LIMIT)
     .map(({ item }) => item);
   // Every local title counts here, also one beyond the visible limit.
   const localKeys = new Set(library.map(identityKey).filter((key): key is string => key !== null));
   const catalogKeys = new Set(library.map(item => item.key));
-  const managedKeys = new Set<string>();
+  const managedKeys = new Map<string, TitleTarget | undefined>();
   for (const identity of managedIdentities) {
     const key = identityKey(identity);
     if (!key) continue;
-    managedKeys.add(key);
+    managedKeys.set(key, identity.id && (identity.kind === "movie" || identity.kind === "series") ? { kind: identity.kind, id: identity.id } : undefined);
     if (identity.id && catalogKeys.has(identity.id)) localKeys.add(key);
   }
   const seen = new Set<string>();
-  const remote: SearchOption[] = [];
-  for (const candidate of provider) {
+  const known: SearchOption[] = [], fresh: SearchOption[] = [];
+  const ranked = provider.map((candidate, index) => ({ candidate, index, rank: titleRank(candidate.title, query) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index);
+  for (const { candidate } of ranked) {
     const key = identityKey(candidate) ?? `${candidate.kind}:${candidate.title}:${candidate.year ?? ""}`;
     if (localKeys.has(key) || seen.has(key)) continue;
     seen.add(key);
-    remote.push({ id: `provider:${key}`, type: "provider", candidate, status: managedKeys.has(key) ? "managed" : "available" });
-    if (remote.length === PROVIDER_LIMIT) break;
+    const target = managedKeys.get(key);
+    if (managedKeys.has(key)) known.push({ id: `provider:${key}`, type: "provider", candidate, status: "managed", ...(target ? { target } : {}) });
+    else fresh.push({ id: `provider:${key}`, type: "provider", candidate, status: "available" });
+    if (known.length + fresh.length === PROVIDER_LIMIT) break;
   }
   return [
     ...local.map((item): SearchOption => ({ id: `library:${item.key}`, type: "library", item, status: item.status })),
-    ...remote,
+    // Managed titles stand with the library, before the titles that are new to it.
+    ...known,
+    ...fresh,
   ];
 }
 
@@ -239,8 +290,8 @@ export function GlobalSearch({
   onOpenDiscover,
 }: {
   readonly onOpenPage: (destination: ControlDestination) => void;
-  /** Opens a local title: a managed title, or a scanned file. */
-  readonly onOpenTitle: (item: LocalTitle) => void;
+  /** Opens a managed title, or a scanned file without one. */
+  readonly onOpenTitle: (item: Pick<LocalTitle, "target" | "fileId">) => void;
   /** Opens Discover with the query filled in. Discover owns the add and search actions. */
   readonly onOpenDiscover: (query: string) => void;
 }) {
@@ -270,7 +321,7 @@ export function GlobalSearch({
   // Two bounded local reads: managed titles (with no file too) and scanned catalog files.
   const managed = useQuery({
     queryKey: ["admin", "media", "managed", "global-search", localQuery],
-    queryFn: ({ signal }) => api.managedMediaPage({ ...initialExplorerQuery, search: localQuery, pageSize: MANAGED_PAGE_SIZE }, signal),
+    queryFn: ({ signal }) => api.managedMediaPage({ ...initialExplorerQuery, search: localQuery, sort: "relevance", pageSize: MANAGED_PAGE_SIZE }, signal),
     enabled: localEnabled,
     staleTime: 30_000,
     retry: false,
@@ -278,7 +329,7 @@ export function GlobalSearch({
   });
   const catalog = useQuery({
     queryKey: ["admin", "catalog", "global-search", localQuery],
-    queryFn: ({ signal }) => api.catalogPage({ search: localQuery, pageSize: CATALOG_PAGE_SIZE, sort: "title", dir: "asc", signal }),
+    queryFn: ({ signal }) => api.catalogPage({ search: localQuery, titles: true, pageSize: CATALOG_PAGE_SIZE, sort: "title", dir: "asc", signal }),
     enabled: localEnabled,
     staleTime: 30_000,
     retry: false,
@@ -313,8 +364,11 @@ export function GlobalSearch({
   // Show only the results that belong to the text in the field.
   const localCurrent = localQuery === query;
   const providerCurrent = providerQuery === query;
-  const managedItems = managed.data?.items;
-  const catalogItems = catalog.data?.items;
+  // Almost the same spelling is only a guess, so it leaves when the other source has the text itself.
+  const guess = (source: { approximate?: boolean } | undefined, other: { approximate?: boolean; items: readonly unknown[] } | undefined) =>
+    !!source?.approximate && !!other?.items.length && !other.approximate;
+  const managedItems = guess(managed.data, catalog.data) ? undefined : managed.data?.items;
+  const catalogItems = guess(catalog.data, managed.data) ? undefined : catalog.data?.items;
   const libraryItems = useMemo(
     () => localCurrent && query.length >= LOCAL_MIN_CHARS ? localTitles(managedItems ?? [], catalogItems ?? [], query) : [],
     [localCurrent, query, managedItems, catalogItems],
@@ -328,8 +382,8 @@ export function GlobalSearch({
     ...mergeResults(query, libraryItems, providerItems ?? [], identityItems),
     { id: "discover", type: "discover", query },
   ], [query, control, libraryItems, providerItems, identityItems]);
-  const libraryOptions = options.filter((option) => option.type === "library");
-  const providerOptions = options.filter((option) => option.type === "provider");
+  const libraryOptions = options.filter((option) => option.type === "library" || (option.type === "provider" && option.status === "managed"));
+  const providerOptions = options.filter((option) => option.type === "provider" && option.status === "available");
   const libraryPending = query.length >= LOCAL_MIN_CHARS && !(managed.isError && catalog.isError) && (!localCurrent || libraryFetching);
   const providerPending = query.length >= PROVIDER_MIN_CHARS && (!providerCurrent || provider.isFetching);
   const showPanel = open && query.length > 0;
@@ -339,6 +393,9 @@ export function GlobalSearch({
     if (active >= options.length) setActive(options.length - 1);
   }, [active, options.length]);
 
+  // iOS opens the keyboard only when the field takes the focus inside the tap itself.
+  const reveal = () => { flushSync(() => setExpanded(true)); inputRef.current?.focus(); };
+
   // "/" (outside text fields) and Ctrl+K or Cmd+K move focus to the field.
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
@@ -347,8 +404,7 @@ export function GlobalSearch({
       const shortcut = event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
       if (!shortcut && (event.key !== "/" || typing || event.altKey || event.metaKey || event.ctrlKey)) return;
       event.preventDefault();
-      setExpanded(true);
-      window.requestAnimationFrame(() => inputRef.current?.focus());
+      reveal();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -377,6 +433,7 @@ export function GlobalSearch({
     stopReveal.current?.();
     if (option.type === "page" || option.type === "setting") onOpenPage(option.destination);
     else if (option.type === "library") onOpenTitle(option.item);
+    else if (option.type === "provider" && option.target) onOpenTitle({ target: option.target });
     else onOpenDiscover(option.type === "discover" ? option.query : query);
     close(true);
     inputRef.current?.blur();
@@ -455,7 +512,7 @@ export function GlobalSearch({
     const source = option.type === "library" ? option.item : option.candidate;
     const kind = source.kind === "movie" ? "Movie" : source.kind === "series" ? "Series" : null;
     const unidentified = option.type === "library" && !option.item.identified;
-    const meta = [source.year, kind, unidentified ? "Not identified" : null].filter(Boolean).join(" · ");
+    const meta = [source.year, kind, unidentified ? "Not identified" : null, option.type === "library" ? option.item.reason : null].filter(Boolean).join(" · ");
     return (
       <li {...common} key={option.id} className="tantalar-global-search__option" data-testid={`global-search-${option.type}`} data-status={option.status}>
         <Thumb src={source.artworkUrl} />
@@ -472,18 +529,32 @@ export function GlobalSearch({
 
   const overlay = compact && expanded;
 
+  // A phone keyboard covers the page but does not make it smaller. The results take the part that stays visible.
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport, root = rootRef.current;
+    if (!overlay || !viewport || !root) return;
+    const fit = () => {
+      root.style.setProperty("--search-top", `${viewport.offsetTop}px`);
+      root.style.setProperty("--search-height", `${viewport.height}px`);
+    };
+    fit();
+    viewport.addEventListener("resize", fit);
+    viewport.addEventListener("scroll", fit);
+    return () => {
+      viewport.removeEventListener("resize", fit);
+      viewport.removeEventListener("scroll", fit);
+    };
+  }, [overlay]);
+
   return (
-    <div className="tantalar-global-search" ref={rootRef} role="search" aria-label="Control" data-overlay={overlay || undefined}>
+    <div className="tantalar-global-search tantalar-control-search" ref={rootRef} role="search" aria-label="Control" data-overlay={overlay || undefined}>
       {compact && !expanded ? (
         <button
           type="button"
           className="tantalar-global-search__open"
           aria-label="Search titles and settings"
           data-testid="global-search-open"
-          onClick={() => {
-            setExpanded(true);
-            window.requestAnimationFrame(() => inputRef.current?.focus());
-          }}
+          onClick={reveal}
         >
           <IconMagnifyingglass aria-hidden="true" fill="currentColor" />
         </button>
@@ -538,7 +609,9 @@ export function GlobalSearch({
       </span>
       <div className="tantalar-global-search__sr" role="status" aria-live="polite">{announcement}</div>
       {showPanel ? (
-        <div className="tantalar-global-search__panel" data-testid="global-search-panel">
+        <div className="tantalar-global-search__panel" data-testid="global-search-panel"
+          // A scroll of the results puts the keyboard away, as in the search of the phone itself.
+          onTouchMove={overlay ? () => inputRef.current?.blur() : undefined}>
           {query.length < LOCAL_MIN_CHARS ? (
             <p className="tantalar-global-search__note">Type {LOCAL_MIN_CHARS} or more characters</p>
           ) : (
@@ -569,7 +642,7 @@ export function GlobalSearch({
               </section>
               {!localOnly && <section className="tantalar-global-search__group" role="group" aria-labelledby={`${listId}-provider`}>
                 <div className="tantalar-global-search__heading">
-                  <span id={`${listId}-provider`}>New movies and series</span>
+                  <span id={`${listId}-provider`}>Not in your library</span>
                   {providerPending ? <span className="tantalar-global-search__state">Searching…</span> : null}
                 </div>
                 <ul role="presentation" className="tantalar-global-search__list">{providerOptions.map(renderOption)}</ul>

@@ -749,8 +749,8 @@ function ProductApp() {
             {isControl ? (
               <GlobalSearch
                 onOpenPage={navigate}
-                onOpenTitle={(item) => navigate(item.managed
-                  ? { name: "admin", area: "media", child: "managed", release: { kind: item.managed.kind, id: item.managed.id } }
+                onOpenTitle={(item) => navigate(item.target
+                  ? { name: "admin", area: "media", child: "managed", manage: { kind: item.target.kind, id: item.target.id } }
                   : { name: "admin", area: "media", child: "matching", matching: { fileId: item.fileId } })}
                 onOpenDiscover={(query) => navigate({ name: "admin", area: "media", child: "discover", query })}
               />

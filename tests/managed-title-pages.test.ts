@@ -13,7 +13,7 @@ const SEASONS = 9, EPISODES = 24;
 
 let kernel: Kernel, url: string, headers: Record<string, string>, seriesId: string, movieId: string, tv: string, films: string;
 const request = async (path: string, init: Record<string, string> = headers) => {
-  const response = await fetch(`${url}/api/v1/acquisition/managed/${path}`, { headers: init });
+  const response = await fetch(`${url}/api/v1/acquisition/managed${path.startsWith("?") ? "" : "/"}${path}`, { headers: init });
   const text = await response.text();
   return { status: response.status, bytes: text.length, body: JSON.parse(text) as Record<string, any> };
 };
@@ -71,6 +71,34 @@ describe("the summary", () => {
     // Seasons 5 to 9 and one special. Season 10 airs later.
     expect((await get(`series/${seriesId}/summary`)).episodeBacklog).toEqual({ episodes: 218, past: 5 * EPISODES + 1, undated: 0 });
     expect((await get(`series/${seriesId}/summary`)).nextSpecial).toBe("S00E02");
+  });
+
+  it("names the missing episodes of a series that is not monitored, the same on the title page and in the list", async () => {
+    // Seasons 5 to 9 aired. Season 10 is in the future, and the file with two episodes covers both.
+    const missingEpisodes = { aired: 217, episodes: 5 * EPISODES, specials: 1, undated: 0 };
+    const listed = async (id: string) => (await get("?explorer=1&pageSize=100")).items.find((item: { id: string }) => item.id === id);
+    expect((await get(`series/${seriesId}/summary`)).item).toMatchObject({ monitored: false, missingEpisodes });
+    expect(await listed(seriesId)).toMatchObject({ monitored: false, missingEpisodes });
+
+    // A second copy changes nothing. A new episode does, and the kept list follows.
+    await add("copy-of-one", tv, `${seriesId}:S01E01`, "/media/tv/Harbour Lights/Copy.mkv", "2160p");
+    expect((await listed(seriesId)).missingEpisodes).toEqual(missingEpisodes);
+    await add("new-one", tv, `${seriesId}:S05E01-E02`, "/media/tv/Harbour Lights/New.mkv", "1080p");
+    expect((await listed(seriesId)).missingEpisodes).toEqual({ ...missingEpisodes, episodes: 5 * EPISODES - 2 });
+    // A file whose episode is not readable makes the count unknown.
+    await add("unreadable", tv, `${seriesId}:S5E3`, "/media/tv/Harbour Lights/Old.mkv", "1080p");
+    expect(await listed(seriesId)).not.toHaveProperty("missingEpisodes");
+    expect((await get(`series/${seriesId}/summary`)).item).not.toHaveProperty("missingEpisodes");
+    await kernel.db.deleteFrom("media_catalog").where("fileId", "in", ["copy-of-one", "new-one", "unreadable"]).execute();
+  });
+
+  it("calls a movie file missing only after a known release", async () => {
+    const movie = async (title: string, more: object) => (await kernel.container.resolve(MOVIES).invoke("add-movie", { title, monitored: false, ...more }) as { movieId: string }).movieId;
+    const ids = await Promise.all([movie("Out Now", { year: 2024, availableAt: "2024-05-01" }), movie("Next Century", { year: 2999, availableAt: "2999-01-01" }), movie("No Date", {}), movie("Only a Year", { year: 1999 }), movie("Partial Date", { availableAt: "2001" }), movie("Invalid Date", { availableAt: "2001-02-29" })]);
+    const { items } = await get("?explorer=1&pageSize=100");
+    expect([...ids, movieId].map(id => items.find((item: { id: string }) => item.id === id).missingFile)).toEqual([true, undefined, undefined, true, undefined, undefined, undefined]);
+    expect((await get(`movie/${ids[0]}/summary`)).item.missingFile).toBe(true);
+    expect((await get(`movie/${movieId}/summary`)).item).not.toHaveProperty("missingFile");
   });
 
   it("counts the files of each version of a movie", async () => {

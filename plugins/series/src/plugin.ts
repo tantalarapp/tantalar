@@ -417,7 +417,7 @@ const plugin: PluginDefinition = definePlugin({
     ctx.log("info", "series unmounted");
   },
   handlers: {
-    [SERIES_CAPABILITY]: withRevision(["list-series", "get-series", "get-series-batch", "wanted", "backlog", "upcoming", "search-episode", "conformance-probe"], async (operation, payload) => {
+    [SERIES_CAPABILITY]: withRevision(["list-series", "get-series", "get-series-batch", "wanted", "backlog", "missing-episodes", "upcoming", "search-episode", "conformance-probe"], async (operation, payload) => {
       switch (operation) {
         case "add-series": {
           const name = String(payload.name ?? "").trim();
@@ -705,6 +705,32 @@ const plugin: PluginDefinition = definePlugin({
             if (missing >= minimum) out.push({ seriesId, name: rec.name, missing, monitorMode: rec.monitorMode });
           }
           return { series: out.sort((a, b) => b.missing - a.missing || a.name.localeCompare(b.name)) };
+        }
+        case "missing-episodes": {
+          // Which episodes of each asked series have no file, monitored or not. The caller names the episodes that its files hold.
+          const held = payload.held && typeof payload.held === "object" && !Array.isArray(payload.held) ? payload.held as Record<string, unknown> : {};
+          const day = today();
+          const out: Record<string, { aired: number; episodes: number; specials: number; undated: number }> = {};
+          for (const [seriesId, keys] of Object.entries(held)) {
+            const rec = shows.get(seriesId);
+            if (!rec) continue;
+            const files = new Set(Array.isArray(keys) ? keys : []);
+            const counts = { aired: 0, episodes: 0, specials: 0, undated: 0 };
+            for (const [key, ep] of rec.episodes) {
+              // A local episode is its own file, and the provider no longer lists a kept one.
+              if (ep.local || ep.kept) continue;
+              const date = ep.airDate;
+              const dated = date && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
+              const aired = dated && date <= day;
+              if (aired) counts.aired++;
+              if (files.has(key)) continue;
+              // Without an air date, nobody knows if the episode can have a file yet. Many specials never get a date.
+              if (!dated) { if (ep.season !== 0) counts.undated++; }
+              else if (aired) counts[ep.season === 0 ? "specials" : "episodes"]++;
+            }
+            out[seriesId] = counts;
+          }
+          return { series: out };
         }
         case "upcoming": {
           // Dated episodes of monitored shows from the day `from` on.

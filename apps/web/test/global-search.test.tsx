@@ -19,7 +19,7 @@ const apiMock = vi.hoisted(() => ({
 }));
 vi.mock("../src/api", () => ({ api: apiMock }));
 
-import { GlobalSearch, localTitles, mergeResults } from "../src/shell/GlobalSearch";
+import { GlobalSearch, localTitles, mergeResults, titleRank } from "../src/shell/GlobalSearch";
 import { CONTROL_SETTINGS, matchingPages, matchingSettings } from "../src/shell/control-search";
 import type { CatalogItem, ManagedMediaItem, MediaSearchCandidate } from "../src/api";
 
@@ -117,6 +117,35 @@ describe("header search results", () => {
       ["library", "managed-no-file"],
       ["provider", "managed"],
     ]);
+  });
+
+  it("puts the same title first, then titles that start with the text, then other matches, before the limit", () => {
+    const titles = ["A Glasshouse", "Beach House", "The Housekeeper", "House of Paper", "Unrelated", "Boat House", "Tree House", "House"];
+    const managed = titles.map((title, index): ManagedMediaItem => ({ ...managedNoFile, id: `movie-${index}`, externalId: String(index), title }));
+    const names = (options: ReturnType<typeof mergeResults>) => options.map(option => option.type === "library" ? option.item.title : option.type === "provider" ? option.candidate.title : "");
+    expect(names(mergeResults("house", localTitles(managed, [], "house"), []))).toEqual(["House", "House of Paper", "The Housekeeper", "Beach House", "Boat House", "Tree House"]);
+    const candidates = titles.concat("House Two", "Red House").map((title, index): MediaSearchCandidate => ({ kind: "movie", provider: "tmdb", externalId: `9${index}`, title, overview: "" }));
+    expect(names(mergeResults("house", [], candidates)).slice(0, 3)).toEqual(["House", "House of Paper", "House Two"]);
+    expect([titleRank("Café House", "cafe"), titleRank("千と千尋の神隠し", "千と千尋")]).toEqual([1, 2]);
+  });
+
+  it("finds a managed series by the name of its files, above cast matches, and opens the series", () => {
+    const cast = { ...managedNoFile, id: "movie-cast", externalId: "5", title: "Paper Boats", metadataSnapshot: { actors: ["Ann House Moore"] } } as unknown as ManagedMediaItem;
+    const episode = { ...scannedFile, fileId: "e1", itemKey: "series-tmdb-8:S01E01", kind: "series", title: "House", year: 2004, path: "/tv/House M.D. (2004)/Season 01/01.mkv", searchRank: 1 } as CatalogItem;
+    const titles = localTitles([cast], [episode], "house m");
+    const [first, second] = mergeResults("house m", titles, []);
+    expect(first).toMatchObject({ item: { title: "House", target: { kind: "series", id: "series-tmdb-8" } } });
+    expect(second).toMatchObject({ item: { title: "Paper Boats", reason: "With Ann House Moore" } });
+  });
+
+  it("names the episode that matched instead of the title of its series", () => {
+    const episode = { ...scannedFile, fileId: "e2", itemKey: "series-tmdb-9:S01E02", kind: "series", title: "Harbour Lane", path: "/tv/Harbour Lane/Harbour Lane - S01E02 - Safe House.mkv", episode: { episodeKey: "S01E02", title: "Safe House" }, searchRank: 8 } as CatalogItem;
+    expect(localTitles([], [episode], "house")[0]).toMatchObject({ title: "Harbour Lane", reason: "Episode “Safe House”" });
+  });
+
+  it("gives no managed destination to a file without a title", () => {
+    expect(localTitles([], [scannedFile], "observatory")[0]).toMatchObject({ fileId: scannedFile.fileId, identified: false });
+    expect(localTitles([], [scannedFile], "observatory")[0]?.target).toBeUndefined();
   });
 
   it("excludes scanned-file typo fallback matches when managed titles match the query directly", () => {
@@ -243,7 +272,7 @@ describe("GlobalSearch", () => {
     const panel = await screen.findByTestId("global-search-panel");
     expect(within(panel).getByText("Prefer direct play")).toBeTruthy();
     expect(await within(panel).findByText("Direct Play")).toBeTruthy();
-    expect(within(panel).getByText("New movies and series")).toBeTruthy();
+    expect(within(panel).getByText("Not in your library")).toBeTruthy();
     fireEvent.click(within(panel).getByText("Prefer direct play"));
     expect(onOpenPage).toHaveBeenCalledWith({ name: "admin", area: "playback" });
     await waitFor(() => expect(document.activeElement?.id).toBe("direct"));
@@ -351,6 +380,34 @@ describe("GlobalSearch", () => {
     expect(screen.queryByTestId("global-search-panel")).toBeNull();
     fireEvent.keyDown(input, { key: "Escape" });
     expect(input.value).toBe("");
+  });
+
+  it("opens a managed title that only the provider search found", async () => {
+    apiMock.managedIdentities.mockResolvedValue({ items: [{ ...providerNew, id: "series-tmdb-77" }] });
+    const { input, onOpenTitle, onOpenDiscover } = mount();
+    fireEvent.change(input, { target: { value: "Observatory" } });
+    await screen.findByText("Observatory Park");
+    await waitFor(() => expect(within(screen.getByRole("group", { name: "Library" })).getByText("Observatory Park")).toBeTruthy());
+    fireEvent.click(screen.getByText("Observatory Park"));
+    expect(onOpenTitle).toHaveBeenCalledWith({ target: { kind: "series", id: "series-tmdb-77" } });
+    expect(onOpenDiscover).not.toHaveBeenCalled();
+  });
+
+  it("drops almost equal names of one source when the other source has the text itself", async () => {
+    apiMock.managedMediaPage.mockResolvedValue({ items: [{ ...managedNoFile, title: "Observatry" }], total: 1, tags: [], approximate: true });
+    const { input } = mount();
+    fireEvent.change(input, { target: { value: "Observatory" } });
+    await screen.findByText("Observatory Nights (1999)");
+    expect(screen.queryByText("Observatry")).toBeNull();
+  });
+
+  it("focuses the field inside the first tap on a phone, so that iOS opens the keyboard", () => {
+    compact.matches = true;
+    mount();
+    const later = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+    screen.getByRole("button", { name: "Search titles and settings" }).click();
+    expect(document.activeElement).toBe(screen.getByRole("combobox"));
+    later.mockRestore();
   });
 
   it("starts as one button on a phone and opens a field with Cancel", async () => {

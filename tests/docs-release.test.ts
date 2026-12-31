@@ -49,6 +49,7 @@ function makeApp(docsCommit: string, { version = "0.0.2-alpha.1", channel = "alp
   commitAll(root);
   return root;
 }
+const FEATURES = "unchanged: The release changes the installer packaging only.";
 const REVIEW = "Docs checked against this release; no change needed.";
 
 describe("docs lock and review", () => {
@@ -59,17 +60,31 @@ describe("docs lock and review", () => {
     }
   });
 
+  it("requires a separate Features finding before recording or publishing a review", () => {
+    const app = makeApp(makeDocs().commit);
+    for (const finding of [undefined, "", "checked the catalogue", "updated: <what changed on Features>", "unchanged: short", "updated:          ",
+      "updated: see abc1234", "updated: see " + "a".repeat(40), "updated: source under /example/catalogue"]) {
+      expect(() => recordReview(app, REVIEW, finding)).toThrow(/features-review/);
+    }
+    expect(readLock(app).review).toBeNull();
+    recordReview(app, REVIEW, "updated: Documented HDR/DV profiles in 0.1.1-alpha.20261231.1678.");
+    const { lock } = checkReview(app);
+    delete lock.review.features;
+    write(app, "docs-site/docs-lock.json", JSON.stringify(lock));
+    expect(() => checkReview(app)).toThrow(/Features/);
+  });
+
   it("needs a review for this exact version, docs commit and source", () => {
     const docs = makeDocs();
     const app = makeApp(docs.commit);
     expect(() => checkReview(app)).toThrow(/Docs review is not current/);
     expect(() => recordReview(app, "ok")).toThrow(/10 or more/);
-    recordReview(app, REVIEW);
+    recordReview(app, REVIEW, FEATURES);
     expect(checkReview(app).surface).toMatch(/^sha256:[0-9a-f]{64}$/);
 
     write(app, "apps/server/src/http.ts", 'app.get("/healthz", changed);\n');
     expect(() => checkReview(app)).toThrow(/app surface/);
-    recordReview(app, REVIEW);
+    recordReview(app, REVIEW, FEATURES);
 
     const lock = JSON.parse(readFileSync(join(app, "docs-site/docs-lock.json"), "utf8"));
     lock.docs.commit = "b".repeat(40);
@@ -77,7 +92,7 @@ describe("docs lock and review", () => {
     expect(() => checkReview(app)).toThrow(/review is for docs/);
 
     const app2 = makeApp(docs.commit);
-    recordReview(app2, REVIEW);
+    recordReview(app2, REVIEW, FEATURES);
     write(app2, "package.json", JSON.stringify({ version: "0.0.2-alpha.2", tantalarRelease: { label: "0.0.2 Alpha", channel: "alpha" } }));
     expect(() => checkReview(app2)).toThrow(/review is for version 0.0.2-alpha.1, not 0.0.2-alpha.2/);
   });
@@ -106,7 +121,7 @@ describe("prepare", () => {
   it("stamps a disposable copy from the pinned commit with a machine-readable identity", () => {
     const docs = makeDocs();
     const app = makeApp(docs.commit);
-    recordReview(app, REVIEW);
+    recordReview(app, REVIEW, FEATURES);
     write(docs.root, "src/content/docs/install/docker.md", "local edit that must not ship\n");
     const out = join(tempDir(), "site");
     const identity = prepare({ appRoot: app, docsRoot: docs.root, outDir: out, target: "production", appCommit: APP_COMMIT, now: new Date(0) });
@@ -138,7 +153,7 @@ describe("prepare", () => {
 
     const unreviewed = makeApp(docs.commit);
     expect(() => run(unreviewed)).toThrow(/Docs review is not current/);
-    recordReview(unreviewed, REVIEW);
+    recordReview(unreviewed, REVIEW, FEATURES);
     write(unreviewed, "apps/server/src/http.ts", 'app.get("/healthz", other);\n');
     expect(() => run(unreviewed)).toThrow(/app surface/);
 
@@ -431,7 +446,7 @@ describe("release changelog integration", () => {
       "- Install: smaller container.",
     ].join("\n"));
     commitAll(app);
-    recordReview(app, REVIEW);
+    recordReview(app, REVIEW, FEATURES);
 
     const out = join(tempDir(), "site");
     const identity = prepare({ appRoot: app, docsRoot: docs.root, outDir: out, target: "production", appCommit: APP_COMMIT, now: new Date(0) });

@@ -136,6 +136,25 @@ it("names the air date and the minimum availability of each wanted episode", asy
     ["S01E01", "2026-12-10", "released"], ["S01E02", "2026-12-24", "released"], ["S01E03", "2026-12-31", "released"], ["S01E04", null, "released"]]);
 });
 
+it("counts the episodes without a file for each asked series, also without monitoring", async () => {
+  const { seriesId } = await series("add-series", { ...show, monitorMode: "none", episodes: [
+    { season: 0, episode: 1, airDate: "2026-01-01" }, { season: 0, episode: 2 },
+    { season: 1, episode: 1, airDate: "2026-12-10" }, { season: 1, episode: 2, airDate: "2026-12-20" }, { season: 1, episode: 3, airDate: "2026-12-21" }, { season: 1, episode: 4 }] }) as { seriesId: string };
+  const missing = async (held: object) => (await series("missing-episodes", { held }) as { series: object }).series;
+  // The episode of today aired. The one of tomorrow and those without a date did not.
+  expect(await missing({ [seriesId]: [] })).toEqual({ [seriesId]: { aired: 3, episodes: 2, specials: 1, undated: 1 } });
+  expect(await missing({ [seriesId]: ["S00E01", "S01E01", "S01E01", "S01E02", "S01E04"], "series-unknown": [] })).toEqual({ [seriesId]: { aired: 3, episodes: 0, specials: 0, undated: 0 } });
+  expect(await missing({})).toEqual({});
+});
+
+it("does not count partial and invalid air dates as missing episodes", async () => {
+  const { seriesId } = await series("add-series", { ...show, episodes: [
+    { season: 1, episode: 1, airDate: "2025" }, { season: 1, episode: 2, airDate: "2025-02-29" }] }) as { seriesId: string };
+  expect(await series("missing-episodes", { held: { [seriesId]: [] } })).toMatchObject({
+    series: { [seriesId]: { aired: 0, episodes: 0, undated: 2 } },
+  });
+});
+
 it("counts only the monitored missing episodes that aired as a backlog", async () => {
   const aired = (count: number, airDate = "2026-11-01") => Array.from({ length: count }, (_, i) => ({ season: 1, episode: i + 1, airDate }));
   const backlog = async (minimum = 100) => (await series("backlog", { minimum }) as { series: Array<{ name: string; missing: number; monitorMode: string }> }).series

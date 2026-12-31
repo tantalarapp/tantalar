@@ -109,7 +109,7 @@ test("managed title cards name the file resolutions apart from the target", asyn
       await grid.getByRole("button", { name: `${layout} layout` }).click();
       const card = grid.getByRole("listitem", { name: /^The Big Bang Theory/ });
       const label = (text: string) => card.getByText(text, { exact: true }).locator("..");
-      await expect(label(layout === "List" ? "File quality" : "Files")).toContainText("1080p576p578p");
+      await expect(label("Files")).toContainText("1080p576p578p");
       await expect(label("Target")).toHaveText("TargetHD");
       await page.screenshot({ path: test.info().outputPath(`managed-${layout.split(" ")[0]}-${width}.png`), animations: "disabled" });
     }

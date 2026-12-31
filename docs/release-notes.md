@@ -5,6 +5,16 @@ Control → System → Updates shows these notes to people who have an older ver
 - One section for each version, newest first. `pnpm version:set` gives the section "Unreleased" its version.
 - One list in each section: "Changes". At most 6 points, only what a person notices. Each point is one short line of plain text and starts with its topic and a colon.
 
+## 0.1.1-alpha.20261231.1685 · 0.1.1 alpha.20261231.1685
+
+### Changes
+
+- Search: Find exact titles first and open managed movies and series directly from Control.
+- Phones: Tap search once to start typing and see results above the keyboard.
+- Managed titles: See genres and tags on the card, with the actions together below long titles.
+- Missing files: See which titles lack files and how many aired episodes are missing, even with monitoring off.
+- Title details: The highlighted tab follows the section you read as you scroll.
+
 ## 0.1.1-alpha.20261231.1678 · 0.1.1 alpha.20261231.1678
 
 ### Changes

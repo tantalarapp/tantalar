@@ -91,6 +91,8 @@
   transition-property: background-color, color;
   transition-duration: 150ms;
 }
+/* Keeps the width of the bold label, so the other links stay in place when the mark moves. */
+.manage-nav__link::after { content: attr(data-label); display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 .manage-nav__link:hover { background: var(--tantalar-color-surface-raised, #1f222b); color: var(--tantalar-color-text, #f2f4ee); }
 .manage-nav__link[aria-current] { background: var(--tantalar-color-surface-raised, #1f222b); color: var(--tantalar-color-text, #f2f4ee); font-weight: 600; }
 .manage-nav__link:focus-visible { outline: 2px solid var(--tantalar-color-primary); outline-offset: 2px; }
@@ -210,7 +212,7 @@
     background: var(--tantalar-color-bg, #11131a);
     scrollbar-width: none;
   }
-  .manage-nav__link { flex: 0 0 auto; }
+  .manage-nav__link { flex: 0 0 auto; text-align: center; }
   /* The links cover the top of the page here, so a section stops below them. */
   .manage-section { scroll-margin-top: calc(var(--app-shell-header-offset, 64px) + 2.25rem + var(--u) * 7); }
 }

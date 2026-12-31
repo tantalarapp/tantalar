@@ -1,4 +1,5 @@
 import { foldText, fuzzyMatcher, NUMBER_OR_DATE } from "./fuzzy-search.js";
+import { nameRanker } from "./name-rank.js";
 
 export { foldText };
 
@@ -21,7 +22,13 @@ export function collectionPage<T>(items: readonly T[], query: Record<string, unk
 }
 
 /** One result: its rows in order, their count and, when asked, the offset of each initial. */
-export interface OrderedCollection<T> { items: T[]; total: number; index?: CollectionIndex }
+export interface OrderedCollection<T> {
+  items: T[];
+  total: number;
+  index?: CollectionIndex;
+  /** True when a search by relevance found only titles that are spelled almost the same. */
+  approximate?: true;
+}
 
 /** The page of an ordered result that `query` names. Its total and index describe the full result. */
 export function pageOf<R extends OrderedCollection<unknown>>(ordered: R, query: Record<string, unknown>) {
@@ -55,7 +62,10 @@ export function searchMatcher(search: unknown): (value: unknown) => boolean {
   };
 }
 
-/** The complete filtered and sorted result, before paging. A search does not match the fields of `filterOnly`. */
+/**
+ * The complete filtered and sorted result, before paging. A search does not match the fields of `filterOnly`.
+ * `sort=relevance` puts the closest titles first, then the rows that another field matched.
+ */
 export function orderCollection<T>(items: readonly T[], query: Record<string, unknown>, fields: Record<string, (item: T) => unknown>, options: { index?: boolean; filterOnly?: readonly string[]; fuzzy?: boolean } = {}): OrderedCollection<T> {
   const text = (value: unknown) => value == null ? "" : String(value).toLocaleLowerCase();
   const search = text(query.search).trim();
@@ -79,13 +89,26 @@ export function orderCollection<T>(items: readonly T[], query: Record<string, un
   }
   const getters = search ? Object.entries(fields).filter(([id]) => !options.filterOnly?.includes(id)).map(([, get]) => get) : [];
   const chosen = items.filter(item => activeFilters.every(keeps => keeps(item)));
-  const found = (matcher: (value: unknown) => boolean) => chosen.filter(item => getters.some(get => matcher(get(item))));
+  // Each entry of a list stands alone: the end of one name and the start of the next one are not a match.
+  const found = (matcher: (value: unknown) => boolean, from = getters) => chosen.filter(item => from.some(get => {
+    const value = get(item);
+    return Array.isArray(value) ? value.some(matcher) : matcher(value);
+  }));
+  const titleOf = search && query.sort === "relevance" ? fields.title : undefined;
+  let approximate = false;
   let filtered = search ? found(matches) : chosen;
   if (search && options.fuzzy && filtered.length === 0) {
     const fuzzy = fuzzyMatcher(search);
-    if (fuzzy) filtered = found(fuzzy);
+    if (fuzzy) filtered = found(fuzzy, titleOf ? [titleOf] : getters);
+    approximate = !!titleOf && filtered.length > 0;
   }
-  const sortId = typeof query.sort === "string" && Object.hasOwn(fields, query.sort) ? query.sort : options.index && fields.title ? "title" : undefined;
+  if (titleOf) {
+    const rank = nameRanker(search);
+    filtered = filtered.map(item => ({ item, title: text(titleOf(item)), rank: rank(titleOf(item)) }))
+      .sort((a, b) => a.rank - b.rank || numericCollator.compare(a.title, b.title))
+      .map(entry => entry.item);
+  }
+  const sortId = typeof query.sort === "string" && Object.hasOwn(fields, query.sort) ? query.sort : !titleOf && options.index && fields.title ? "title" : undefined;
   const sort = sortId ? fields[sortId] : undefined;
   if (sort) {
     const desc = query.desc === "true";
@@ -101,7 +124,7 @@ export function orderCollection<T>(items: readonly T[], query: Record<string, un
     });
     filtered = keyed.map((entry) => entry.item);
   }
-  const result = { items: filtered, total: filtered.length };
+  const result = { items: filtered, total: filtered.length, ...(approximate ? { approximate: true as const } : {}) };
   if (!options.index) return result;
   const initials: Record<string, number> = {};
   if (sortId === "title") {

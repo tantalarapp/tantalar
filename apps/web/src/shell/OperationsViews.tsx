@@ -47,6 +47,9 @@ import { QualityTag } from "../components/QualityTag";
 import { DiscoverShelves, type AddedSuggestion } from "./DiscoverShelves";
 import { DiscoverResult, libraryStatus } from "./DiscoverResult";
 import { useAutoSearch } from "./auto-search";
+import type { ColumnDef } from "@tanstack/react-table";
+import { metadataLabel } from "../state-label";
+import { TitleAvailability } from "./TitleAvailability";
 import { managedState, managedTitleHref, releasesHref, RemovalEffects } from "./ManagedTitlePage";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { type Backlog, BACKLOG_EFFECT, backlogSentence, canHaveLargeBacklog, FUTURE_EFFECT, largeBacklog, LargeMonitoringDialog, wantsPastEpisodes } from "./large-monitoring";
@@ -2012,7 +2015,7 @@ function MediaManagementPanel({
           </Group>
         ) : managed.isLoadingError ? <ErrorState message={managed.error.message} retry={() => void managed.refetch()} /> : null}
         <DenseGrid<ManagedMediaItem>
-          testId="managed-titles-grid" ariaLabel="managed titles" defaultView="list"
+          testId="managed-titles-grid" ariaLabel="managed titles" defaultView="list" listLayout="compact"
           data={managed.data?.items ?? []} total={managed.data?.total ?? 0}
           loading={managed.isFetching} onQueryChange={setManagedQuery}
           emptyMessage="No matching managed titles."
@@ -2052,10 +2055,13 @@ function MediaManagementPanel({
           ]}
           columns={[
             { id: "title", header: "Title", accessorKey: "title", size: 280 },
-            { id: "kind", header: "Type", accessorKey: "kind", size: 90 },
-            ...mediaLabelColumns<ManagedMediaItem>().filter(column => column.id !== "qualityProfile").map(column => column.id === "year" ? { ...column, meta: { ...column.meta, compactText: true } } : column),
+            { id: "kind", header: "Type", accessorKey: "kind", size: 90, meta: { compact: true, compactText: true, compactList: true, compactCell: item => metadataLabel("kind", item.kind) } },
+            ...mediaLabelColumns<ManagedMediaItem>().filter(column => column.id !== "qualityProfile").map((column): ColumnDef<ManagedMediaItem, unknown> =>
+              column.id === "year" ? { ...column, meta: { ...column.meta, compactText: true } }
+                : column.id === "rating" ? { ...column, meta: { ...column.meta, compact: true, compactText: true, compactList: true, compactCell: item => `${item.metadataSnapshot!.rating!.toFixed(1)}/10` } }
+                  : column.id === "genres" ? { ...column, meta: { ...column.meta, compactPlace: "labels" } } : column),
             { id: "acquisitionState", header: "State", accessorFn: item => item.acquisitionState ?? (item.monitored ? "wanted" : "unmonitored"), size: 115, meta: { compact: true, compactText: true, compactCell: managedState } },
-            { id: "fileQualities", header: "File quality", accessorFn: item => item.fileQualities?.join(", ") || (item.localFileCount ? "unknown" : "none"), size: 130, meta: { compact: true, compactLabel: "Files" },
+            { id: "fileQualities", header: "File quality", accessorFn: item => item.fileQualities?.join(", ") || (item.localFileCount ? "unknown" : ""), size: 130, meta: { compact: true, compactLabel: "Files" },
               cell: ({ row }) => row.original.fileQualities?.length || row.original.localFileCount
                 ? <span className="tantalar-file-tags">{(row.original.fileQualities?.length ? row.original.fileQualities : ["unknown"]).map(quality => <QualityTag key={quality} value={quality} />)}</span>
                 : <Text span size="sm" c="dimmed">No file</Text> },
@@ -2064,8 +2070,9 @@ function MediaManagementPanel({
             // The profile is a target. It says nothing about the file on disk, so it gets its own label after the file quality.
             { id: "qualityProfile", header: "Target", accessorFn: item => item.qualityProfile, size: 110, meta: { compact: true, compactLabel: "Target", rawCell: true },
               cell: ({ row }) => row.original.qualityProfile ? <QualityTag value={row.original.qualityProfile} role="target" labelled /> : "—" },
-            { id: "localFileCount", header: "Local files", accessorFn: item => item.localFileCount ?? 0, size: 95, meta: { dataType: "number" } },
-            { id: "tags", header: "Tags", accessorFn: item => item.tags?.join(", ") ?? "", size: 140 },
+            { id: "localFileCount", header: "Local files", accessorFn: item => item.localFileCount ?? 0, size: 95, meta: { dataType: "number", compactPlace: "status", compactCell: item => <TitleAvailability item={item} /> } },
+            { id: "tags", header: "Tags", accessorFn: item => item.tags?.join(", ") ?? "", size: 140, meta: { compactPlace: "labels", compactLabel: "Tags",
+              compactCell: item => <span className="tantalar-file-tags">{item.tags?.map(tag => <span key={tag} className="tantalar-metadata-tag">{tag}</span>)}</span> } },
             { id: "actions", header: "Actions", enableHiding: false, size: 300, cell: ({ row }) => managedActions(row.original), meta: { compactCell: item => managedActions(item, true) } },
           ]}
         />
@@ -2216,14 +2223,14 @@ function MediaManagementPanel({
             <span className="tantalar-metadata-tag" data-kind="state">{managedState(quick)}</span>
             {quick.fileQualities?.length || quick.localFileCount
               ? (quick.fileQualities?.length ? quick.fileQualities : ["unknown"]).map(quality => <QualityTag key={quality} value={quality} />)
-              : <span className="tantalar-metadata-tag">No file</span>}
+              : null}
             {titleCodecs(quick).map(codec => <CodecTag key={codec} value={codec} />)}
             <RemuxTag value={quick.bluRayRemux} />
             {quick.qualityProfile ? <QualityTag value={quick.qualityProfile} role="target" /> : null}
           </div>
           <dl className="managed-quick__facts">
-            <dt>Files</dt><dd>{quick.localFileCount ? `${quick.localFileCount} in the library` : "None yet"}</dd>
-            {quick.kind === "series" && quick.episodeCount ? <><dt>Episodes</dt><dd>{quick.acquiredEpisodeCount ?? 0} of {quick.episodeCount}</dd></> : null}
+            <dt>Files</dt><dd><TitleAvailability item={quick} /></dd>
+            {quick.kind === "series" && quick.episodeCount && !quick.missingEpisodes ? <><dt>Episodes</dt><dd>{quick.acquiredEpisodeCount ?? 0} of {quick.episodeCount}</dd></> : null}
             <dt>Monitoring</dt><dd>{quick.monitored ? "Monitored" : "Unmonitored"}</dd>
             {quick.tags?.length ? <><dt>Tags</dt><dd>{quick.tags.join(", ")}</dd></> : null}
           </dl>

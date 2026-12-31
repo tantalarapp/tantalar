@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Kysely } from "kysely";
 import { LibraryRepository, MediaCatalogRepository, migrate, openDatabase, type Db } from "@tantalar/db";
+import { titleNamesOf } from "../apps/server/src/name-rank.js";
 import { AuthService } from "../apps/server/src/auth.js";
 import { ServiceContainer } from "../apps/server/src/container.js";
 import { EventBus } from "../apps/server/src/events.js";
@@ -58,4 +59,37 @@ it("shows, filters and sorts by the measured quality, as the managed title does"
   expect((await page({ quality: "1080p" })).files).toEqual(["f-0", "f-3", "f-1"]);
   expect((await page({ sort: "quality" })).files).toEqual(["f-0", "f-1", "f-3", "f-2"]);
   expect((await page({ sort: "quality", dir: "desc", pageSize: "1" })).files).toEqual(["f-2"]);
+});
+
+it("gives one file for each title, closest name first, before it cuts the page", async () => {
+  // Each episode title also matches, but its rank is lower than a series name.
+  const { id: libraryId } = await new LibraryRepository(db).create({ name: "Shows", rootPath: "/media/lantern", kind: "series" });
+  const files = [
+    ...Array.from({ length: 30 }, (_, index) => ["series-tmdb-1", index + 1, "Alder Road (2001)", "Alder Road"] as const),
+    ["series-tmdb-2", 1, "Green Lantern Street", "Green Lantern Street"] as const,
+    ["series-tmdb-3", 1, "Birch Hill", "Birch Hill"] as const,
+    ...Array.from({ length: 30 }, (_, index) => ["series-tmdb-9", index + 1, "Lantern M.D. (2004)", "Lantern"] as const),
+  ].map(([title, episode, folder, name]) => {
+    const code = `S01E${String(episode).padStart(2, "0")}`;
+    return { fileId: `${title}-${code}`, libraryId, itemKey: `${title}:${code}`, path: `/media/lantern/${folder}/Season 01/${name} - ${code} - The Lantern.mkv`, quality: "1080p", method: "existing" as const, sourceHash: `${title}-${code}` };
+  });
+  await new MediaCatalogRepository(db).putBatch(files);
+  const res = await app.inject({ method: "GET", url: "/api/v1/catalog/page?search=lantern&titles=1&sort=title&dir=asc&pageSize=2", headers: { cookie } });
+  const body = res.json<{ total: number; items: Array<{ fileId: string; searchRank: number }> }>();
+  expect(body.total).toBe(4);
+  expect(body.items.map(item => [item.fileId, item.searchRank])).toEqual([["series-tmdb-9-S01E01", 0], ["series-tmdb-2-S01E01", 3]]);
+  expect(await page({ search: "lantern m", titles: "1" })).toEqual({ total: 1, files: ["series-tmdb-9-S01E01"] });
+  // The file type is not a part of the name.
+  expect((await page({ search: "lantern mkv", titles: "1" })).total).toBe(0);
+  expect((await page({ search: "hill season", titles: "1" })).total).toBe(0);
+  // Without the option each file stays a row.
+  expect((await page({ search: "lantern" })).total).toBe(62);
+});
+
+it("keeps the library root out of title matches", async () => {
+  expect((await page({ search: "films", titles: "1" })).total).toBe(0);
+});
+
+it("keeps the episode name out of the series name after an underscore", () => {
+  expect(titleNamesOf("/media/Harbour_Lane_S01E02_Safe_House.mkv", "/media")).toEqual(["Harbour_Lane"]);
 });

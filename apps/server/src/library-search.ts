@@ -1,5 +1,6 @@
-import { foldText, searchMatcher } from "./collection-page.js";
-import { fuzzyMatch, prepareFuzzy, withoutArticle, type FuzzyHit } from "./fuzzy-search.js";
+import { searchMatcher } from "./collection-page.js";
+import { fuzzyMatch, prepareFuzzy, type FuzzyHit } from "./fuzzy-search.js";
+import { APART, closeness, folded, INSIDE } from "./name-rank.js";
 
 /** Titles and people in one answer of the Media search. */
 export const SEARCH_TITLES = 20;
@@ -14,23 +15,9 @@ export interface FoundPerson {
 }
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-const folded = (value: unknown) => foldText(String(value ?? "").toLocaleLowerCase()).trim();
-
-/** How close a text is, closest first. "tom" is a full word in "Tom Hanks", but only the start of one in "Tomorrow". */
-const SAME = 0, FIRST_WORDS = 1, START = 2, LATER_WORDS = 3, LATER_START = 4, INSIDE = 5, APART = 6;
 /** Typo matches always rank after exact matches, closer edits and earlier positions first. */
 const FUZZY_BASE = 10;
 const fuzzyRank = (hit: FuzzyHit) => FUZZY_BASE + hit.distance * 4 + hit.position;
-
-function closeness(text: string, wanted: string): number {
-  if (!text.includes(wanted)) return INSIDE;
-  const forms = [text, withoutArticle(text)];
-  if (forms.includes(wanted)) return SAME;
-  if (forms.some(form => form.startsWith(`${wanted} `))) return FIRST_WORDS;
-  if (forms.some(form => form.startsWith(wanted))) return START;
-  if (` ${text} `.includes(` ${wanted} `)) return LATER_WORDS;
-  return ` ${text}`.includes(` ${wanted}`) ? LATER_START : INSIDE;
-}
 
 interface Credit { name: string; fileId: string; titles: number; rank: number; acted: boolean; last: Card }
 

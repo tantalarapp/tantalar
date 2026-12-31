@@ -1,0 +1,54 @@
+/* The Control header search on phones. The shared field, list and colours are in global-search.css. */
+@media (max-width: 47.99em) {
+  /* The keyboard can move the visible part of the page and cover the rest. */
+  .tantalar-control-search[data-overlay] { top: var(--search-top, 0px); }
+  .tantalar-control-search .tantalar-global-search__panel {
+    top: calc(var(--search-top, 0px) + 64px);
+    bottom: auto;
+    height: calc(var(--search-height, 100dvh) - 64px);
+    /* The last row can scroll clear of a browser bar that floats above the keyboard. */
+    padding: calc(var(--search-unit) * 1) 0 calc(var(--search-unit) * 14);
+  }
+
+  .tantalar-control-search .tantalar-global-search__clear { width: 44px; height: 44px; margin-right: 0; }
+  .tantalar-control-search .tantalar-global-search__cancel { padding-inline: calc(var(--search-unit) * 3) calc(var(--search-unit) * 4); }
+
+  /* Posters, headings and notes share the left edge of the field. */
+  .tantalar-control-search .tantalar-global-search__list { padding-inline: 0; }
+  .tantalar-control-search .tantalar-global-search__option { padding: var(--search-unit) calc(var(--search-unit) * 4) var(--search-unit) calc(var(--search-unit) * 2); border-radius: 0; }
+  .tantalar-control-search .tantalar-global-search__heading,
+  .tantalar-control-search p.tantalar-global-search__note,
+  .tantalar-control-search p.tantalar-global-search__privacy { padding-inline: calc(var(--search-unit) * 2) calc(var(--search-unit) * 4); }
+  .tantalar-control-search .tantalar-global-search__option--action { min-height: 48px; }
+  .tantalar-control-search .tantalar-global-search__list--footer { padding-top: 0; }
+  .tantalar-control-search p.tantalar-global-search__privacy { margin-top: 0; }
+  .tantalar-control-search .tantalar-global-search__heading { font-size: 0.8125rem; }
+
+  .tantalar-control-search .tantalar-global-search__thumb { width: 32px; height: 48px; }
+  .tantalar-control-search .tantalar-global-search__title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: 1rem;
+    white-space: normal;
+  }
+  .tantalar-control-search .tantalar-global-search__meta { font-size: 0.8125rem; }
+
+  /* The heading of each group already says this. A screen reader still reads it for each title. */
+  .tantalar-control-search [data-status="in-library"] .tantalar-global-search__status,
+  .tantalar-control-search [data-status="available"] .tantalar-global-search__status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .tantalar-control-search .tantalar-global-search__option { position: relative; }
+}
+
+/* Keep the part that distinguishes long film and series names visible. */
+.tantalar-control-search [data-status] .tantalar-global-search__title {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

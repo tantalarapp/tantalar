@@ -27,6 +27,7 @@ import type { DeviceTokenService } from "./jellyfin/device-tokens.js";
 import { ClientPortBody, ClientPortError, type ClientPortSetting } from "./jellyfin/port-setting.js";
 import { collectionPage, collectionFacets, mediaCollectionFields, searchMatcher } from "./collection-page.js";
 import { fuzzyMatcher } from "./fuzzy-search.js";
+import { libraryNames, nameRanker, titleNamesOf } from "./name-rank.js";
 import { Type, type Static } from "@sinclair/typebox";
 import { createHash, randomUUID } from "node:crypto";
 import { deliverWebhook } from "dev.tantalar.plugin.webhook/delivery";
@@ -1265,6 +1266,38 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       }] : []);
     return [...identities(movies, "movie"), ...identities(series, "series")];
   };
+  /** Aired episodes, and those of them without a file. Specials count apart. An episode without an air date is only `undated`. */
+  type MissingEpisodes = { aired: number; episodes: number; specials: number; undated: number };
+  /**
+   * What each series lacks, from the keys of its files. Copies of one episode count once and a file can hold several episodes.
+   * A series with a file whose episodes are not readable has no counts: its missing episodes are unknown.
+   */
+  const missingEpisodesOf = async (seriesIds: readonly string[], itemKeys: Iterable<string>, incomplete?: () => void): Promise<ReadonlyMap<string, MissingEpisodes>> => {
+    const held = new Map(seriesIds.map(id => [id, new Set<string>()]));
+    for (const itemKey of itemKeys) {
+      const id = itemKey.split(":")[0]!;
+      const episodes = held.get(id);
+      if (!episodes) continue;
+      const file = parseEpisodeItemKey(itemKey);
+      if (file) for (const key of file.episodeKeys) episodes.add(key);
+      else held.delete(id);
+    }
+    if (!held.size) return new Map();
+    try {
+      const answer = await seriesProvider().invoke("missing-episodes", { held: Object.fromEntries([...held].map(([id, keys]) => [id, [...keys]])) }) as { series?: Record<string, MissingEpisodes> } | null;
+      if (!answer?.series) incomplete?.();
+      return new Map(Object.entries(answer?.series ?? {}));
+    } catch { incomplete?.(); return new Map(); }
+  };
+  /** A movie without a file is missing only when its release date is known and not in the future. An older movie can have only its year. */
+  const missingFile = (record: Record<string, unknown>, releaseDate: string | null | undefined, files: number): { missingFile?: true } => {
+    if (files > 0) return {};
+    const today = usageDay(Date.now());
+    const date = ((typeof record.availableAt === "string" && record.availableAt.trim()) || releaseDate)?.slice(0, 10);
+    if (date && (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) return {};
+    const released = date ? date <= today : typeof record.year === "number" && record.year > 0 && record.year < Number(today.slice(0, 4));
+    return released ? { missingFile: true } : {};
+  };
   const managedTitles = async (incomplete: () => void) => {
     const { movies, series } = await managedRecords();
     // One read for all titles. A call for each title took seconds with a large library.
@@ -1288,11 +1321,13 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       if (isRemux(file)) remuxTitles.add(key);
     }
     const qualitiesOf = (id: string) => [...fileQualities.get(id) ?? []].sort();
+    const missing = await missingEpisodesOf(series.map(item => String(item.seriesId)), localFiles.map(file => file.itemKey), incomplete);
     const items = [
       ...movieItems.map(({ item, snapshot, tags }) => ({
         tags,
         id: String(item.movieId ?? ""),
         localFileCount: fileCounts.get(String(item.movieId)) ?? 0,
+        ...missingFile(item, snapshot?.releaseDate, fileCounts.get(String(item.movieId)) ?? 0),
         localLibraryIds: [...fileLibraries.get(String(item.movieId)) ?? []].sort(),
         fileQualities: qualitiesOf(String(item.movieId)),
         ...videoCodecsOf(fileCodecs.get(String(item.movieId)) ?? []),
@@ -1322,6 +1357,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         tags,
         id: String(item.seriesId ?? ""),
         localFileCount: fileCounts.get(String(item.seriesId)) ?? 0,
+        ...(missing.has(String(item.seriesId)) ? { missingEpisodes: missing.get(String(item.seriesId)) } : {}),
         localLibraryIds: [...fileLibraries.get(String(item.seriesId)) ?? []].sort(),
         fileQualities: qualitiesOf(String(item.seriesId)),
         ...videoCodecsOf(fileCodecs.get(String(item.seriesId)) ?? []),
@@ -1482,10 +1518,14 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         const versions = new Map<string, number>();
         for (const file of files) versions.set(file.versionId ?? "default", (versions.get(file.versionId ?? "default") ?? 0) + 1);
         const episodes = managedEpisodes(record);
+        const facts = await managedFacts(kind, id, record);
+        const missing = kind === "series" ? (await missingEpisodesOf([id], files.map(file => file.itemKey))).get(id) : undefined;
         return {
           item: {
-            ...await managedFacts(kind, id, record),
+            ...facts,
             localFileCount: files.length,
+            ...(kind === "movie" ? missingFile(record, facts.metadataSnapshot?.releaseDate, files.length) : {}),
+            ...(missing ? { missingEpisodes: missing } : {}),
             fileQualities: [...new Set(files.map(displayQuality))].sort(),
             ...videoCodecsOf(files.map(codecOf)),
             ...remuxField(files.some(isRemux)),
@@ -3953,20 +3993,41 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       ? base.orderBy(sql`case when ${sql.ref("itemKey")} like ${`${UNMATCHED_PREFIX}%`} then 0 else 1 end`, sortDir).orderBy("importedAt", "desc")
       : byQuality ? base : base.orderBy(`${sortKey} ${sortDir}` as never)).orderBy("fileId");
     let total: number, items: Awaited<ReturnType<typeof ordered.execute>>;
+    // `titles=1` with a search gives one file for each title, closest name first, with its `searchRank`.
+    const ranks = new Map<string, number>();
+    let approximate = false;
     const videoCodec = q["videoCodec"], remuxOnly = q["bluRayRemux"] === "true";
     if (duplicateOnly || search || q["quality"] || videoCodec || remuxOnly || byQuality) {
       // These filters apply before pagination: filter the ordered IDs, then read one page of rows.
       // SQL cannot compare text without accents and separators, so the search runs here.
       const found = searchMatcher(search), code = search.toLowerCase();
-      const baseRows = (await ordered.clearSelect().select(["fileId", "itemKey", "path", "quality"]).execute())
+      const baseRows = (await ordered.clearSelect().select(["fileId", "itemKey", "path", "quality", "libraryId"]).execute())
         .map(row => ({ ...row, quality: displayQuality(row) }))
         .filter(row => (!duplicateOnly || groups.has(row.fileId)) && (!q["quality"] || row.quality === q["quality"]) && (!videoCodec || codecOf(row) === videoCodec) && (!remuxOnly || isRemux(row)));
-      let rowsFound = search ? baseRows.filter(row => row.itemKey.toLowerCase().includes(code) || found(row.path)) : baseRows;
+      const perTitle = q["titles"] === "1";
+      const roots = search && perTitle ? new Map((await db.selectFrom("libraries").select(["id", "rootPath"]).execute()).map(library => [library.id, library.rootPath])) : undefined;
+      let rowsFound = search ? baseRows.filter(row => row.itemKey.toLowerCase().includes(code) ||
+        (roots ? libraryNames(row.path, roots.get(row.libraryId)).some(found) : found(row.path))) : baseRows;
       if (search && rowsFound.length === 0) {
         const fuzzy = fuzzyMatcher(search);
         // Match only the file name (not parent folders such as /media/ or Season 01).
         const fileName = (path: string) => (path.split(/[\\/]/).pop() ?? path).replace(/\.[A-Za-z0-9]{2,4}$/, "");
         if (fuzzy) rowsFound = baseRows.filter(row => fuzzy(fileName(row.path)));
+        approximate = rowsFound.length > 0;
+      }
+      if (roots) {
+        const rank = nameRanker(search);
+        const closest = new Map<string, { row: typeof rowsFound[number]; rank: number }>();
+        for (const row of rowsFound) {
+          const key = row.itemKey.startsWith("series-") ? row.itemKey.split(":")[0]! : row.itemKey;
+          const value = Math.min(...titleNamesOf(row.path, roots.get(row.libraryId)).map(rank), rank(""));
+          const current = closest.get(key);
+          if (!current || value < current.rank) closest.set(key, { row, rank: value });
+        }
+        // Files without a title come last in each rank, so a large unmatched folder does not hide titles.
+        const unmatched = (row: { itemKey: string }) => Number(row.itemKey.startsWith(UNMATCHED_PREFIX));
+        rowsFound = [...closest.values()].sort((a, b) => a.rank - b.rank || unmatched(a.row) - unmatched(b.row)).map(entry => entry.row);
+        for (const entry of closest.values()) ranks.set(entry.row.fileId, entry.rank);
       }
       if (byQuality) rowsFound.sort((a, b) => (a.quality < b.quality ? -1 : a.quality > b.quality ? 1 : 0) * (sortDir === "asc" ? 1 : -1));
       const matches = rowsFound.map(row => row.fileId);
@@ -3989,11 +4050,12 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       items: resolvedItems.map(item => {
         const duplicateGroup = groups.get(item.fileId);
         const { path: rawPath, ...rest } = item;
-        return { ...rest, ...(actor.isApiKey ? {} : { path: rawPath }), quality: displayQuality(item), ...fileLabels(item), matched: !item.itemKey.startsWith(UNMATCHED_PREFIX), ...(duplicateGroup ? { duplicateGroup } : {}) };
+        return { ...rest, ...(actor.isApiKey ? {} : { path: rawPath }), quality: displayQuality(item), ...fileLabels(item), matched: !item.itemKey.startsWith(UNMATCHED_PREFIX), ...(duplicateGroup ? { duplicateGroup } : {}), ...(ranks.has(item.fileId) ? { searchRank: ranks.get(item.fileId) } : {}) };
       }),
       page,
       pageSize,
       total,
+      ...(ranks.size && approximate ? { approximate } : {}),
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
     };
   });

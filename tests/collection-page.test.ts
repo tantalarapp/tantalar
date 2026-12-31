@@ -26,6 +26,29 @@ it("normalizes cast and director credits while excluding other crew jobs", () =>
   expect(snapshot?.directors).toEqual(["Lee"]);
 });
 
+describe("search by relevance", () => {
+  const fields = { title: (item: { title: string }) => item.title, actors: (item: { actors?: string[] }) => item.actors };
+  const rows = [
+    { title: "Paper Boats", actors: ["Ann House", "Max Reed"] }, { title: "Glasshouse" }, { title: "Beach House" },
+    { title: "The Housekeeper" }, { title: "House of Paper" }, { title: "House" },
+  ];
+  const find = (search: string, query = {}) => collectionPage(rows, { search, sort: "relevance", ...query }, fields, { fuzzy: true });
+
+  it("ranks titles before it cuts the page", () => {
+    expect(find("house").items.map(item => item.title)).toEqual(["House", "House of Paper", "The Housekeeper", "Beach House", "Glasshouse", "Paper Boats"]);
+    expect(collectionPage(rows, { search: "house", sort: "relevance" }, fields, { index: true }).items[0]?.title).toBe("House");
+    expect(find("house", { pageSize: "1" })).toEqual({ items: [{ title: "House" }], total: 6 });
+  });
+  it("does not join the end of one name and the start of the next one", () => {
+    expect(find("house,m").total).toBe(0);
+    expect(collectionPage(rows, { search: "house m" }, fields).total).toBe(0);
+  });
+  it("guesses a spelling from titles only and says so", () => {
+    expect(find("glashouse")).toMatchObject({ items: [{ title: "Glasshouse" }], approximate: true });
+    expect(find("max reeb").total).toBe(0);
+  });
+});
+
 describe("search text", () => {
   const find = (titles: string[], search: string) => collectionPage(titles.map(title => ({ title })), { search }, { title: item => item.title }).items.map(item => item.title);
   const titles = ["Amélie", "WALL·E", "Léon: The Professional", "Schindler's List", "千と千尋の神隠し", "ガメラ", "カメラ", "Süper Hiro", "Hi There", "Firewall Escape", "It", "Up"];

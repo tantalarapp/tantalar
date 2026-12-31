@@ -1654,7 +1654,7 @@ describe("Control operation views", () => {
     mount(<ManagedTitlesControl />);
     const tile = await screen.findByRole("listitem", { name: "(500) Days of Summer, show details" });
     // The file resolution and the target each sit next to their own label.
-    expect(within(tile).getByText("File quality").parentElement!.textContent).toBe("File qualityUnknown");
+    expect(within(tile).getByText("Files").parentElement!.textContent).toBe("FilesUnknown");
     expect(within(tile).getByText("Target").parentElement!.textContent).toBe("TargetUHD");
     // An action inside the tile keeps its own behaviour and does not open the panel.
     fireEvent.click(within(tile).getByRole("button", { name: "Search releases" }));
@@ -1666,7 +1666,7 @@ describe("Control operation views", () => {
     let pane = await screen.findByRole("dialog", { name: "(500) Days of Summer" });
     expect(within(pane).getByText("Available")).toBeTruthy();
     expect(within(pane).getByText("Target UHD")).toBeTruthy();
-    expect(within(pane).getByText("1 in the library")).toBeTruthy();
+    expect(within(pane).getByText("1 file")).toBeTruthy();
     expect(within(pane).getByRole("link", { name: "Edit title" }).getAttribute("href")).toBe("#/admin/media/managed/movie/movie-500-days");
     expect(within(pane).getByRole("link", { name: "Change artwork" }).getAttribute("href")).toBe("#/admin/media/managed/movie/movie-500-days?section=artwork");
     fireEvent.click(within(pane).getByRole("button", { name: "Close title" }));

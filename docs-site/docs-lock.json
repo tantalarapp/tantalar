@@ -1,12 +1,13 @@
 {
   "docs": {
     "repository": "tantalarapp/tantalar-docs",
-    "commit": "ccb9e63710ffd029b09af0ac46c2cf81669386f3"
+    "commit": "0153d1c293e22db4b5cb613047707563081cfd46"
   },
   "review": {
-    "version": "0.1.1-alpha.20261231.1678",
-    "docsCommit": "ccb9e63710ffd029b09af0ac46c2cf81669386f3",
-    "appSurface": "sha256:9728ebbc0eb28ee8aa1261bea356d896c1c1db013a14d73c46bea61773dfdc16",
-    "reason": "Compared the guides with the app, including request limits, quality, removal, key rotation, file review and update notices. Included the reviewed screenshots and credits."
+    "version": "0.1.1-alpha.20261231.1685",
+    "docsCommit": "0153d1c293e22db4b5cb613047707563081cfd46",
+    "appSurface": "sha256:710e75bbcca64f5a41eac9fd0f096284ba5b06b2d20abd0fd54e8ecc4e2a180d",
+    "reason": "Checked Control search, Managed titles, monitoring and edit instructions. The existing controls and paths still apply. The notes explain search order and missing counts.",
+    "features": "unchanged: The catalogue already covers Control search, managed title cards, missing files and title sections. These changes improve the same controls."
   }
 }

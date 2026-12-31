@@ -112,3 +112,37 @@ test("Control search opens specific tabs without searching TMDB", async ({ page 
   await expect(page).toHaveURL(/#\/admin\/system\/appearance$/);
   expect(providerQueries).toEqual([]);
 });
+
+test("phone search ranks the same title first, opens it and stays above the keyboard", async ({ page }) => {
+  const titles = [
+    ["movie-1", "movie", "Paper Boats", 2025, ["Ann House"]], ["movie-2", "movie", "The Housekeeper of the Remarkably Long Northern Harbour Road", 2019, []],
+    ["movie-3", "movie", "Glasshouse", 2014, []], ["series-tmdb-8", "series", "House", 2004, []], ["series-tmdb-9", "series", "House of Paper", 2022, []],
+  ] as const;
+  // The server ranks its page. The app keeps that order also when both sources arrive in another one.
+  await page.route("**/api/v1/acquisition/managed?**", (route) => new URL(route.request().url()).searchParams.get("view") === "identities"
+    ? route.fulfill({ json: { items: [] } })
+    : route.fulfill({ json: { items: titles.map(([id, kind, title, year, actors]) => ({ id, kind, title, year, monitored: true, provider: "tmdb", externalId: id, localFileCount: id === "movie-3" ? 0 : 1, metadataSnapshot: { actors } })), total: 5, tags: [] } }));
+  await page.route("**/api/v1/catalog/page?**", (route) => route.fulfill({ json: { items: [scanned], page: 1, pageSize: 40, total: 1, totalPages: 1 } }));
+  await page.route("**/api/v1/acquisition/search?**", (route) => route.fulfill({ json: { candidates: ["Red House", "Boat House", "House on the Hill"].map((title, index) => (
+    { kind: "movie", provider: "tmdb", externalId: `n${index}`, title, year: 2020 + index, overview: "" })) } }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await page.goto("/#/admin");
+  const open = page.getByRole("button", { name: "Search titles and settings" });
+  await expect(open).toBeVisible();
+  // The field has the focus before the tap ends. iOS opens the keyboard only then.
+  expect(await open.evaluate((button: HTMLElement) => { button.click(); return document.activeElement?.getAttribute("role"); })).toBe("combobox");
+  await page.keyboard.type("house");
+  const panel = page.getByTestId("global-search-panel");
+  await expect(panel.getByText("House on the Hill")).toBeVisible();
+  await expect(panel.locator(".tantalar-global-search__title").first()).toHaveText("House");
+  await expect(panel.getByText("With Ann House")).toBeVisible();
+  // The visible part of the page gets smaller under a keyboard, but the page keeps its size.
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport!, "height", { configurable: true, value: 508 });
+    window.visualViewport!.dispatchEvent(new Event("resize"));
+  });
+  await expect.poll(() => panel.evaluate((element) => Math.round(element.getBoundingClientRect().bottom))).toBe(508);
+  await panel.getByRole("option", { name: /^House 2004/ }).click();
+  await expect(page).toHaveURL(/#\/admin\/media\/managed\/series\/series-tmdb-8$/);
+});
