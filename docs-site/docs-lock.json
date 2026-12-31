@@ -1,12 +1,12 @@
 {
   "docs": {
     "repository": "tantalarapp/tantalar-docs",
-    "commit": "b1ef2cdae2d04e9ef6aaf4dd9bccfc7b9c29fbaa"
+    "commit": "ccb9e63710ffd029b09af0ac46c2cf81669386f3"
   },
   "review": {
-    "version": "0.1.1-alpha.20261231.1675",
-    "docsCommit": "b1ef2cdae2d04e9ef6aaf4dd9bccfc7b9c29fbaa",
-    "appSurface": "sha256:b652f31ab15f6a0dbb4a2a1b04883da30fc06b78442dfec4a492ea7a02de0429",
-    "reason": "Compared the guides with the app and updated request limits, health, profile and title preferences, removal, file review, connection keys, webhooks and update notices."
+    "version": "0.1.1-alpha.20261231.1678",
+    "docsCommit": "ccb9e63710ffd029b09af0ac46c2cf81669386f3",
+    "appSurface": "sha256:9728ebbc0eb28ee8aa1261bea356d896c1c1db013a14d73c46bea61773dfdc16",
+    "reason": "Compared the guides with the app, including request limits, quality, removal, key rotation, file review and update notices. Included the reviewed screenshots and credits."
   }
 }

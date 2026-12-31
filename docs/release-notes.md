@@ -5,7 +5,7 @@ Control → System → Updates shows these notes to people who have an older ver
 - One section for each version, newest first. `pnpm version:set` gives the section "Unreleased" its version.
 - One list in each section: "Changes". At most 6 points, only what a person notices. Each point is one short line of plain text and starts with its topic and a colon.
 
-## 0.1.1-alpha.20261231.1675 · 0.1.1 alpha.20261231.1675
+## 0.1.1-alpha.20261231.1678 · 0.1.1 alpha.20261231.1678
 
 ### Changes
 

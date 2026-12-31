@@ -14,6 +14,13 @@ import { ManagedArtworkStore } from "../apps/server/src/managed-artwork.js";
 import { VersionProfiles } from "../apps/server/src/version-profiles.js";
 import { defaultQualityConfiguration } from "../apps/server/src/quality-settings.js";
 
+// A background encoder probe can configure the provider while the test counts list requests.
+// Use a software-only host so every recorded operation still counts.
+vi.mock(import("../apps/server/src/ffmpeg-command.js"), async importOriginal => ({
+  ...await importOriginal(),
+  verifyHardwareEncoders: async () => ({ hardwareEncoders: [], gpuPictures: [], toneMap: false, readBurst: false }),
+}));
+
 const MOVIES = "dev.tantalar.capability.automation.movies", SERIES = "dev.tantalar.capability.automation.series";
 const METADATA = "dev.tantalar.capability.metadata-provider", SERVING = "dev.tantalar.capability.serving";
 const SERVING_ID = "dev.tantalar.plugin.serving";
