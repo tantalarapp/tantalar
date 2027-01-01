@@ -1,0 +1,11 @@
+/*
+ * Artwork with text beside it. Each row of the copy stays beside the artwork while it starts there.
+ * A row that starts below the artwork uses the full width, so no empty column remains under the artwork.
+ * `data-below` puts a row under the artwork in all cases, for actions and long values.
+ */
+.tantalar-artwork-flow { display: flow-root; min-width: 0; }
+.tantalar-artwork-flow > :first-child:not(.tantalar-artwork-flow__copy) { float: inline-start; margin-inline-end: var(--artwork-gap, 16px); margin-block-end: 4px; }
+.tantalar-artwork-flow__copy { display: block; }
+/* One row is one box: its second line never starts on another edge. */
+:where(.tantalar-artwork-flow__copy > *) { display: flow-root; }
+.tantalar-artwork-flow__copy > [data-below] { clear: inline-start; }

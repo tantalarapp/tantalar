@@ -13,35 +13,23 @@ import { createReadStream, readdirSync, readFileSync, statSync, writeFileSync } 
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { FEED_NAME, readRelease, RELEASE_KEYS } from "../apps/server/src/update-feed.ts";
+import { checkSection, readSections } from "./release-notes.mjs";
 
 const root = resolve(fileURLToPath(import.meta.url), "../..");
 /** This version and the 20 before it. */
 const MAX_VERSIONS = 21;
+/** Installed copies refuse a file above 512 KB, and an open page reads the notes often. */
+const MAX_BYTES = 256 * 1024;
+
+const plain = (text) => text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1 ($2)").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
 
 /** The sections of docs/release-notes.md, without "Unreleased". Each point becomes one line of plain text. */
 export function parseNotes(markdown) {
-  const sections = [];
-  let list = null, open = false;
-  for (const line of markdown.split(/\r?\n/)) {
-    if (line.startsWith("## ")) {
-      const heading = /^## (\d\S*) · (\S.*?)\s*$/.exec(line);
-      if (!heading && line.trim() !== "## Unreleased") throw new Error(`docs/release-notes.md: write "${line}" as "## <version> · <label>".`);
-      list = null;
-      open = Boolean(heading);
-      if (heading && sections.some(section => section.version === heading[1])) throw new Error(`docs/release-notes.md has two sections for ${heading[1]}. Put their points in one.`);
-      if (heading) sections.push({ version: heading[1], label: heading[2], changes: [] });
-    } else if (open && line.startsWith("### ")) {
-      if (line.trim() !== "### Changes") throw new Error(`docs/release-notes.md: the list "${line.slice(4).trim()}" is not known. Use "Changes".`);
-      list = sections.at(-1).changes;
-    } else if (list && line.startsWith("- ")) list.push(line.slice(2).trim());
-    else if (open && line.trim()) {
-      // A point can continue on the next line, with spaces before it. Other text would be lost without a word.
-      if (!/^\s/.test(line) || !list?.length) throw new Error(`docs/release-notes.md: "${line.slice(0, 60)}" is not a point of a list.`);
-      list.push(`${list.pop()} ${line.trim()}`);
-    }
-  }
-  const plain = (text) => text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1 ($2)").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
-  return sections.map(section => ({ ...section, changes: section.changes.map(plain) }));
+  return readSections(markdown).map(({ changes, details, ...section }) => ({
+    ...section,
+    changes: changes.map(plain),
+    ...(details.length ? { details: details.map(({ group, changes: points }) => ({ group, changes: points.map(plain) })) } : {}),
+  }));
 }
 
 /** The notes of `version` first, then the older ones as the file has them. */
@@ -65,10 +53,20 @@ export function signingKey(text, keys = RELEASE_KEYS) {
   return { key, keyId };
 }
 
-/** The text of update.json. It is read back as an installed copy reads it, so a wrong key or a bad value stops here. */
+/**
+ * The text of update.json. It is read back as an installed copy reads it, so a wrong key or a bad value stops here.
+ * When it gets too large, the oldest versions lose their full changelog. Their short notes and the release page stay.
+ */
 export function makeFeed({ release, key, keyId, keys = RELEASE_KEYS }) {
-  const text = JSON.stringify(release);
-  const feed = `${JSON.stringify({ keyId, signature: sign(null, Buffer.from(text), key).toString("base64"), release: text })}\n`;
+  const envelope = (value) => {
+    const text = JSON.stringify(value);
+    return `${JSON.stringify({ keyId, signature: sign(null, Buffer.from(text), key).toString("base64"), release: text })}\n`;
+  };
+  let feed = envelope(release);
+  for (let last = (release.notes?.length ?? 0) - 1; last > 0 && Buffer.byteLength(feed) > MAX_BYTES; last--) {
+    feed = envelope({ ...release, notes: release.notes.map(({ details, ...notes }, index) => details && index < last ? { ...notes, details } : notes) });
+  }
+  if (Buffer.byteLength(feed) > MAX_BYTES) throw new Error(`${FEED_NAME} is larger than ${MAX_BYTES} bytes. Shorten the notes.`);
   readRelease(feed, keys);
   return feed;
 }
@@ -106,7 +104,9 @@ async function main(args) {
   }
   const check = args.includes("--check") && !folder;
   if (!check && !(folder && keyEnv)) throw new Error("Usage: update-feed.mjs <folder> --key-env <NAME> | <folder> --verify | --check [--key-env <NAME>]");
-  const notes = notesFor(readFileSync(join(root, "docs/release-notes.md"), "utf8"), version);
+  const markdown = readFileSync(join(root, "docs/release-notes.md"), "utf8");
+  const notes = notesFor(markdown, version);
+  if (check) checkSection(readSections(markdown).find(section => section.version === version));
   if (keyEnv) {
     const release = { format: 1, version, label, publishedAt: new Date().toISOString(), notes, files: check ? {} : await describeFiles(folder) };
     if (!check && !Object.keys(release.files).length) throw new Error(`${folder} has no downloads.`);

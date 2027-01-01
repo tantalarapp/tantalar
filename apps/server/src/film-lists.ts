@@ -105,6 +105,18 @@ interface SeenRecord {
 
 type SeenMap = Record<string, SeenRecord>;
 
+/** When a film list added this movie, and the name of the list while it exists. */
+export async function filmListAdditions(store: Pick<FilmListsDocumentStore, "get">, movieId: string): Promise<Array<{ at: string; listName?: string }>> {
+  const [seen, lists] = await Promise.all([store.get(FILM_LISTS_OWNER, KEY_SEEN), store.get(FILM_LISTS_OWNER, KEY_LISTS)]);
+  // One film has a record for each of its identities.
+  const added = new Map(Object.values((seen?.doc ?? {}) as SeenMap)
+    .filter(record => record.status === "added" && record.managedMovieId === movieId).map(record => [record.at, record.listId]));
+  return [...added].map(([at, listId]) => {
+    const list = ((lists?.doc ?? []) as FilmListConfig[]).find(entry => entry.id === listId);
+    return { at, ...(list ? { listName: list.name } : {}) };
+  });
+}
+
 export class FilmListValidationError extends Error {
   readonly statusCode = 400;
 }

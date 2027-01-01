@@ -27,6 +27,13 @@ import {
   type DownloadStatus,
   type DownloadState,
   type ProviderSpeedLimit,
+  byQueuePosition,
+  moveInQueue,
+  parseQueueMove,
+  queueOrder,
+  type QueueEntry,
+  type QueueMoveResult,
+  type QueueOrder,
 } from "@tantalar/contracts";
 import {
   MemoryNntpEngine,
@@ -235,7 +242,7 @@ interface ResumeDoc {
 let emitFn: PluginContext["emit"] | null = null;
 let logFn: PluginContext["log"] | null = null;
 /** Cross-capability invoke bridge for the kill-switch gate (null when unmounted). */
-let invokeCtx: Pick<PluginContext, "invoke"> | null = null;
+let invokeCtx: Pick<PluginContext, "invoke" | "releaseRequest"> | null = null;
 const resolvedPasswords = new Map<string, string>();
 let storeGet: ((key: string) => Promise<{ doc: unknown } | null>) | null = null;
 let storePut: ((key: string, doc: unknown) => Promise<void>) | null = null;
@@ -245,6 +252,8 @@ let dispatchScheduled = false;
 let immediateHandle: ReturnType<typeof setImmediate> | null = null;
 /** Set while configureServers replaces the engine; no job step starts then. */
 let reconfiguring = false;
+/** Set while a new queue order is saved. No step starts then, so no download starts by the old order. */
+let savingOrder = false;
 /**
  * One in-flight engine step for each download. Jobs advance independently, so
  * a long PAR2 repair or extraction of one job does not hold back the others.
@@ -926,7 +935,7 @@ async function addJob(rawPayload: unknown): Promise<DownloadStatus> {
 
   assertStorageSafe(0);
   const sourcePath = /^https?:\/\//i.test(req.sourceUrl)
-    ? await cacheReleaseSource(req.sourceUrl, cfg.downloadRoots[0]!, ".nzb", 16 * 1024 * 1024)
+    ? await cacheReleaseSource(req.sourceUrl, cfg.downloadRoots[0]!, ".nzb", 16 * 1024 * 1024, false, invokeCtx?.releaseRequest?.({ indexerId: req.trackerId, url: req.sourceUrl }))
     : req.sourceUrl;
   if (!(isAbsolute(sourcePath) && sourcePath.endsWith(".nzb")))
     throw new DownloadClientError("invalid_request", "sourceUrl must be an absolute .nzb path");
@@ -1338,6 +1347,44 @@ async function retryJob(payload: Record<string, unknown>): Promise<DownloadStatu
   return statusOf(id, result.job);
 }
 
+function inQueueOrder(doc: ResumeDoc): Array<[string, StoredJob]> {
+  return Object.entries(doc.jobs).sort(([idA, a], [idB, b]) =>
+    byQueuePosition({ id: idA, position: a.queuePosition }, { id: idB, position: b.queuePosition }));
+}
+
+/** Which downloads hold a slot and which ones wait for one. */
+function queueEntries(doc: ResumeDoc): QueueEntry[] {
+  return Object.entries(doc.jobs).map(([id, job]) => {
+    const { state, receivedBytes } = statusOf(id, job);
+    const current = boundEngineJob(id, job);
+    // After a restart, a download with saved bytes continues. It does not go back to the waiting ones.
+    const started = state === "downloading" || runningSteps.has(id)
+      || (state === "queued" && (current ? postProcessing(current) : (receivedBytes ?? 0) > 0));
+    return { id, position: job.queuePosition, kind: started ? "started" : state === "queued" ? "waiting" : "other" };
+  });
+}
+
+async function readQueueOrder(): Promise<QueueOrder> {
+  return queueOrder(queueEntries(await loadResume()));
+}
+
+/** Save a new order of the waiting downloads. Downloads that hold a slot stay in front, so none of them stops. */
+async function moveQueued(payload: Record<string, unknown>): Promise<QueueMoveResult> {
+  const move = parseQueueMove(payload);
+  if (!move) throw new DownloadClientError("invalid_request", "a queue move needs a download and one destination");
+  try {
+    return await updateResume((doc) => {
+      const { positions, result } = moveInQueue(queueEntries(doc), move);
+      for (const [id, position] of positions) doc.jobs[id]!.queuePosition = position;
+      savingOrder = result.moved;
+      return result;
+    });
+  } finally {
+    savingOrder = false;
+    scheduleDispatch();
+  }
+}
+
 /** True when the engine job has all its segments and only verification, repair or extraction remains. */
 function postProcessing(current: EngineJob): boolean {
   return current.segmentsDone >= current.segmentsTotal;
@@ -1363,7 +1410,7 @@ function selectSteps(doc: ResumeDoc, checkSpace: boolean): Array<[string, Stored
   let downloads = runningSteps.size - postprocessing;
   const devices: DeviceCache = new Map();
   const selected: Array<[string, StoredJob]> = [];
-  const ordered = Object.entries(doc.jobs).sort(([, a], [, b]) => a.queuePosition - b.queuePosition);
+  const ordered = inQueueOrder(doc);
   for (const [downloadId, job] of ordered) {
     if (job.failedReason || runningSteps.has(downloadId)) continue;
     const current = boundEngineJob(downloadId, job);
@@ -1442,7 +1489,7 @@ async function dispatchSteps(autoChain = false): Promise<Promise<void>[]> {
   assertNntpReady();
   // A control may have reordered or removed jobs during the VPN check.
   const current = await loadResume();
-  if (reconfiguring) return [];
+  if (reconfiguring || savingOrder) return [];
   return selectSteps(current, true).map(([downloadId, job]) => startStep(downloadId, job.jobId, autoChain));
 }
 
@@ -1662,10 +1709,7 @@ async function prepareRecovery(generation: number, targetEngine: NntpEngine): Pr
         }
       }
       const list: string[] = [];
-      const ordered = Object.entries(doc.jobs).sort(
-        ([idA, a], [idB, b]) => a.queuePosition - b.queuePosition || idA.localeCompare(idB),
-      );
-      for (const [downloadId, job] of ordered) {
+      for (const [downloadId, job] of inQueueOrder(doc)) {
         if (job.ownershipConflict) continue;
         if (boundEngineJob(downloadId, job)) continue;
         // Drop stale previous-process engine ids before releasing the lock so a
@@ -2038,6 +2082,7 @@ const plugin: PluginDefinition = definePlugin({
     subscriptions: [],
     entry: { command: "node dist/plugin.js" },
   }),
+  reportsReleaseRequests: true,
 
   async mount(ctx: PluginContext) {
     const myMount = ++mountGeneration;
@@ -2169,6 +2214,10 @@ const plugin: PluginDefinition = definePlugin({
           return unpackJob(payload);
         case "queue-position":
           return setQueuePosition(payload);
+        case "queue-order":
+          return readQueueOrder();
+        case "queue-move":
+          return moveQueued(payload);
         case "configuration-status":
           return configurationStatus();
         case "test-server":

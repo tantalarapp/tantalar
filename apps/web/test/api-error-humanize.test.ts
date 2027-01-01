@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { humanizeApiError } from "../src/api";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api, humanizeApiError } from "../src/api";
+import { formatUpcomingTime } from "../src/date";
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("humanizeApiError", () => {
   it("strips known machine-code prefixes and sentence-cases the human message", () => {
@@ -29,4 +32,13 @@ describe("humanizeApiError", () => {
       message: "Warning: check port 80",
     });
   });
+});
+
+it("adds the time of the next try in the clock of the reader", async () => {
+  const retryAt = new Date(Date.now() + 90 * 60_000).toISOString();
+  const refuse = (body: object) => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status: 409 })));
+  refuse({ error: "The grab limit of Example Index is reached.", retryAt });
+  await expect(api.indexers()).rejects.toThrow(`The grab limit of Example Index is reached. You can try again from ${formatUpcomingTime(retryAt)}.`);
+  refuse({ error: "The grab limit of Example Index is reached.", retryAt: "soon" });
+  await expect(api.indexers()).rejects.toThrow(/reached\.$/);
 });

@@ -28,7 +28,6 @@ import {
   IconLink,
   IconChevronDown,
   IconChevronRight,
-  IconMinus,
   IconPerson2,
   IconPuzzlepieceExtension,
   IconSquareGrid2x2,
@@ -196,7 +195,6 @@ export function ControlNavigation({
   area,
   child,
   collapsed = false,
-  mobile = false,
   activity,
   onNavigate,
 }: {
@@ -204,7 +202,6 @@ export function ControlNavigation({
   readonly area?: ControlArea;
   readonly child?: ControlChild;
   readonly collapsed?: boolean;
-  readonly mobile?: boolean;
   /** Running work from the header indicator's cache. Absent means idle. */
   readonly activity?: NavActivity;
   /** `issue` names the issue behind the badge, so the page opens at it. */
@@ -336,20 +333,20 @@ export function ControlNavigation({
                   const nestedCounts = navActivityCounts(activity, item.value, nested.value);
                   const nestedActive = hasActivity(nestedCounts);
                   return (
-                  <NavLink
-                    key={nested.value}
-                    component="button"
-                    className="tantalar-nav-link tantalar-nav-link--child"
-                    data-testid={`control-nav-${item.value}-${nested.value}`}
-                    data-activity={nestedActive || undefined}
-                    title={nestedActive ? `${nested.label}, ${navActivityWords(nestedCounts)}` : undefined}
-                    label={<NavLabel label={nested.label} counts={nestedCounts} />}
-                    rightSection={nestedActive ? <NavActivityMarks counts={nestedCounts} /> : undefined}
-                    leftSection={mobile ? undefined : <IconMinus className="tantalar-nav-icon" fill="currentColor" aria-hidden="true" />}
-                    active={area === item.value && (child ?? defaultControlChild(area)) === nested.value}
-                    aria-current={area === item.value && (child ?? defaultControlChild(area)) === nested.value ? "page" : undefined}
-                    onClick={() => open(item.value, nested.value, nestedCounts)}
-                  />
+                    <div className="tantalar-nav-branch" key={nested.value}>
+                      <NavLink
+                        component="button"
+                        className="tantalar-nav-link tantalar-nav-link--child"
+                        data-testid={`control-nav-${item.value}-${nested.value}`}
+                        data-activity={nestedActive || undefined}
+                        title={nestedActive ? `${nested.label}, ${navActivityWords(nestedCounts)}` : undefined}
+                        label={<NavLabel label={nested.label} counts={nestedCounts} />}
+                        rightSection={nestedActive ? <NavActivityMarks counts={nestedCounts} /> : undefined}
+                        active={area === item.value && (child ?? defaultControlChild(area)) === nested.value}
+                        aria-current={area === item.value && (child ?? defaultControlChild(area)) === nested.value ? "page" : undefined}
+                        onClick={() => open(item.value, nested.value, nestedCounts)}
+                      />
+                    </div>
                   );
                 })}
               </div>

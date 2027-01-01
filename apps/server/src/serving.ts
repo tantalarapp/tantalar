@@ -1460,7 +1460,7 @@ export function registerServingRoutes(app: FastifyInstance, deps: ServingDeps): 
     return guard(async () => {
       const sessionId = request.params.sessionId;
       const result = await deps.invoke("session-touch", {
-        sessionId, positionMs: body.positionMs, durationMs: body.durationMs,
+        sessionId, positionMs: body.positionMs, durationMs: body.durationMs, paused: body.paused,
       });
       if (typeof state.browserSession === "string") airplayGrants.touch(sessionId, state.browserSession);
       const serverLoad = deps.systemLoad?.();

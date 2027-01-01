@@ -506,22 +506,17 @@ export function FilmListsView() {
         </section>
       ) : null}
 
-      <section className="tantalar-film-lists__panel" aria-labelledby="film-lists-followed-heading">
-        <div className="tantalar-film-lists__panel-head">
-          <h2 id="film-lists-followed-heading">Followed lists</h2>
-          {lists.length > 0 ? (
+      {lists.length === 0 ? (
+        <p className="tantalar-film-lists__guidance">Follow IMDb or Trakt lists and RSS feeds. Preview films before adding them automatically.</p>
+      ) : (
+        <section className="tantalar-film-lists__panel" aria-labelledby="film-lists-followed-heading">
+          <div className="tantalar-film-lists__panel-head">
+            <h2 id="film-lists-followed-heading">Followed lists</h2>
             <span className="tantalar-film-lists__panel-count">
               {lists.length} {lists.length === 1 ? "list" : "lists"}
             </span>
-          ) : null}
-        </div>
-
-        {lists.length === 0 ? (
-          <div className="tantalar-film-lists__empty">
-            <p>Follow IMDb lists, Trakt charts or public lists, and RSS feeds. Preview matches and filter by rating, votes, year, or runtime before enabling automatic additions.</p>
-            <Button className="tantalar-film-lists__primary-btn" leftSection={<IconPlus {...ICON} />} onClick={openCreate}>Add film list</Button>
           </div>
-        ) : (
+
           <ul className="tantalar-film-lists__rows" aria-label="Followed film lists">
             {lists.map((config) => {
               const filterSummary = describeFilters(config);
@@ -593,8 +588,8 @@ export function FilmListsView() {
               );
             })}
           </ul>
-        )}
-      </section>
+        </section>
+      )}
 
       {recentRuns.length > 0 ? (
         <section className="tantalar-film-lists__panel" aria-labelledby="film-lists-runs-heading">

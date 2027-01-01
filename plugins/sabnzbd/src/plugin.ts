@@ -13,7 +13,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cacheReleaseSource, runPlugin, definePlugin, type PluginDefinition } from "@tantalar/plugin-sdk";
+import { cacheReleaseSource, runPlugin, definePlugin, type PluginContext, type PluginDefinition } from "@tantalar/plugin-sdk";
 import {
   PROTOCOL_VERSION,
   validateManifest,
@@ -71,6 +71,7 @@ function sabApi(cfg: Record<string, unknown>): SabApi {
 }
 
 let api: SabApi | null = null;
+let releaseRequest: PluginContext["releaseRequest"];
 let emitFn: ((type: string, payload: Record<string, unknown>, opts?: { correlationId?: string }) => Promise<void>) | null =
   null;
 /** Tracks already-reported failure states keyed by SABnzbd mark to avoid duplicate DownloadFailed events. */
@@ -195,7 +196,7 @@ async function add(req: DownloadRequest): Promise<DownloadStatus> {
   // Read the NZB file here: SABnzbd may not reach the indexer, and it gives no reason when a link fails.
   const directory = mkdtempSync(join(tmpdir(), "tantalar-sabnzbd-"));
   let nzb: Uint8Array;
-  try { nzb = readFileSync(await cacheReleaseSource(req.sourceUrl, directory, ".nzb", MAX_NZB_BYTES)); }
+  try { nzb = readFileSync(await cacheReleaseSource(req.sourceUrl, directory, ".nzb", MAX_NZB_BYTES, false, releaseRequest?.({ indexerId: req.trackerId, url: req.sourceUrl }))); }
   finally { rmSync(directory, { recursive: true, force: true }); }
   const mark = `tantalar-${randomUUID().slice(0, 8)}`;
   // In a name, SABnzbd reads the text after "/", after "password=" and in "{{ }}" as a password.
@@ -257,7 +258,9 @@ async function completedFiles(payload: Record<string, unknown>): Promise<{ files
 
 const plugin: PluginDefinition = definePlugin({
   manifest,
+  reportsReleaseRequests: true,
   mount(ctx) {
+    releaseRequest = ctx.releaseRequest;
     api = sabApi(ctx.config);
     emitFn = async (type, payload, opts) => {
       await ctx.emit(type, payload, opts);
@@ -266,6 +269,7 @@ const plugin: PluginDefinition = definePlugin({
     ctx.log("warn", "SABnzbd is experimental. It imports a finished download only when Tantalar sees the files at the same path as SABnzbd and that folder is in sourceRoots of the library plugin. Use Native Usenet if you are not sure.");
   },
   unmount(ctx) {
+    releaseRequest = undefined;
     api = null;
     emitFn = null;
     reportedFailures.clear();

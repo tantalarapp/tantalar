@@ -39,10 +39,10 @@ describe("Jellyfin connection panel", () => {
     expect(screen.getByTestId("jellyfin-address").textContent).toBe("http://192.168.1.20:8096");
     expect(screen.getByRole("button", { name: "Copy server address" })).toBeTruthy();
     // Technical facts stay out of the first view.
-    const details = screen.getByRole("button", { name: "View technical details" });
-    expect(screen.getByText("4f1c2b0a9d8e4c7b8a6f5e4d3c2b1a09").closest("dl")?.hidden).toBe(true);
+    const details = screen.getByRole("button", { name: "Technical details" });
+    expect(screen.getByText("4f1c2b0a9d8e4c7b8a6f5e4d3c2b1a09").closest("[hidden]")).toBeTruthy();
     fireEvent.click(details);
-    expect(screen.getByText("4f1c2b0a9d8e4c7b8a6f5e4d3c2b1a09").closest("dl")?.hidden).toBe(false);
+    expect(screen.getByText("4f1c2b0a9d8e4c7b8a6f5e4d3c2b1a09").closest("[hidden]")).toBeNull();
   });
 
   it("corrects the shown address when Docker uses another port", async () => {
@@ -193,12 +193,12 @@ describe("Jellyfin remote playback panel", () => {
     expect(screen.getByText("Local address")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Copy local address" })).toBeTruthy();
     // Troubleshooting stays out of the first view and opens from the keyboard-reachable button.
-    const help = within(panel).getByRole("button", { name: "Show troubleshooting" });
+    const help = within(panel).getByRole("button", { name: "Troubleshooting" });
     expect(help.getAttribute("aria-expanded")).toBe("false");
-    expect(document.getElementById("jellyfin-remote-help")?.hidden).toBe(true);
+    expect(within(panel).getByText("Listener off").closest("[hidden]")).toBeTruthy();
     fireEvent.click(help);
-    expect(within(panel).getByRole("button", { name: "Hide troubleshooting" }).getAttribute("aria-expanded")).toBe("true");
-    expect(document.getElementById("jellyfin-remote-help")?.hidden).toBe(false);
+    expect(within(panel).getByRole("button", { name: "Troubleshooting" }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(panel).getByText("Listener off").closest("[hidden]")).toBeNull();
     for (const problem of ["Listener off", "No proxy requests", "Certificate error", "Network access denied"]) {
       expect(within(panel).getAllByText(problem).length).toBeGreaterThan(0);
     }

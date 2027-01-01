@@ -11,13 +11,22 @@ export interface CollectionIndex {
   readonly initials: Record<string, number>;
 }
 
+export interface CollectionOptions {
+  readonly index?: boolean;
+  /** Fields that a search does not match. */
+  readonly filterOnly?: readonly string[];
+  readonly fuzzy?: boolean;
+  /** Fields whose rows without a value come last in both directions of a sort. */
+  readonly unknownLast?: readonly string[];
+}
+
 /**
  * Bound collection responses after provider authorization and enrichment.
  * With `index`, rows without a sort are in title order and the response also
  * names the offset of each initial, so a client can jump inside the full
  * result without filtering it.
  */
-export function collectionPage<T>(items: readonly T[], query: Record<string, unknown>, fields: Record<string, (item: T) => unknown>, options: { index?: boolean; filterOnly?: readonly string[]; fuzzy?: boolean } = {}): OrderedCollection<T> {
+export function collectionPage<T>(items: readonly T[], query: Record<string, unknown>, fields: Record<string, (item: T) => unknown>, options: CollectionOptions = {}): OrderedCollection<T> {
   return pageOf(orderCollection(items, query, fields, options), query);
 }
 
@@ -66,7 +75,7 @@ export function searchMatcher(search: unknown): (value: unknown) => boolean {
  * The complete filtered and sorted result, before paging. A search does not match the fields of `filterOnly`.
  * `sort=relevance` puts the closest titles first, then the rows that another field matched.
  */
-export function orderCollection<T>(items: readonly T[], query: Record<string, unknown>, fields: Record<string, (item: T) => unknown>, options: { index?: boolean; filterOnly?: readonly string[]; fuzzy?: boolean } = {}): OrderedCollection<T> {
+export function orderCollection<T>(items: readonly T[], query: Record<string, unknown>, fields: Record<string, (item: T) => unknown>, options: CollectionOptions = {}): OrderedCollection<T> {
   const text = (value: unknown) => value == null ? "" : String(value).toLocaleLowerCase();
   const search = text(query.search).trim();
   const matches = searchMatcher(search);
@@ -112,6 +121,7 @@ export function orderCollection<T>(items: readonly T[], query: Record<string, un
   const sort = sortId ? fields[sortId] : undefined;
   if (sort) {
     const desc = query.desc === "true";
+    const unknownLast = options.unknownLast?.includes(sortId!);
     // Schwartzian transform: extract and normalize sort keys once per item instead of O(N log N) times.
     const keyed = filtered.map((item) => {
       const raw = sort(item);
@@ -119,6 +129,7 @@ export function orderCollection<T>(items: readonly T[], query: Record<string, un
       return { item, isNum, num: isNum ? raw : 0, str: isNum && Number.isFinite(raw) ? String(raw) : text(raw) };
     });
     keyed.sort((a, b) => {
+      if (unknownLast && (a.str === "" || b.str === "")) return Number(a.str === "") - Number(b.str === "");
       const cmp = a.isNum && b.isNum ? a.num - b.num : numericCollator.compare(a.str, b.str);
       return desc ? -cmp : cmp;
     });

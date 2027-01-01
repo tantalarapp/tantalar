@@ -1,7 +1,7 @@
 .release-page { width: min(100%, 72rem); min-width: 0; margin-inline: auto; }
-.media-back { color: var(--tantalar-color-text-dimmed); font-size: 0.8rem; text-decoration: none; width: fit-content; }
-.media-back:hover { color: var(--tantalar-color-text); text-decoration: underline; }
-.release-heading { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: 1.25rem; align-items: start; max-width: 54rem; }
+.managed-back.mantine-Button-root { justify-self: start; align-self: flex-start; }
+.release-heading { --artwork-gap: 1.25rem; max-width: 54rem; }
+.release-heading > .tantalar-movie-artwork { width: 7rem; }
 .release-heading h1 { font-size: 1.65rem; letter-spacing: -0.025em; overflow-wrap: anywhere; }
 .release-heading img { width: 100%; height: auto; }
 .release-search-controls > :first-child { flex: 1; min-width: 14rem; }
@@ -65,7 +65,6 @@
 .local-file-row { border-top: 1px solid var(--tantalar-color-border); padding-block: 0.8rem; }
 .local-file-path { overflow-wrap: anywhere; font-size: 0.8rem; color: var(--tantalar-color-text-dimmed); }
 .local-file-identify { max-width: 48rem; }
-.local-file-identify__details { flex: 1; min-width: 0; }
 .local-file-identify__search { flex: 1 1 16rem; }
 .local-file-identify__error { color: var(--tantalar-color-danger); }
 .local-file-identify__conflict {
@@ -90,12 +89,12 @@
   .local-file-identify__files > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
 @media (max-width: 40em) {
-  .release-heading { grid-template-columns: 4.5rem minmax(0, 1fr); gap: 0.75rem; }
+  .release-heading { --artwork-gap: 0.75rem; }
+  .release-heading > .tantalar-movie-artwork { width: 4.5rem; }
   .release-heading h1 { font-size: 1.35rem; }
   .release-row { gap: 0.75rem; }
 }
 
-.release-heading__copy { min-width: 0; }
 .release-heading__facts { font-variant-numeric: tabular-nums; }
 .release-heading__tags { display: flex; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit, 4px) * 2); margin-top: calc(var(--tantalar-space-unit, 4px) * 3); }
 .release-heading__tags:empty { display: none; }
@@ -110,10 +109,9 @@
   background: var(--tantalar-color-surface, #171920); font-size: 0.875rem;
 }
 .release-current__state { color: var(--tantalar-color-text-dimmed, #a3a8b3); }
-.release-current__action, .release-current__details > .tantalar-disclosure__toggle { margin-inline-start: auto; }
-/* The toggle stays in the summary line; its content takes the full width below. */
-.release-current__details { display: contents; }
-.release-current__details > .tantalar-disclosure__content { flex-basis: 100%; min-width: 0; }
+.release-current__action { margin-inline-start: auto; }
+/* The expandable row takes its own line under the summary and the action. */
+.release-current__details { flex: 1 0 100%; }
 /* One set of columns for all rows, so the file names start on one line whatever tags a file has. */
 .release-current__files { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 3); margin: 0; padding: 0; list-style: none; }
 .release-current__files li {

@@ -242,10 +242,32 @@ it("inspects days with the pointer, a tap, a drag and the keyboard, and shows ea
   expect(screen.queryAllByTestId("usage-chart-bar")).toHaveLength(0);
   expect(live.getAttribute("aria-valuetext")).toMatch(/: 3\.0 MB\/s, download disk used unavailable$/);
   expect(screen.queryByRole("combobox", { name: "Provider" })).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Show table" }));
-  const samples = within(screen.getByRole("region", { name: "Speed samples" })).getAllByRole("row");
-  expect(samples).toHaveLength(2);
-  expect(samples[1]!.textContent).toContain("3.0 MB/s");
+});
+
+it("has a table and its toggle only in the day views, and keeps an open table open after Live", async () => {
+  vi.spyOn(api, "downloadSpeed").mockResolvedValue(answer([sample(0, 3 * 1_048_576, { kind: "usenet", usedBytes: GB, totalBytes: 4 * GB })]));
+  vi.spyOn(api, "downloadUsage").mockResolvedValue(usage);
+  mount();
+  await userEvent.click(await screen.findByRole("button", { name: "Show table" }));
+  expect(await screen.findByRole("table")).toBeTruthy();
+  const note = screen.getByText(/server time zone/);
+
+  await userEvent.click(screen.getByRole("radio", { name: "Live" }));
+  expect(await screen.findByRole("slider", { name: "Download speed and Usenet disk used, last 5 minutes" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /table/ })).toBeNull();
+  // Its space stays, so the period control does not move.
+  expect(screen.getByText("Hide table").closest("button")?.style.visibility).toBe("hidden");
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(note.closest("[hidden]")).toBeTruthy();
+  expect(screen.queryByText(/samples that the server takes|download folder/)).toBeNull();
+  expect(screen.getByTestId("download-speed").textContent).toBe("3.0 MB/s");
+  expect(screen.getByTestId("download-disk").textContent).toBe("25.0% of 4.0 GB");
+
+  for (const period of ["7 days", "30 days"]) {
+    await userEvent.click(screen.getByRole("radio", { name: period }));
+    expect(screen.getByRole("button", { name: "Hide table" }).getAttribute("aria-expanded")).toBe("true");
+    expect(await screen.findByRole("table")).toBeTruthy();
+  }
 });
 
 it.each([true, false])("distinguishes idle measurements from unmeasured clients (measuring %s)", async measuring => {
@@ -271,7 +293,7 @@ it("keeps only a measured download disk with each sample and gives its used shar
   expect(usedPercent(null)).toBeNull();
 });
 
-it("draws the Usenet download disk as a second line on a 0 to 100% scale, with gaps, a live figure and table columns", async () => {
+it("draws the Usenet download disk as a second line on a 0 to 100% scale, with gaps and a live figure", async () => {
   const TB = 1_024 * GB;
   const answers = [
     sample(0, 2 * 1_048_576, { kind: "usenet", usedBytes: 2.5 * TB, totalBytes: 4 * TB }),
@@ -307,18 +329,6 @@ it("draws the Usenet download disk as a second line on a 0 to 100% scale, with g
   expect(within(screen.getByTestId("usage-chart-secondary")).getByText("63.5%")).toBeTruthy();
   await userEvent.keyboard("{End}");
   expect(chart.getAttribute("aria-valuetext")).toMatch(/: 1\.0 MB\/s, Usenet disk used unavailable$/);
-
-  await userEvent.click(screen.getByRole("button", { name: "Show table" }));
-  const table = within(screen.getByRole("region", { name: "Speed samples" }));
-  expect(table.getAllByRole("columnheader").map(cell => cell.textContent)).toEqual(["Time", "Speed", "Usenet disk used"]);
-  const rows = table.getAllByRole("row").slice(1).map(row => [...row.querySelectorAll("td")].map(cell => cell.textContent));
-  expect(rows).toEqual([
-    ["1.0 MB/s", "Unavailable"],
-    ["Unavailable", "63.5% of 4.0 TB"],
-    ["3.0 MB/s", "63.0% of 4.0 TB"],
-    ["2.0 MB/s", "62.5% of 4.0 TB"],
-  ]);
-  expect(screen.getByText(/first configured Usenet download folder/)).toBeTruthy();
 }, 20_000);
 
 it("fills the time of a hidden tab, a failed poll and another page with the samples of the server", async () => {

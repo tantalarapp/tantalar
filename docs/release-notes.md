@@ -3,7 +3,107 @@
 Control → System → Updates shows these notes to people who have an older version. `scripts/update-feed.mjs` copies them into the release, so keep this form:
 
 - One section for each version, newest first. `pnpm version:set` gives the section "Unreleased" its version.
-- One list in each section: "Changes". At most 6 points, only what a person notices. Each point is one short line of plain text and starts with its topic and a colon.
+- "Changes" comes first. At most 6 points, only what a person notices first. Each point is one short line of plain text and starts with its topic and a colon.
+- "Full changelog" comes below it, with every change that a person can notice, also the small ones. Each group is a heading such as "#### Downloads". Each point has the same form as above, and its topic is there one time in its group. Write it for a person who uses Tantalar: no links, names of people, addresses, file paths or commit IDs. Each place shows it closed. A version without it is older than this list.
+
+## 0.1.1-alpha.20270101.1850 · 0.1.1 alpha.20270101.1850
+
+### Changes
+
+- Managed titles: Filter by missing files, sort by date added or completeness, and return to your place in the list.
+- Series: See each episode with its files in one section, and choose whether automatic searches include specials.
+- History: See when a title was added, by whom, and what changed since.
+- Indexers: See why an indexer waits, until when, and what you can do about it.
+- Automatic searches: Titles share the allowed requests more fairly, and repeated empty searches wait longer.
+- Phones: Control shows its search field and the installed version, with larger touch targets.
+
+### Full changelog
+
+#### Managed titles
+
+- Missing filter: Show only titles with missing files or episodes, missing specials, or nothing missing.
+- Sort orders: Sort by date added, number of missing files, or percentage complete.
+- Missing column: The table and cards show Yes or No as a tag. Neither tag appears when Tantalar cannot tell. Specials have a separate filter.
+- Back to list: Return to the same place in the list, with its filters, after you open a title or its quick panel.
+- Unsaved edits: Back to list asks before you discard changes to a title.
+- History: A title page shows when and how the title was added, then its downloads, files and changed settings.
+- Episodes and files: A series lists the files of each episode in one section. Files of unlisted episodes keep their own row.
+- Tags on tiles: The Genres and Tags labels start separate rows. The button for extra genres stays beside the last visible genre. Open the rest in place.
+- Unknown facts: The title page leaves out facts that are not known.
+- Column order: Moving a table column saves its new place correctly.
+
+#### Automatic searches
+
+- New uploads: One check of recent uploads can find releases for several monitored titles. Each title keeps its quality and episode rules.
+- Scheduled searches: Each run can check up to 100 missing items or up to 100 files for upgrades. A series of failures stops further attempts for that type of title.
+- Indexer replies: Tantalar follows the waiting time from an indexer that asks it to try later. Other indexers can continue.
+- Request limits: Tantalar removes its default quotas. If your account has the same limit as an old default (20 per hour or 400 per day), enter it under Account limits after the upgrade. Other saved limits stay in place. Checks for new uploads no longer keep a fixed share of requests. You can turn these checks off.
+- Catch-up: After an interruption, checks read a limited number of pages. Searches for individual titles still cover older releases and unsupported indexers.
+- Retry: A later check can retry an upload even when newer uploads have already been checked. Checks stop at the age limit.
+- Upload activity: See the last check, matches and downloads. A warning tells you when a check missed part of the list.
+
+- Specials: Automatic searches skip specials unless you turn them on for a series. You can still search for them yourself.
+- Shared requests: Series and movies take turns, so one long series cannot use every request.
+- New arrivals: Newly wanted titles come first, also after a pause or a restart.
+- Repeated searches: The wait doubles after each search that finds nothing suitable, up to 7 days.
+- Waiting titles: Titles that still wait no longer hide titles further down that can be searched.
+- Second page: Tantalar reads a second page of results when a full page has no match, the indexer offers more results and the limit permits another request.
+- Overlapping searches: Two searches for the same title at the same time share one request. A search counts as answered when one indexer answers, even if another is paused.
+
+#### Indexers
+
+- Account limits: Set separate limits and time periods for searches and grabs. A grab requests an NZB or torrent file.
+- Grab count: See how many grabs Tantalar recorded and when you can try again. Other apps can use the same account without telling Tantalar.
+- Pauses: If an indexer refuses a download request, the release can wait. Activity shows when both searches and downloads must wait.
+- Automatic requests: When an indexer reaches its grab limit, automatic searches can still use other indexers.
+- Pause reason: The table and cards distinguish an indexer refusal from a pause at an account limit you entered. They show when requests can resume.
+- Activity: A new view lists what each indexer did, and whether you can still search by hand.
+- Help: A button beside the request status explains the cause, the used requests and the next step.
+- Guide link: Save a link to the guide of an indexer. Tantalar rejects links with the saved key or a recognised key field.
+- Connection test: The status refreshes after a test, and a failed redirect is named as the cause.
+- Closed forms: The result of a connection test disappears when you close the form.
+- Long addresses: A long address stays inside its card.
+
+#### Downloads
+
+- Queue order: Queue replaces Priority at the start of the table. Sort by start order, then drag anywhere in a waiting download’s Queue cell to move it within the same built-in engine.
+- Move controls: Change the order by touch, arrow keys or menu. Active transfers and imports continue.
+- Drag movement: The download follows your finger as other rows move aside. Progress updates keep the row in place. Reduced motion turns off the slides.
+- Other clients: The queue tells you when another download client controls the order.
+- Small tiles: Episode numbers wrap below the title. Wider table spacing leaves room for the Retry button.
+- Codec column: Filter by video codec beside the title. The episode number stays with the title. Cards show the codec once.
+- Live chart: The table of live readings is gone. Read the same values on the chart by pointer, touch or keyboard.
+
+#### Film lists
+
+- Add button: The page has one Add film list button, and plain guidance when you follow no list.
+
+#### Media
+
+- Episode list: Codec badges no longer appear beside each episode.
+
+#### Playback
+
+- Graphics card chart: The chart shows the last minute as soon as you open the page. A missing reading stays a gap.
+- File conversion details: Open FFmpeg details with the arrow. Long encoder names wrap on phones. Alternate rows have a light tint instead of dividing lines.
+
+#### Navigation and phones
+
+- Expandable sections: Press anywhere on the heading row to open or close it. The arrow turns and the label stays the same.
+- Detail rows: Read-only settings use alternate backgrounds. Plugin details line up with the heading.
+- Reduced motion: Health buttons follow the motion setting of your device.
+- Paused playback: Activity shows Paused when the player reports a pause. The web player sends this with its regular position update.
+- Sidebar groups: Lines connect each open group to its pages. The pointer also shows which page you can select in light mode.
+- Running now: An icon and a label above each title identify the activity. Playback uses cyan and downloads use lime.
+- Progress: The activity panel names each download stage and shows a bar when the amount complete is known.
+- Control header: Phones show the search field and a short form of the installed version.
+- Control sidebar: The links start directly below the logo. The button that collapses the sidebar is below them.
+- Card width: The title stays beside the artwork. Rows below it use the full card width, including download progress, actions and details.
+- Touch targets: Buttons, filters and links in Control are easier to tap and no longer overlap.
+
+#### Updates
+
+- Full changelog: Each release lists every change below its short notes, closed until you open it.
 
 ## 0.1.1-alpha.20261231.1693 · 0.1.1 alpha.20261231.1693
 

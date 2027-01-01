@@ -11,8 +11,9 @@
 .tantalar-extension-id { color: var(--tantalar-color-text-dimmed, #a3a8b3); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem; font-weight: 400; overflow-wrap: anywhere; }
 .tantalar-extension-trust > span { color: var(--tantalar-color-text-dimmed, #a3a8b3); }
 .tantalar-extension-trust > span::before { content: " · "; }
-.tantalar-extension-details .tantalar-settings-row { grid-template-columns: minmax(6rem, 8rem) minmax(0, 1fr); padding-inline: 0; }
-.tantalar-extension-details .tantalar-settings-row:first-child { border-top: 0; }
+.tantalar-extension-details .tantalar-settings-row { grid-template-columns: minmax(6rem, 8rem) minmax(0, 1fr); padding-inline: 8px; border-radius: calc(var(--tantalar-radius-md, 8px) / 2); }
+/* The fill goes past the text, so that the labels stay on the same edge as the title. */
+.tantalar-settings-rows.tantalar-extension-details { margin-inline: -8px; }
 /* Table rows hold two lines (name and ID); keep cells top-aligned and let the name wrap. */
 [data-testid="plugins-grid"] td { vertical-align: top; }
 [data-testid="plugins-grid"] td:first-child { white-space: normal; }

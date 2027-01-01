@@ -3,41 +3,56 @@
 .tantalar-availability > [data-missing] { color: color-mix(in srgb, var(--tantalar-color-warning) 80%, var(--tantalar-color-text)); font-weight: 600; }
 :root[data-mantine-color-scheme="light"] .tantalar-availability > [data-missing] { color: color-mix(in srgb, var(--tantalar-color-warning) 55%, var(--tantalar-color-text)); }
 
+/* The Missing tag and the file count share one line. It keeps the height of a tag, so a title without the tag lines up with the others. */
+.tantalar-explorer .tantalar-explorer__status { align-items: center; line-height: 22px; }
+.tantalar-missing { display: inline-flex; align-items: center; gap: calc(var(--tantalar-space-unit) * 1.5); }
+/* It is no filter, so it needs no extra height for touch. */
+.tantalar-explorer .tantalar-missing > .tantalar-metadata-tag { padding-block: 0; }
+/* A small tile is too narrow for both, so the file count is under the tag in each of them, and a title without the tag keeps the space. */
+.tantalar-explorer[data-view="small"] .tantalar-explorer__status { flex-direction: column; align-items: flex-start; }
+.tantalar-explorer[data-view="small"] .tantalar-explorer__status > :not(:last-child)::after { content: none; }
+.tantalar-explorer[data-view="small"]:has(.tantalar-explorer__status > :nth-child(2)) .tantalar-explorer__status { min-height: 44px; }
+
+/* The tags already supply the gap. A second gap under the poster would indent the next row. */
+.tantalar-explorer[data-view="columns"] .tantalar-explorer__body > .tantalar-explorer__artwork { margin-block-end: 0; }
+
 /* Genres and tags are quieter than the tags of the files. */
-.tantalar-explorer__tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
-.tantalar-explorer__tags > span { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
-.tantalar-explorer__tags .tantalar-explorer__label { margin-inline-end: 4px; font-size: 0.75rem; }
+/* The genres and the tags each start a row. A label stays with the first tag, and the button for the rest with the last one. */
+.tantalar-explorer__tags { display: grid; gap: 8px; min-width: 0; }
+.tantalar-explorer__tags > span { display: block; min-width: 0; }
+.tantalar-file-tags__pair { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.tantalar-file-tags__pair > .tantalar-explorer__label { flex: none; min-inline-size: 2.75rem; margin-inline-end: 2px; font-size: 0.75rem; }
 .tantalar-explorer__tags :is(.tantalar-metadata-tag, .tantalar-explorer__label-button) { --tag-hue: var(--tag-dimmed); font-weight: 500; }
 
 /*
- * The compact list: poster, facts and actions. The last text row takes the space that is left beside
- * the poster, so a title with few facts keeps its lines together at the top.
+ * The compact list: poster, facts and actions. Each line of tags beside the poster is as wide as the space there,
+ * and each line below the poster is as wide as the card.
  */
-.tantalar-explorer[data-list="compact"] .tantalar-explorer__items { container-type: inline-size; }
-.tantalar-explorer[data-list="compact"] .tantalar-explorer__item {
-  display: grid; align-items: start;
-  grid-template-columns: 5rem minmax(0, 1fr) auto; grid-template-rows: repeat(5, auto) 1fr;
-  gap: 0 calc(var(--tantalar-space-unit) * 4);
-}
-.tantalar-explorer[data-list="compact"] .tantalar-explorer__artwork { grid-area: 1 / 1 / -1 / auto; width: 100%; }
-.tantalar-explorer[data-view="list"][data-list="compact"] .tantalar-explorer__fields { display: contents; }
-.tantalar-explorer[data-list="compact"] .tantalar-explorer__fields > * { grid-column: 2; margin-top: 6px; }
-.tantalar-explorer[data-list="compact"] .tantalar-explorer__field[data-primary] { margin-top: 0; font-size: 1.0625rem; line-height: 1.35; }
-.tantalar-explorer[data-list="compact"] .tantalar-explorer__status { margin-top: 2px; }
-.tantalar-explorer[data-list="compact"] .tantalar-explorer__basics { container-type: normal; gap: 4px; margin-top: 8px; }
-.tantalar-explorer[data-list="compact"] .tantalar-explorer__basics > [data-labelled] { display: flex; flex: 0 1 auto; align-items: center; gap: 8px; }
-/* The tags of the files and the target fill each line before the next one starts. */
-.tantalar-explorer[data-list="compact"] .tantalar-explorer__basics :is([data-labelled="Files"], [data-labelled="Files"] :is(.tantalar-explorer__group, .tantalar-explorer__group > div, .tantalar-file-tags)) { display: contents; }
+.tantalar-explorer[data-list="compact"] .tantalar-explorer__artwork { width: 5rem; }
+.tantalar-explorer[data-list="compact"] .tantalar-explorer__body { --artwork-gap: calc(var(--tantalar-space-unit) * 4); }
+.tantalar-explorer[data-list="compact"] .tantalar-explorer__field[data-primary] { font-size: 1.0625rem; line-height: 1.35; }
+.tantalar-explorer[data-list="compact"] .tantalar-explorer__fields > .tantalar-explorer__facts { margin-top: 0; }
+.tantalar-explorer[data-list="compact"] .tantalar-explorer__fields > .tantalar-explorer__status { margin-top: 2px; }
+.tantalar-explorer[data-list="compact"] { --tag-gap: 4px; --tag-line: 4px; }
+.tantalar-explorer[data-list="compact"] :is(.tantalar-explorer__basics, .tantalar-explorer__tags) { display: block; container-type: normal; margin-block-end: calc(var(--tag-line) * -1); }
+.tantalar-explorer[data-list="compact"] .tantalar-explorer__basics div, .tantalar-explorer[data-list="compact"] :is(.tantalar-explorer__basics, .tantalar-explorer__tags) .tantalar-file-tags { display: contents; }
+/* The target stays on the line of its label. */
+.tantalar-explorer[data-list="compact"][data-view] .tantalar-explorer__basics > [data-labelled="Target"] { display: inline-flex; align-items: center; gap: 6px; margin: 0 var(--tag-gap) var(--tag-line) 0; vertical-align: top; }
+.tantalar-explorer[data-list="compact"][data-view] .tantalar-explorer__basics > [data-labelled="Target"] .tantalar-metadata-tag { margin: 0; }
+.tantalar-explorer[data-list="compact"] :is(.tantalar-explorer__basics, .tantalar-explorer__tags) :is(.tantalar-metadata-tag, .tantalar-explorer__label-button) { margin: 0 var(--tag-gap) var(--tag-line) 0; vertical-align: top; }
+/* One row of tags for each group, where the tags flow around the artwork. */
+.tantalar-explorer[data-beside-artwork] .tantalar-explorer__tags > span:not(:last-child) { margin-block-end: 4px; }
+.tantalar-explorer[data-beside-artwork] .tantalar-explorer__tags .tantalar-file-tags__pair { margin: 0 var(--tag-gap) var(--tag-line) 0; vertical-align: top; }
+.tantalar-explorer[data-beside-artwork][data-view] .tantalar-explorer__tags .tantalar-file-tags__pair > :is(.tantalar-metadata-tag, .tantalar-explorer__label-button) { margin: 0; }
 /* The line above the tags already counts the files. */
 .tantalar-explorer[data-list="compact"] [data-labelled="Files"] > .tantalar-explorer__label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.tantalar-explorer[data-list="compact"][data-view="list"] .tantalar-explorer__field[data-action] { grid-area: 1 / 3 / -1 / auto; container-type: normal; align-self: center; margin: 0; }
+.tantalar-explorer[data-list="compact"][data-view] .tantalar-explorer__field[data-action] { container-type: normal; }
 .tantalar-explorer[data-list="compact"] .tantalar-managed-actions[data-card] { display: flex; flex-wrap: nowrap; }
 
 /* Narrow lists: the actions take the full width under the poster, and each one keeps its place from card to card. */
 @container (max-width: 44rem) {
-  .tantalar-explorer[data-list="compact"] .tantalar-explorer__item { grid-template-columns: 4.5rem minmax(0, 1fr); grid-template-rows: repeat(5, auto) 1fr auto; column-gap: calc(var(--tantalar-space-unit) * 3); }
-  .tantalar-explorer[data-list="compact"] .tantalar-explorer__artwork { grid-row: 1 / 7; }
-  .tantalar-explorer[data-list="compact"][data-view="list"] .tantalar-explorer__field[data-action] { grid-area: 7 / 1 / auto / -1; margin-top: calc(var(--tantalar-space-unit) * 3); }
+  .tantalar-explorer[data-list="compact"] .tantalar-explorer__artwork { width: 4.5rem; }
+  .tantalar-explorer[data-list="compact"] .tantalar-explorer__body { --artwork-gap: calc(var(--tantalar-space-unit) * 3); }
   .tantalar-explorer[data-list="compact"] .tantalar-managed-actions[data-card] { display: grid; grid-template-columns: minmax(max-content, 5fr) minmax(max-content, 7fr) 3.5rem; gap: 8px; }
   .tantalar-explorer[data-list="compact"] .tantalar-managed-actions[data-card] > :nth-last-child(3) { grid-column: auto; }
   .tantalar-explorer[data-list="compact"] .tantalar-managed-actions[data-card] > :first-child:nth-last-child(2) { grid-column: 1 / 3; }
@@ -45,4 +60,13 @@
 }
 @container (max-width: 20rem) {
   .tantalar-explorer[data-list="compact"] .tantalar-managed-actions[data-card] > .mantine-Button-root { padding-inline: 4px; }
+}
+
+/* Touch: the lines of tags that filter are 16px apart, as in admin/DenseGrid.css. */
+@media (max-width: 47.99em), (pointer: coarse) {
+  .tantalar-explorer__tags { row-gap: 16px; }
+  .tantalar-explorer[data-list="compact"] .tantalar-managed-actions[data-card] > .mantine-Button-root { height: 2.75rem; }
+  .tantalar-explorer[data-list="compact"] { --tag-gap: 6px; --tag-line: 16px; }
+  .tantalar-explorer[data-list="compact"] .tantalar-explorer__fields > .tantalar-explorer__basics { margin-top: 12px; }
+  .tantalar-explorer[data-list="compact"] .tantalar-explorer__fields > .tantalar-explorer__tags { margin-top: 16px; }
 }

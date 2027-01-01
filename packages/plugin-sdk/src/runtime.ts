@@ -9,6 +9,7 @@ import {
   PROTOCOL_VERSION,
   type PluginManifest,
 } from "@tantalar/contracts";
+import type { ReleaseRequestReport } from "./release-source.js";
 
 export interface PluginContext {
   readonly pluginId: string;
@@ -27,6 +28,11 @@ export interface PluginContext {
    * logged by core; this call exists precisely to avoid DB access in plugins.
    */
   introspectApiKey(key: string): Promise<{ valid: boolean; identity: string; scopes: string[] }>;
+  /**
+   * For a download client: the report of one release file, for `cacheReleaseSource`.
+   * Undefined when this version of core does not count them.
+   */
+  releaseRequest?(request: { readonly indexerId?: string; readonly url: string }): ReleaseRequestReport | undefined;
   log(level: "debug" | "info" | "warn" | "error", message: string): void;
   /**
    * Durable storage bridge. Documents live in core's
@@ -61,6 +67,8 @@ const PROGRESS_FRAME_INTERVAL_MS = 1000;
 
 export interface PluginDefinition {
   manifest: PluginManifest;
+  /** A download client that uses `ctx.releaseRequest` for each release file. Core counts at the handover for the others. */
+  reportsReleaseRequests?: true;
   /** Called once after handshake when the plugin mounts. */
   mount(ctx: PluginContext): Promise<void> | void;
   /** Called on unmount; must release everything mount acquired. */
@@ -163,6 +171,7 @@ export function runPlugin(plugin: PluginDefinition): void {
       });
     });
 
+  let coreCounts = false;
   let ctx: PluginContext | null = null;
   const baseCtx: PluginContext = {
     pluginId: plugin.manifest.id,
@@ -186,6 +195,19 @@ export function runPlugin(plugin: PluginDefinition): void {
         throw new Error(String(raw.error));
       }
       return raw && typeof raw === "object" && "value" in raw ? raw.value : raw;
+    },
+    releaseRequest: ({ indexerId, url }) => {
+      if (!coreCounts) return undefined;
+      const tell = async (operation: "begin" | "answered", more: Record<string, unknown> = {}): Promise<void> => {
+        const id = nextId();
+        send({ id, op: "release-request", payload: { operation, url, ...(indexerId ? { indexerId } : {}), ...more } });
+        const raw = (await waitForResponse(id)) as { error?: string } | undefined;
+        if (raw?.error) throw new Error(raw.error);
+      };
+      return {
+        begin: () => tell("begin"),
+        answered: (status, retryAfter) => tell("answered", { status, ...(retryAfter ? { retryAfter } : {}) }),
+      };
     },
     introspectApiKey: async (key) => {
       const id = nextId();
@@ -253,7 +275,9 @@ export function runPlugin(plugin: PluginDefinition): void {
       try {
         switch (msg.op) {
           case "handshake":
-            send({ id: msg.id, result: { manifest: plugin.manifest, protocolVersion: PROTOCOL_VERSION } });
+            // An older core does not offer this, and it would never answer the report.
+            coreCounts = plugin.reportsReleaseRequests === true && msg.payload?.releaseRequests === true;
+            send({ id: msg.id, result: { manifest: plugin.manifest, protocolVersion: PROTOCOL_VERSION, ...(coreCounts ? { reportsReleaseRequests: true } : {}) } });
             break;
           case "mount":
             ctx = baseCtx;

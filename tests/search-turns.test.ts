@@ -16,7 +16,7 @@ const numbered = (count: number, name: string) => Array.from({ length: count }, 
 describe("the turns of the scheduled searches", () => {
   let db: Kysely<Db>, dir: string, container: ServiceContainer, asked: string[];
   /** The requests that the indexers still accept, and the titles that they defer. */
-  let budget: number, repeated: Set<string>, answers: Record<string, unknown[]>;
+  let savedWaits: string[], budget: number, repeated: Set<string>, answers: Record<string, unknown[]>;
   let requests: Array<Record<string, unknown>>, unsuccessful: unknown[];
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), "tantalar-search-turns-"));
@@ -24,9 +24,10 @@ describe("the turns of the scheduled searches", () => {
     await migrate(db);
     container = new ServiceContainer();
     asked = [];
-    budget = Infinity; repeated = new Set(); answers = {}; requests = []; unsuccessful = [];
+    savedWaits = []; budget = Infinity; repeated = new Set(); answers = {}; requests = []; unsuccessful = [];
     container.register({ pluginId: "dev.tantalar.core.configured-indexers", capability: "dev.tantalar.capability.indexer", invoke: async (operation, payload) => {
       if (operation === "status") return { automatic: true };
+      if (operation === "waiting") return { repeatKeys: (payload.items as { repeatKey: string }[]).map(item => item.repeatKey).filter(key => savedWaits.includes(key)) };
       if (operation === "unsuccessful") { unsuccessful.push(payload); return {}; }
       requests.push(payload);
       const query = String(payload.query);
@@ -100,6 +101,35 @@ describe("the turns of the scheduled searches", () => {
     });
   });
 
+  it("shares single requests across series and gives a new title the next free request after a pause", async () => {
+    let scans = 0;
+    const shows = ["atlas", "birch", "cedar"];
+    const episodes = Array.from({ length: 60 }, (_, i) => ({
+      episodeKey: `S01E${String(i + 1).padStart(2, "0")}`, airDate: "2001-01-01",
+    }));
+    container.register({ pluginId: "series", capability: "dev.tantalar.capability.automation.series", invoke: async (operation, payload) => {
+      if (operation === "wanted") scans++;
+      return operation === "wanted" ? { wanted: shows.flatMap(seriesId => episodes.map(ep => ({ ...ep, seriesId, minimumAvailability: "released" }))) }
+        : { name: payload.seriesId, monitored: true, minimumAvailability: "released", episodes };
+    } });
+    const pass = async (count: number) => {
+      scans = 0;
+      budget = count;
+      asked = [];
+      await runAutomaticAcquisition(container, new ReleaseDecisionStore(db), new DownloadJobStore(db), new EventBus(db),
+        20, undefined, undefined, new PluginDocumentStore(db));
+      expect(scans).toBe(1);
+      return asked;
+    };
+    expect(await pass(1)).toEqual(["atlas S01E01"]);
+    expect(await pass(1)).toEqual(["birch S01E01"]);
+    expect(await pass(1)).toEqual(["cedar S01E01"]);
+    shows.push("zinc");
+    expect(await pass(0)).toEqual([]);
+    expect(await pass(1)).toEqual(["zinc S01E01"]);
+    expect(await pass(4)).toEqual(["atlas S01E02", "birch S01E02", "cedar S01E02", "zinc S01E02"]);
+  });
+
   describe("deferred searches", () => {
     let movies: Record<string, string>, episodes: string[];
     beforeEach(() => {
@@ -121,6 +151,15 @@ describe("the turns of the scheduled searches", () => {
     };
     const release = (title: string, indexerId = "indexer-a") => ({ guid: title, title, kind: "torrent", downloadUrl: "magnet:?xt=urn:btih:" + "3".repeat(40),
       sizeBytes: 2_000, publishedAt: "2026-08-26T12:00:00.000Z", seeders: 1, categories: [1000], indexerId });
+
+    it("keeps a newly managed old film ahead of an unsearched backlog across a local pause", async () => {
+      add(numbered(250, "a-old"), "2001-01-01");
+      await run(3);
+      add(["z-added"], "2001-01-01");
+      expect((await run(0)).asked).toEqual([]);
+      expect((await run(1)).asked).toEqual(["z-added"]);
+      expect((await run(1)).asked).toEqual(["a-old-03"]);
+    });
 
     it("keeps the turn of each deferred title and reports no failure and no missing release", async () => {
       const old = numbered(12, "old");
@@ -272,6 +311,37 @@ describe("the turns of the scheduled searches", () => {
       other = () => ({ releases: [] });
       expect(await search()).toMatchObject({ deferred: true, failures: [] });
     });
+
+    it("asks an indexer of a plugin no more in a run after it refuses, and keeps the turns of the titles", async () => {
+      add(numbered(12, "old"), "2001-01-01");
+      let calls = 0, left = 2;
+      container.register({ pluginId: "other", capability: "dev.tantalar.capability.indexer", invoke: async () => {
+        calls++;
+        if (left-- <= 0) throw new Error("rate_limited: provider reported rate limiting (HTTP 429)");
+        return { releases: [] };
+      } });
+      const { result } = await run(0);
+      expect(calls).toBe(3);
+      // The other indexer answered two titles. The rest keep their turn.
+      expect(result).toMatchObject({ failed: 0, searched: 2, deferred: 12 });
+    });
+
+    it("continues with the healthy indexers while an indexer of a plugin refuses", async () => {
+      add(numbered(15, "old"), "2001-01-01");
+      container.register({ pluginId: "other", capability: "dev.tantalar.capability.indexer", invoke: async () => { throw new Error("rate_limited: wait"); } });
+      const { asked: names, result } = await run(100, 100);
+      expect(names).toHaveLength(15);
+      expect(result).toMatchObject({ searched: 15, failed: 0 });
+    });
+
+    it("stops after ten searches when no download can start", async () => {
+      const old = numbered(25, "old");
+      add(old, "2001-01-01");
+      for (const name of old) answers[name] = [release(`${name} 2020 1080p`)];
+      const { asked: names, result } = await run(100, 100);
+      expect(names).toHaveLength(10);
+      expect(result).toMatchObject({ failed: 10, grabbed: 0 });
+    });
   });
 
   describe("better quality", () => {
@@ -295,17 +365,28 @@ describe("the turns of the scheduled searches", () => {
       return { asked: [...asked], ...result };
     };
 
+    it("reaches an upgrade behind ten files waiting after empty searches", async () => {
+      await add(numbered(11, "lower"), "720p");
+      const ordered = await db.selectFrom("media_catalog").select("itemKey").orderBy("fileId").execute();
+      for (const { itemKey } of ordered.slice(0, 10)) {
+        repeated.add(itemKey);
+        savedWaits.push(JSON.stringify([itemKey, "default"]));
+      }
+      expect((await run()).asked).toEqual([ordered[10]!.itemKey]);
+      expect(requests).toHaveLength(1);
+    });
+
     it("asks the indexers only for files that a release can improve", async () => {
       await add(numbered(30, "best"), "1080p");
       await add(["above"], "2160p");
       await add(["unread"], "unknown");
-      const lower = numbered(23, "lower");
+      const lower = numbered(103, "lower");
       await add(lower, "720p");
       const first = await run();
-      expect(first.counts).toEqual({ searched: 20, grabbed: 0, skipped: 52, failed: 0 });
+      expect(first.counts).toEqual({ searched: 100, grabbed: 0, skipped: 132, failed: 0 });
       const second = await run();
       expect(second.counts).toEqual({ searched: 3, grabbed: 0, skipped: 3, failed: 0 });
-      expect([...first.asked, ...second.asked].sort()).toEqual(lower);
+      expect([...first.asked, ...second.asked].sort()).toEqual([...lower].sort());
       // The next run starts again with the first file.
       expect((await run()).asked).toEqual(first.asked);
     });
@@ -343,10 +424,10 @@ describe("the turns of the scheduled searches", () => {
       expect((await run()).asked).toEqual(["movie"]);
     });
 
-    it("stops after the usual number of files when the movie plugin gives no answer", async () => {
+    it("stops after ten files when the movie plugin gives no answer", async () => {
       await add(numbered(30, "movie"), "720p");
       title = async () => { throw new Error("The plugin does not answer."); };
-      expect((await run()).counts).toEqual({ searched: 0, grabbed: 0, skipped: 0, failed: 20 });
+      expect((await run()).counts).toEqual({ searched: 0, grabbed: 0, skipped: 0, failed: 10 });
       expect((await run()).counts).toEqual({ searched: 0, grabbed: 0, skipped: 0, failed: 10 });
     });
   });

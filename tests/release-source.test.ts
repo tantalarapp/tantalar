@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { grabPauseMessage, grabPauseOf } from "@tantalar/contracts";
 import { cacheReleaseSource } from "../packages/plugin-sdk/src/release-source.js";
 import { PUBLIC, standInNames } from "./support/public-stand-in.js";
 
@@ -93,4 +94,40 @@ it("uses an indexer on the home network, which can send its own name or a site",
   siteRoute = go(homeUrl("/secret"));
   await expect(cacheReleaseSource(homeUrl(), root, ".torrent", 10)).rejects.toThrow(FAILED);
   expect(homeRequests).not.toContain("/secret");
+});
+
+it("reports one grab for one file, directly before its request, and sends nothing when core refuses", async () => {
+  const seen: string[] = [];
+  const report = { begin: async () => void seen.push("begin"), answered: async (status: number, retryAfter?: string) => void seen.push(`answered ${status} ${retryAfter ?? ""}`.trim()) };
+  siteRoute = (request, response) => { seen.push(request.url!); (request.url === "/file" ? send("fixture") : go("/file"))(request, response); };
+  await cacheReleaseSource(siteUrl("/start"), root, ".nzb", 100, false, report);
+  expect(seen).toEqual(["begin", "/start", "/file", "answered 200"]);
+
+  seen.length = 0;
+  siteRoute = (_request, response) => void response.writeHead(429, { "retry-after": "60" }).end();
+  await expect(cacheReleaseSource(siteUrl(), root, ".nzb", 100, false, report)).rejects.toThrow("HTTP 429");
+  expect(seen).toEqual(["begin", "answered 429 60"]);
+  // Newznab can send its refusal with HTTP 200. It is no release file.
+  for (const code of ["500", "501"]) {
+    seen.length = 0;
+    siteRoute = send(`<?xml version="1.0" encoding="UTF-8"?>\n<error code="${code}" description="Limit reached"/>`);
+    await expect(cacheReleaseSource(siteUrl(), root, ".nzb", 1_000, false, report)).rejects.toThrow("HTTP 429");
+    expect(seen).toEqual(["begin", "answered 429"]);
+  }
+  siteRoute = (_request, response) => void response.writeHead(429).end();
+  // Core answers with the pause. The release then waits and is no dead link.
+  const pause = grabPauseMessage("Example refused more grabs.", "2026-01-01T00:01:00.000Z");
+  const refused = await cacheReleaseSource(siteUrl(), root, ".nzb", 100, false, { ...report, answered: async () => { throw new Error(pause); } }).catch((error: unknown) => error);
+  expect(grabPauseOf(refused)).toEqual({ cause: "Example refused more grabs.", until: "2026-01-01T00:01:00.000Z" });
+
+  // An address that is never requested uses no place.
+  seen.length = 0;
+  await expect(cacheReleaseSource("ftp://site.example/file", root, ".nzb", 100, false, report)).rejects.toThrow(FAILED);
+  await expect(cacheReleaseSource(homeUrl(), root, ".torrent", 100, true, report)).rejects.toThrow(FAILED);
+  expect(seen).toEqual([]);
+
+  siteRoute = () => { throw new Error("no request may arrive"); };
+  const refusal = "Example reached your grab limit of 2. No grabs before 2026-01-02T00:00:00.000Z.";
+  await expect(cacheReleaseSource(siteUrl(), root, ".nzb", 100, false, { ...report, begin: async () => { throw new Error(refusal); } })).rejects.toThrow(refusal);
+  await expect(cacheReleaseSource(siteUrl(), root, ".nzb", 100, false, { ...report, begin: async () => { throw new Error("database path"); } })).rejects.toThrow("could not count this request");
 });

@@ -1,6 +1,6 @@
 /** The small answers that the title page reads, made from one full title. */
 import type { Page } from "@playwright/test";
-import { episodesOf, filesOf, summaryOf } from "../apps/web/test/managed-title-answers";
+import { episodeFilesOf, episodesOf, filesOf, summaryOf } from "../apps/web/test/managed-title-answers";
 
 /** The full title. Its fields are loose, because each test invents only what it shows. */
 interface InventedTitle {
@@ -22,6 +22,6 @@ export async function serveTitleLists(page: Page, title: () => InventedTitle): P
     const url = new URL(route.request().url());
     const detail = title() as unknown as Parameters<typeof summaryOf>[0];
     return route.fulfill({ json: url.pathname.endsWith("/summary") ? summaryOf(detail)
-      : url.pathname.endsWith("/files") ? filesOf(detail, queryOf(url.searchParams)) : episodesOf(detail, queryOf(url.searchParams)) });
+      : url.pathname.endsWith("/files") ? filesOf(detail, queryOf(url.searchParams)) : (url.searchParams.get("view") === "files" ? episodeFilesOf : episodesOf)(detail, queryOf(url.searchParams)) });
   });
 }

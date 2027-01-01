@@ -1,6 +1,6 @@
 import { downloadVpnState } from "./download-vpn";
 import { ffmpegAdvice } from "../ffmpeg-status";
-import { DenseGrid, initialExplorerQuery, type ExplorerQuery } from "../admin/DenseGrid";
+import { DenseGrid, initialExplorerQuery, TagList, type ExplorerQuery } from "../admin/DenseGrid";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useDebouncedValue } from "@mantine/hooks";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -28,7 +28,7 @@ import {
 import { useMediaQuery } from "@mantine/hooks";
 import { show } from "../notifications";
 import { indexerTestFailure, usenetTestFailure } from "../connection-test";
-import { describeAllowance, REQUEST_LIMITS, requestLimitsToSave, savedRequestLimits, type RequestLimitFields } from "./indexer-limits";
+import { describeAllowance, describeConnection, REQUEST_TIMING, savedGrabLimit, savedTiming, timingToSave, type RequestTimingFields, type TimingKey } from "./indexer-limits";
 import { api, type ApiError, type DestinationChoice, type IndexerRecord, type LibraryItem, type ManagedIdentity, type ManagedMediaItem, type ManagedMediaPolicy, type MediaSearchCandidate, type PlaybackPolicy, type SiteFileSummary, type SiteFileValues, type UsenetServerConfig, type UsenetServerWrite, type VpnStatus, type WantedLedgerItem } from "../api";
 import { MovieVersionSelect } from "../components/MovieVersionSelect";
 import { SegmentedSwitch } from "../components/SegmentedSwitch";
@@ -51,13 +51,19 @@ import { DiscoverResult, libraryStatus } from "./DiscoverResult";
 import { useAutoSearch } from "./auto-search";
 import type { ColumnDef } from "@tanstack/react-table";
 import { metadataLabel } from "../state-label";
-import { TitleAvailability } from "./TitleAvailability";
+import { fileCount, lacksFiles, MissingMark, TitleAvailability } from "./TitleAvailability";
+import { formatShortDate } from "../date";
+import { trackQuickPanel, useManagedListPlace, useManagedListReturn } from "./managed-list-return";
 import { managedState, managedTitleHref, releasesHref, RemovalEffects } from "./ManagedTitlePage";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { type Backlog, BACKLOG_EFFECT, backlogSentence, canHaveLargeBacklog, FUTURE_EFFECT, largeBacklog, LargeMonitoringDialog, wantsPastEpisodes } from "./large-monitoring";
 import { Disclosure } from "../components/Disclosure";
 import { IssuePanel } from "./IssuePanel";
 import { PaneFooter, SidePane } from "../components/SidePane";
+import { AccountLimit } from "./AccountLimit";
+import { IndexerHelp } from "./IndexerHelp";
+import { IndexerActivityPane, IndexerPauses } from "./IndexerActivity";
+import { pausedIndexers, useIndexers } from "./indexer-health";
 import { ProviderEmpty } from "../components/ProviderEmpty";
 import { StatusIndicator } from "../components/StatusIndicator";
 import { VpnFilePreview, VpnSavedProfilePreview } from "./VpnProfilePreview";
@@ -87,6 +93,7 @@ interface IndexerForm {
   readonly name: string;
   readonly protocol: IndexerRecord["protocol"];
   readonly baseUrl: string;
+  readonly documentationUrl: string;
   readonly apiKey: string;
   readonly priority: number;
   readonly enabled: boolean;
@@ -96,8 +103,14 @@ interface IndexerForm {
   readonly tags: string;
   readonly maxSearchesPerWindow: number;
   readonly windowSeconds: number;
+  readonly maxGrabsPerWindow: number;
+  readonly grabWindowSeconds: number;
   readonly retentionDays: number;
-  readonly requestLimits: RequestLimitFields;
+  readonly checkNewUploads: boolean;
+  /** Only an indexer with such a limit from an older version shows them. */
+  readonly automaticPerHour: number;
+  readonly automaticPerDay: number;
+  readonly timing: RequestTimingFields;
   /** The text of a new site file. Empty keeps the saved one. */
   readonly siteFile: string;
   readonly siteValues: SiteFileValues;
@@ -113,6 +126,7 @@ const NEW_INDEXER: IndexerForm = {
   name: "",
   protocol: "newznab",
   baseUrl: "",
+  documentationUrl: "",
   apiKey: "",
   priority: 25,
   enabled: true,
@@ -122,8 +136,13 @@ const NEW_INDEXER: IndexerForm = {
   tags: "",
   maxSearchesPerWindow: 0,
   windowSeconds: 60,
+  maxGrabsPerWindow: 0,
+  grabWindowSeconds: 86_400,
   retentionDays: 0,
-  requestLimits: savedRequestLimits(),
+  checkNewUploads: true,
+  automaticPerHour: 0,
+  automaticPerDay: 0,
+  timing: savedTiming(),
   siteFile: "",
   siteValues: {},
 };
@@ -170,8 +189,9 @@ function SiteFileFields({ site, form, onForm, onFile, reading, error }: {
 }
 
 export function IndexersPanel() {
-  // What is left of the limits changes while the page is open.
-  const query = useQuery({ queryKey: ["admin", "indexers"], queryFn: api.indexers, retry: false, refetchInterval: 30_000 });
+  // A pause and what is left of a limit change while the page is open.
+  const query = useIndexers(true);
+  const queryClient = useQueryClient();
   // The table folds wide columns under the row. A phone has no room for the rest, so there it scrolls sideways.
   const wide = useMediaQuery("(min-width: 48em)", false, { getInitialValueInEffect: false });
   const [showForm, setShowForm] = useState(false);
@@ -181,6 +201,9 @@ export function IndexersPanel() {
   const [workingIndexer, setWorkingIndexer] = useState<string | null>(null);
   const [notice, setNotice] = useState<IndexerNotice | null>(null);
   const [testResult, setTestResult] = useState<{ id: string; editor: boolean; failure?: string; result?: Awaited<ReturnType<typeof api.testIndexer>> } | null>(null);
+  const testAnswer = useRef<HTMLDivElement>(null);
+  // The answer opens under the buttons, which can be below the edge of a short screen.
+  useEffect(() => { if (testResult) testAnswer.current?.scrollIntoView?.({ block: "nearest" }); }, [testResult]);
   const testRevision = useRef(0);
   const clearTest = () => {
     if (testResult) setNotice(null);
@@ -188,6 +211,8 @@ export function IndexersPanel() {
     setTestResult(null);
   };
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [activity, setActivity] = useState<string | null>(null);
+  const [openLimits, setOpenLimits] = useState(false);
   const [site, setSite] = useState<SiteFileSummary | null>(null);
   const [siteError, setSiteError] = useState<string | null>(null);
   const [readingSite, setReadingSite] = useState(false);
@@ -224,6 +249,8 @@ export function IndexersPanel() {
   };
 
   const openNew = () => {
+    setActivity(null);
+    setOpenLimits(false);
     setEditing(null);
     setForm(NEW_INDEXER);
     setSite(null);
@@ -233,12 +260,15 @@ export function IndexersPanel() {
     setShowForm(true);
   };
 
-  const openEdit = (indexer: IndexerRecord) => {
+  const openEdit = (indexer: IndexerRecord, limits = false) => {
+    setActivity(null);
+    setOpenLimits(limits);
     setEditing(indexer);
     setForm({
       name: indexer.name,
       protocol: indexer.protocol,
       baseUrl: indexer.baseUrl,
+      documentationUrl: indexer.documentationUrl ?? "",
       apiKey: "",
       priority: indexer.priority,
       enabled: indexer.enabled,
@@ -248,8 +278,13 @@ export function IndexersPanel() {
       tags: (indexer.tags ?? []).join(", "),
       maxSearchesPerWindow: indexer.limits.maxSearchesPerWindow,
       windowSeconds: Math.round(indexer.limits.windowMs / 1_000),
+      maxGrabsPerWindow: savedGrabLimit(indexer.limits).limit,
+      grabWindowSeconds: Math.round(savedGrabLimit(indexer.limits).periodMs / 1_000),
       retentionDays: indexer.limits.retentionDays,
-      requestLimits: savedRequestLimits(indexer.limits),
+      checkNewUploads: indexer.limits.checkNewUploads ?? true,
+      automaticPerHour: indexer.limits.automaticPerHour ?? 0,
+      automaticPerDay: indexer.limits.automaticPerDay ?? 0,
+      timing: savedTiming(indexer.limits),
       siteFile: "",
       siteValues: indexer.site?.values ?? {},
     });
@@ -271,6 +306,7 @@ export function IndexersPanel() {
         name: form.name.trim(),
         protocol: form.protocol,
         baseUrl: form.baseUrl.trim(),
+        ...(editing || form.documentationUrl.trim() ? { documentationUrl: form.documentationUrl.trim() } : {}),
         ...(form.protocol === "site"
           ? { siteValues: form.siteValues, ...(form.siteFile ? { siteFile: form.siteFile } : {}) }
           : editing || form.apiKey ? { apiKey: form.apiKey } : {}),
@@ -282,9 +318,14 @@ export function IndexersPanel() {
         limits: {
           maxSearchesPerWindow: form.maxSearchesPerWindow,
           // The form shows whole seconds. A saved window that nobody changed keeps its exact value.
-          windowMs: editing && form.windowSeconds === Math.round(editing.limits.windowMs / 1_000) ? editing.limits.windowMs : form.windowSeconds * 1_000,
+          windowMs: editing && form.windowSeconds === Math.round(editing.limits.windowMs / 1_000) ? editing.limits.windowMs : Math.max(1, form.windowSeconds) * 1_000,
+          maxGrabsPerWindow: form.maxGrabsPerWindow,
+          grabWindowMs: editing?.limits.grabWindowMs && form.grabWindowSeconds === Math.round(editing.limits.grabWindowMs / 1_000) ? editing.limits.grabWindowMs : Math.max(1, form.grabWindowSeconds) * 1_000,
           retentionDays: form.protocol === "newznab" ? form.retentionDays : 0,
-          ...requestLimitsToSave(form.requestLimits),
+          checkNewUploads: form.checkNewUploads,
+          ...(editing?.limits.automaticPerHour ? { automaticPerHour: form.automaticPerHour } : {}),
+          ...(editing?.limits.automaticPerDay ? { automaticPerDay: form.automaticPerDay } : {}),
+          ...timingToSave(form.timing),
         },
       };
       if (editing) await api.updateIndexer(editing.id, input);
@@ -319,6 +360,8 @@ export function IndexersPanel() {
       failure = indexerTestFailure(indexer.name, error);
     }
     setWorkingIndexer(null);
+    // The test is a request too: it can change the connection, a pause and the activity.
+    void queryClient.invalidateQueries({ queryKey: ["admin", "indexers"] });
     if (revision !== testRevision.current) return;
     setTestResult({ id: indexer.id, editor, result, failure });
     if (failure) show({ key: `indexer-test:${indexer.id}`, title: "Indexers", severity: "error", message: failure, inline: true });
@@ -339,14 +382,14 @@ export function IndexersPanel() {
     const Icon = !result ? null : result.ok ? IconCheckmarkCircle : IconXmarkCircle;
     const tone = !result ? (message ? "pending" : undefined) : result.ok ? "success" : "error";
     return (
-      <div className="tantalar-pane-result" data-tone={tone}
+      <div className="tantalar-pane-result" data-tone={tone} ref={tone ? testAnswer : undefined}
         style={{ position: tone ? undefined : "absolute", width: 0, minWidth: tone ? "100%" : 0, whiteSpace: "normal" }}>
         {Icon ? <Icon className="tantalar-pane-result__icon" aria-hidden="true" /> : null}
         <span role="status" aria-atomic="true">
           {message}
           {result?.ok && (!indexer.enabled || indexer.searchModes?.automatic === false)
             ? " Automatic searches are off."
-            : result?.ok && indexer.allowance?.reason ? " A test does not end a search pause." : null}
+            : result?.ok && pausedIndexers([indexer]).length ? " A test does not end a search pause." : null}
           {editor && result?.ok ? (
             <Text component="span" display="block" size="xs" c="dimmed">
               {modes.length ? `Search types: ${modes.join(", ")}. ` : null}
@@ -376,12 +419,23 @@ export function IndexersPanel() {
     }
   };
 
+  const timing = (key: TimingKey) => (
+    <NumberInput label={REQUEST_TIMING[key].label} description={REQUEST_TIMING[key].description} placeholder={String(REQUEST_TIMING[key].initial)}
+      min={0} max={1_000_000} allowDecimal={false} allowNegative={false} value={form.timing[key]}
+      onChange={(value) => setForm({ ...form, timing: { ...form.timing, [key]: value === "" ? "" : Number(value) } })} />
+  );
+
   if (query.isPending) return <LoadState label="Loading indexers…" />;
   // One failed refresh must not remove the list and an open editor.
   if (query.isError && !query.data) return <ErrorState message={(query.error as Error).message} retry={() => void query.refetch()} />;
 
   const indexers = query.data.indexers ?? [];
+  const shown = indexers.find((indexer) => indexer.id === activity);
   return (
+    <>
+    <IndexerPauses indexers={indexers} disabled={busy || workingIndexer !== null}
+      onLimits={(indexer) => openEdit(indexer, true)}
+      onActivity={(indexer) => { closeEditor(); setActivity(indexer.id); }} />
     <Stack gap="md" data-testid="indexers-setup">
       {query.isError ? <Text role="status" size="sm">Could not refresh indexers. Request counts and pause times may be out of date.</Text> : null}
       {indexers.length > 0 ? (
@@ -424,27 +478,44 @@ export function IndexersPanel() {
             <Switch label="Interactive search" checked={form.interactiveSearch} onChange={(event) => setForm({ ...form, interactiveSearch: event.currentTarget.checked })} />
             <Switch label="Automatic search" checked={form.automaticSearch} onChange={(event) => setForm({ ...form, automaticSearch: event.currentTarget.checked })} />
 
-            <Disclosure label="Request limits" className="tantalar-indexer-advanced">
-              <Stack gap="sm">
-                <Text size="sm">Your own searches ignore the hourly limit, the daily limit and the repeat wait.</Text>
-                {REQUEST_LIMITS.map(({ key, label, description, initial, min }) => (
-                  <NumberInput
-                    key={key}
-                    label={label}
-                    description={description}
-                    placeholder={String(initial)}
-                    min={min}
-                    allowDecimal={false}
-                    allowNegative={false}
-                    value={form.requestLimits[key]}
-                    onChange={(value) => setForm({ ...form, requestLimits: { ...form.requestLimits, [key]: value === "" ? "" : Number(value) } })}
-                  />
-                ))}
+            <Disclosure key={`account-${editing?.id}-${openLimits}`} defaultOpen={openLimits} label="Account limits">
+              <Stack gap="md">
+                <Text size="sm">Enter the limits that the indexer gives for your account. They count what you start yourself too. Tantalar sets no limit of its own, and it cannot see other apps that use the same account.</Text>
+                <AccountLimit name="Search" description="0 means that no limit is entered. At the limit, all searches of this indexer wait."
+                  limit={form.maxSearchesPerWindow} seconds={form.windowSeconds}
+                  onLimit={(maxSearchesPerWindow) => setForm({ ...form, maxSearchesPerWindow })} onSeconds={(windowSeconds) => setForm({ ...form, windowSeconds })} />
+                <AccountLimit name="Grab" description="A grab is a request to download one NZB or torrent file. The size of the download does not count. 0 means that no limit is entered. At the limit, automatic searches skip this indexer."
+                  limit={form.maxGrabsPerWindow} seconds={form.grabWindowSeconds} maxSeconds={31 * 86_400}
+                  onLimit={(maxGrabsPerWindow) => setForm({ ...form, maxGrabsPerWindow })} onSeconds={(grabWindowSeconds) => setForm({ ...form, grabWindowSeconds })} />
+                {(["automaticPerHour", "automaticPerDay"] as const).map((key) => editing?.limits[key] ? (
+                  <NumberInput key={key} label={`Automatic requests per ${key === "automaticPerHour" ? "hour" : "day"}`} description="Entered in an earlier version. 0 removes this limit."
+                    min={0} max={1_000_000} allowDecimal={false} allowNegative={false} value={form[key]} onChange={(value) => setForm({ ...form, [key]: Number(value) || 0 })} />
+                ) : null)}
+                {timing("spacingSeconds")}
               </Stack>
             </Disclosure>
 
-            <Disclosure label="Advanced settings" className="tantalar-indexer-advanced">
+            <Disclosure key={`automatic-${editing?.id}`} label="Automatic search options">
               <Stack gap="sm">
+                {form.protocol === "site" ? null : (
+                  <Switch label="Check new uploads" description="Compares the newest uploads with all your titles at once, so Tantalar needs fewer searches."
+                    checked={form.checkNewUploads} onChange={(event) => setForm({ ...form, checkNewUploads: event.currentTarget.checked })} />
+                )}
+                {timing("repeatHours")}
+                {timing("recoveryMinutes")}
+              </Stack>
+            </Disclosure>
+
+            <Disclosure key={`advanced-${editing?.id}`} label="Advanced settings">
+              <Stack gap="sm">
+                <TextInput
+                  label="Documentation address"
+                  description="Optional. A web page about this indexer and its limits, starting with https://. The help beside its status links to it."
+                  inputMode="url"
+                  maxLength={500}
+                  value={form.documentationUrl}
+                  onChange={(event) => setForm({ ...form, documentationUrl: event.currentTarget.value })}
+                />
                 <TextInput
                   label="Categories"
                   description="Comma-separated Newznab category IDs. Empty uses the media category."
@@ -456,21 +527,6 @@ export function IndexersPanel() {
                   description="Comma-separated search groups."
                   value={form.tags}
                   onChange={(event) => setForm({ ...form, tags: event.currentTarget.value })}
-                />
-                <NumberInput
-                  label="Searches per window"
-                  description="Automatic searches and your own searches count. 0 means unlimited."
-                  min={0}
-                  allowDecimal={false}
-                  value={form.maxSearchesPerWindow}
-                  onChange={(value) => setForm({ ...form, maxSearchesPerWindow: Number(value) || 0 })}
-                />
-                <NumberInput
-                  label="Window (seconds)"
-                  min={0}
-                  allowDecimal={false}
-                  value={form.windowSeconds}
-                  onChange={(value) => setForm({ ...form, windowSeconds: Number(value) || 0 })}
                 />
                 {form.protocol === "newznab" ? (
                   <NumberInput
@@ -508,6 +564,9 @@ export function IndexersPanel() {
           </Stack>
         </form>
       </SidePane>
+      {shown ? <IndexerActivityPane key={shown.id} indexer={shown} onClose={() => { clearTest(); setActivity(null); }}
+        onEdit={() => openEdit(shown)} onTest={() => void runTest(shown)} testing={workingIndexer === `test:${shown.id}`}
+        disabled={busy || workingIndexer !== null} feedback={testFeedback(shown)} /> : null}
       <ConfirmDialog
         opened={confirmDelete && editing !== null}
         title={`Remove ${editing?.name ?? "indexer"}?`}
@@ -527,15 +586,23 @@ export function IndexersPanel() {
         filters={[{ id: "protocol", label: "Protocols", options: [{ value: "newznab", label: "Usenet" }, { value: "torznab", label: "Torrent" }, { value: "site", label: "Site file" }] }]}
         columns={[
           { id: "name", header: "Name", accessorKey: "name", size: 240 },
-          { id: "protocol", header: "Protocol", accessorKey: "protocol", size: 170, ...(wide ? { meta: { fold: 3 } } : {}), cell: ({ row }) => PROTOCOL_LABELS[row.original.protocol] },
-          { id: "baseUrl", header: "Address", accessorKey: "baseUrl", size: 300, ...(wide ? { meta: { fold: 2 } } : {}) },
-          { id: "priority", header: "Priority", accessorKey: "priority", size: 85, meta: { dataType: "number" } },
+          { id: "protocol", header: "Protocol", accessorKey: "protocol", size: 170, meta: { compact: true, fold: 3 }, cell: ({ row }) => PROTOCOL_LABELS[row.original.protocol] },
+          { id: "baseUrl", header: "Address", accessorKey: "baseUrl", size: 300, meta: { compact: true, fold: 2 } },
+          { id: "priority", header: "Priority", accessorKey: "priority", size: 85, meta: { dataType: "number", fold: 4 } },
           ...(indexers.some((indexer) => indexer.allowance) ? [{
-            id: "allowance", header: "Automatic requests", size: 330, meta: { rawCell: true, ...(wide ? { fold: 1 } : {}) },
+            id: "allowance", header: "Automatic searches", size: 330, meta: { rawCell: true, compact: true, fold: 1 },
             accessorFn: (indexer: IndexerRecord) => describeAllowance(indexer)?.text,
-            cell: ({ row }: { row: { original: IndexerRecord } }) => { const state = describeAllowance(row.original); return state ? <span className="tantalar-indexer-allowance" data-tone={state.tone}>{state.text}</span> : null; },
+            cell: ({ row }: { row: { original: IndexerRecord } }) => { const state = describeAllowance(row.original); return state ? <span className="tantalar-indexer-status"><span className="tantalar-indexer-allowance" data-tone={state.tone}>{state.text}</span><IndexerHelp indexer={row.original} disabled={busy || workingIndexer !== null} onAction={(kind) => {
+              if (kind === "activity") { closeEditor(); setActivity(row.original.id); }
+              else openEdit(row.original, kind === "account");
+            }} /></span> : null; },
           }] : []),
-          { id: "actions", header: "Actions", enableHiding: false, size: 280, cell: ({ row }) => { const indexer = row.original; return (
+          ...(indexers.some((indexer) => indexer.contact !== undefined) ? [{
+            id: "connection", header: "Connection", size: 230, meta: { rawCell: true, compact: true, fold: 1 },
+            accessorFn: (indexer: IndexerRecord) => describeConnection(indexer)?.text,
+            cell: ({ row }: { row: { original: IndexerRecord } }) => { const state = describeConnection(row.original); return state ? <span className="tantalar-indexer-allowance" data-tone={state.tone}>{state.text}</span> : null; },
+          }] : []),
+          { id: "actions", header: "Actions", enableHiding: false, size: 360, meta: { fold: 5 }, cell: ({ row }) => { const indexer = row.original; return (
                 <Group gap="sm">
                   <Button
                     variant="default"
@@ -548,6 +615,9 @@ export function IndexersPanel() {
                   </Button>
                   <Button variant="default" size="compact-sm" mih={wide ? undefined : 40} disabled={busy || workingIndexer !== null} onClick={() => openEdit(indexer)}>
                     Edit
+                  </Button>
+                  <Button variant="default" size="compact-sm" mih={wide ? undefined : 40} aria-label={`Activity of ${indexer.name}`} onClick={() => { closeEditor(); setActivity(indexer.id); }}>
+                    Activity
                   </Button>
                   <Switch
                     label="Enabled"
@@ -567,11 +637,12 @@ export function IndexersPanel() {
                         .finally(() => setWorkingIndexer(null));
                     }}
                   />
-                  {testFeedback(indexer)}
+                  {activity === indexer.id ? null : testFeedback(indexer)}
                 </Group>); } },
         ]}
       />}
     </Stack>
+    </>
   );
 }
 
@@ -1683,7 +1754,8 @@ function MediaManagementPanel({
 }) {
   const [input, setInput] = useState(() => mode === "discover" ? discoverRequest?.query?.trim() ?? "" : "");
   const [kind, setKind] = useState<"movie" | "series" | "all">(discoverRequest?.kind ?? "all");
-  const [managedQuery, setManagedQuery] = useState<ExplorerQuery>(initialExplorerQuery);
+  const place = useManagedListPlace();
+  const [managedQuery, setManagedQuery] = useState<ExplorerQuery>(place?.query ?? initialExplorerQuery);
   const [search, setSearch] = useState<{ query: string; kind: "movie" | "series" | "all" } | null>(() => {
     const query = mode === "discover" ? discoverRequest?.query?.trim() ?? "" : "";
     return query.length >= 2 ? { query, kind } : null;
@@ -1712,6 +1784,7 @@ function MediaManagementPanel({
   const autoSearch = useAutoSearch(setNotice);
   // The quick panel for one managed title. Edit opens the full page instead.
   const [quick, setQuick] = useState<ManagedMediaItem | null>(null);
+  useEffect(() => { if (!quick) trackQuickPanel(null); }, [quick]);
   const [policy, setPolicy] = useState<ManagedMediaPolicy>({
     qualityProfile: "hd",
     minimumAvailability: "released",
@@ -1745,6 +1818,10 @@ function MediaManagementPanel({
     retry: (failures, error) => failures === 0 && (error as ApiError).code === "timeout",
     refetchOnWindowFocus: query => query.state.status === "error",
   });
+  // The details table on a phone shows the title and the column after it without a sideways scroll.
+  const narrowPhone = useMediaQuery("(max-width: 23em)", false, { getInitialValueInEffect: false });
+  const phone = useMediaQuery("(max-width: 47.99em)", false, { getInitialValueInEffect: false });
+  useManagedListReturn(place, managedQuery, mode === "managed", managed.data !== undefined);
   // Bulk actions for the selected managed titles. Only rows on the current page can be selected.
   const queryClient = useQueryClient();
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
@@ -2066,9 +2143,9 @@ function MediaManagementPanel({
         <DenseGrid<ManagedMediaItem>
           testId="managed-titles-grid" ariaLabel="managed titles" defaultView="list" listLayout="compact"
           data={managed.data?.items ?? []} total={managed.data?.total ?? 0}
-          loading={managed.isFetching} onQueryChange={setManagedQuery}
+          loading={managed.isFetching} initialQuery={place?.query} onQueryChange={setManagedQuery}
           emptyMessage="No matching managed titles."
-          onRowActivate={setQuick} cardActivation="card"
+          onRowActivate={item => { trackQuickPanel(item); setQuick(item); }} cardActivation="card"
           selection={{
             rowId: titleKey,
             selected: picked,
@@ -2095,6 +2172,8 @@ function MediaManagementPanel({
           rowAriaLabel={item => `${item.title}, show details`}
           artwork={item => <MediaArtwork src={item.artworkUrl} title={item.title} />}
           filters={[
+            { id: "coverage", label: "Files and episodes", options: [
+              { value: "missing", label: "Missing files or episodes" }, { value: "missing-specials", label: "Missing specials" }, { value: "complete", label: "Complete" }] },
             ...mediaLabelFilters(managed.data?.facets),
             ...codecFilter(managed.data?.facets?.videoCodec),
             ...remuxFilter(managed.data?.facets?.bluRayRemux),
@@ -2103,12 +2182,17 @@ function MediaManagementPanel({
             { id: "acquisitionState", label: "States", options: (managed.data?.facets?.acquisitionState ?? []).map(value => ({ value, label: value })) },
           ]}
           columns={[
-            { id: "title", header: "Title", accessorKey: "title", size: 280 },
+            { id: "title", header: "Title", accessorKey: "title", size: narrowPhone ? 150 : phone ? 200 : 280 },
+            // Yes or No, but the server sorts by the number of missing files. The page of the title gives the numbers.
+            { id: "missingCount", header: "Missing", accessorFn: lacksFiles, size: 90, sortDescFirst: true,
+              cell: ({ row }) => { const missing = lacksFiles(row.original); return missing === undefined ? "—" : <MissingMark missing={missing} />; },
+              meta: { sortNames: { asc: "Fewest first", desc: "Most first" }, compactPlace: "status",
+                compactCell: item => <span className="tantalar-missing"><Text span inherit c="dimmed">Missing</Text> <MissingMark missing={lacksFiles(item)} /></span> } },
             { id: "kind", header: "Type", accessorKey: "kind", size: 90, meta: { compact: true, compactText: true, compactList: true, compactCell: item => metadataLabel("kind", item.kind) } },
             ...mediaLabelColumns<ManagedMediaItem>().filter(column => column.id !== "qualityProfile").map((column): ColumnDef<ManagedMediaItem, unknown> =>
               column.id === "year" ? { ...column, meta: { ...column.meta, compactText: true } }
                 : column.id === "rating" ? { ...column, meta: { ...column.meta, compact: true, compactText: true, compactList: true, compactCell: item => `${item.metadataSnapshot!.rating!.toFixed(1)}/10` } }
-                  : column.id === "genres" ? { ...column, meta: { ...column.meta, compactPlace: "labels" } } : column),
+                  : column.id === "genres" ? { ...column, meta: { ...column.meta, compactPlace: "labels", compactLabel: "Genres" } } : column),
             { id: "acquisitionState", header: "State", accessorFn: item => item.acquisitionState ?? (item.monitored ? "wanted" : "unmonitored"), size: 115, meta: { compact: true, compactText: true, compactCell: managedState } },
             { id: "fileQualities", header: "File quality", accessorFn: item => item.fileQualities?.join(", ") || (item.localFileCount ? "unknown" : ""), size: 130, meta: { compact: true, compactLabel: "Files" },
               cell: ({ row }) => row.original.fileQualities?.length || row.original.localFileCount
@@ -2119,9 +2203,14 @@ function MediaManagementPanel({
             // The profile is a target. It says nothing about the file on disk, so it gets its own label after the file quality.
             { id: "qualityProfile", header: "Target", accessorFn: item => item.qualityProfile, size: 110, meta: { compact: true, compactLabel: "Target", rawCell: true },
               cell: ({ row }) => row.original.qualityProfile ? <QualityTag value={row.original.qualityProfile} role="target" labelled /> : "—" },
-            { id: "localFileCount", header: "Local files", accessorFn: item => item.localFileCount ?? 0, size: 95, meta: { dataType: "number", compactPlace: "status", compactCell: item => <TitleAvailability item={item} /> } },
-            { id: "tags", header: "Tags", accessorFn: item => item.tags?.join(", ") ?? "", size: 140, meta: { compactPlace: "labels", compactLabel: "Tags",
-              compactCell: item => <span className="tantalar-file-tags">{item.tags?.map(tag => <span key={tag} className="tantalar-metadata-tag">{tag}</span>)}</span> } },
+            { id: "localFileCount", header: "Local files", accessorFn: item => item.localFileCount ?? 0, size: 95, meta: { dataType: "number", compactPlace: "status", compactCell: item => fileCount(item.localFileCount ?? 0) } },
+            // A card shows these two values only while they give the order.
+            { id: "percentComplete", header: "% complete", accessorFn: item => item.percentComplete, size: 110, sortDescFirst: true, cell: ({ row }) => row.original.percentComplete === undefined ? "—" : `${row.original.percentComplete}%`,
+              meta: { dataType: "number", sortNames: { asc: "Lowest first", desc: "Highest first" }, compact: managedQuery.sort === "percentComplete", compactText: true, compactCell: item => `${item.percentComplete}% complete` } },
+            { id: "addedAt", header: "Date added", accessorFn: item => item.addedAt, size: 120, sortDescFirst: true, cell: ({ row }) => formatShortDate(row.original.addedAt),
+              meta: { dataType: "time", sortNames: { asc: "Oldest first", desc: "Newest first" }, compact: managedQuery.sort === "addedAt", compactText: true, compactCell: item => `Added ${formatShortDate(item.addedAt)}` } },
+            { id: "tags", header: "Tags", accessorFn: item => item.tags?.join(", ") ?? "", size: 140, meta: { compactPlace: "labels",
+              compactCell: item => <TagList name="tags" label="Tags">{item.tags?.map(tag => <span key={tag} className="tantalar-metadata-tag">{tag}</span>)}</TagList> } },
             { id: "actions", header: "Actions", enableHiding: false, size: 300, cell: ({ row }) => managedActions(row.original), meta: { compactCell: item => managedActions(item, true) } },
           ]}
         />
@@ -2689,7 +2778,6 @@ export function PlaybackControl({ onOpenTrace }: { readonly onOpenTrace?: () => 
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.previewPlaybackDecision>> | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshStale, setRefreshStale] = useState(false);
-  const [ffmpegOpen, setFfmpegOpen] = useState(false);
   const [notice, setNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [stopRequest, setStopRequest] = useState<{ sessionId: string; transcodeOnly: boolean } | null>(null);
 
@@ -2853,14 +2941,13 @@ export function PlaybackControl({ onOpenTrace }: { readonly onOpenTrace?: () => 
       </section>
 
       <section className="playback-advanced" aria-label="FFmpeg details">
-        <Button variant="default" size="compact-sm" aria-expanded={ffmpegOpen} aria-controls="playback-ffmpeg-details" onClick={() => setFfmpegOpen((open) => !open)}>
-          {ffmpegOpen ? "Hide FFmpeg details" : "View FFmpeg details"}
-        </Button>
-        <dl className="tantalar-settings-rows playback-advanced__details" id="playback-ffmpeg-details" hidden={!ffmpegOpen}>
-          <div className="tantalar-settings-row"><dt>Version</dt><dd className="tantalar-settings-mono">{snapshot.probe.version ?? "FFmpeg is unavailable."}</dd></div>
-          <div className="tantalar-settings-row"><dt>Hardware acceleration</dt><dd>{snapshot.probe.hardwareAcceleration.join(", ") || "None reported"}</dd></div>
-          <div className="tantalar-settings-row"><dt>Encoders</dt><dd>{snapshot.probe.encoders.join(", ") || "None reported"}</dd></div>
-        </dl>
+        <Disclosure label="FFmpeg details">
+          <dl className="tantalar-settings-rows playback-advanced__details">
+            <div className="tantalar-settings-row"><dt>Version</dt><dd className="tantalar-settings-mono">{snapshot.probe.version ?? "FFmpeg is unavailable."}</dd></div>
+            <div className="tantalar-settings-row"><dt>Hardware acceleration</dt><dd>{snapshot.probe.hardwareAcceleration.join(", ") || "None reported"}</dd></div>
+            <div className="tantalar-settings-row"><dt>Encoders</dt><dd>{snapshot.probe.encoders.join(", ") || "None reported"}</dd></div>
+          </dl>
+        </Disclosure>
       </section>
     <ConfirmDialog
         opened={stopRequest !== null}

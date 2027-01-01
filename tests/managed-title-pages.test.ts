@@ -163,3 +163,62 @@ it("finds one episode by its exact number, and a few by a search", async () => {
   expect(found.total).toBe(9);
   expect(found.items).toHaveLength(5);
 });
+
+describe("the episodes with their files", () => {
+  const list = (query = "", init = headers) => request(`series/${seriesId}/episodes?view=files${query}`, init);
+  const row = async (key: string) => (await list(`&search=${key}`)).body.items.find((item: { episodeKey: string }) => item.episodeKey === key);
+
+  it("gives a page of episodes in order, each with its files or what is known about a missing one", async () => {
+    const { status, body } = await list();
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ total: 218, facets: { fileStatus: ["available", "missing", "upcoming"], quality: ["720p", "1080p"], videoCodec: ["hevc"], libraryId: [tv] } });
+    expect(body.facets.season).toEqual(Array.from({ length: 11 }, (_, season) => String(season)));
+    expect(body.items).toHaveLength(25);
+    expect(body.items[0]).toMatchObject({ episodeKey: "S00E01", title: "Making of", fileStatus: "missing", files: [] });
+    expect(body.items[1]).toMatchObject({ episodeKey: "S01E01", fileStatus: "available", files: [{ fileId: "f-99-1", quality: "720p", path: "/media/tv/Harbour Lights/Secret Folder/Harbour S01E01.mkv" }] });
+    expect(await row("S10E01")).toMatchObject({ fileStatus: "upcoming", files: [] });
+    // Both episodes of one file name it.
+    for (const key of ["S04E01", "S04E02"]) expect(await row(key)).toMatchObject({ fileStatus: "available", files: [{ itemKey: `${seriesId}:S04E01-E02` }] });
+    expect((await list("&page=9")).body.items).toHaveLength(18);
+    // The list of episodes for the match does not change.
+    expect((await get(`series/${seriesId}/episodes?pageSize=1`)).items[0]).not.toHaveProperty("files");
+  });
+
+  it("filters by status and by the facts of one file, and finds a file name", async () => {
+    expect((await list("&filter_fileStatus=missing")).body.total).toBe(5 * EPISODES + 1);
+    expect((await list("&filter_season=2&filter_videoCodec=hevc")).body.total).toBe(24);
+    expect((await list("&search=x265&filter_season=2")).body.total).toBe(24);
+    expect((await list("&search=Secret")).body.total).toBe(0);
+    expect((await list("&filter_videoCodec=undefined")).body.total).toBe(0);
+    await add("second-copy", tv, `${seriesId}:S01E01`, "/media/tv/Harbour Lights/Second x265.mkv", "2160p");
+    try {
+      expect((await row("S01E01")).files).toHaveLength(2);
+      expect((await list("&filter_quality=2160p&filter_videoCodec=hevc")).body.total).toBe(1);
+      expect((await list("&filter_quality=720p&filter_videoCodec=hevc")).body.total).toBe(0);
+    } finally { await kernel.db.deleteFrom("media_catalog").where("fileId", "=", "second-copy").execute(); }
+  });
+
+  it("keeps a file whose episode is not listed, and then calls no episode missing when the number is not readable", async () => {
+    await add("stray", tv, `${seriesId}:S99E01`, "/media/tv/Harbour Lights/Stray.mkv", "1080p");
+    try {
+      const last = (await list("&page=9")).body;
+      expect(last.total).toBe(219);
+      expect(last.items.at(-1)).toMatchObject({ episodeKey: "S99E01", notListed: true, fileStatus: "available", files: [{ fileId: "stray" }] });
+      expect(await row("S05E01")).toMatchObject({ fileStatus: "missing" });
+      await add("unreadable", tv, `${seriesId}:S5E3`, "/media/tv/Harbour Lights/Old.mkv", "1080p");
+      expect(await row("S5E3")).toMatchObject({ notListed: true, files: [{ fileId: "unreadable" }] });
+      expect((await list("&filter_fileStatus=missing")).body.total).toBe(0);
+    } finally { await kernel.db.deleteFrom("media_catalog").where("fileId", "in", ["stray", "unreadable"]).execute(); }
+  });
+
+  it("does not tell an API key the paths, also not through a search", async () => {
+    const key = await keyFor("acquisition.read");
+    const { status, body } = await list("", key);
+    expect(status).toBe(200);
+    expect(body.items[1].files[0]).toMatchObject({ fileId: "f-99-1", quality: "720p" });
+    expect(JSON.stringify(body)).not.toContain("Secret Folder");
+    expect((await list("&search=x265", key)).body.total).toBe(0);
+    expect((await list("", {})).status).toBe(401);
+    expect((await list("", await keyFor("library.read"))).status).toBe(403);
+  });
+});

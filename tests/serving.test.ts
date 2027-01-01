@@ -887,9 +887,16 @@ describe("Media activity: the viewer's own playback sessions", () => {
 
     expect((await fetch(`${address}/api/v1/playback-sessions`)).status).toBe(401);
     expect((await get("/api/v1/playback?sessionsOnly=true", alice)).status).toBe(403);
+    const touch = `/api/v1/playback-session/${aliceOpen.sessionId}/touch`;
+    expect((await post(touch, { paused: true }, alice)).status).toBe(200);
+    await serving().invoke("session-touch", { sessionId: aliceOpen.sessionId, segment: 2 });
     const aliceView = (await (await get("/api/v1/playback-sessions", alice)).json()) as { sessions: Array<Record<string, unknown>> };
     expect(aliceView.sessions.map((row) => row.sessionId)).toEqual([aliceOpen.sessionId]);
     expect(Object.keys(aliceView.sessions[0]!).sort()).toEqual(["durationMs", "fileId", "mode", "positionMs", "sessionId", "startedAt", "state", "title"]);
+    expect(aliceView.sessions[0]!.state).toBe("paused");
+    expect((await post(touch, { paused: false }, bob)).status).toBe(403);
+    expect((await post(touch, { paused: false }, alice)).status).toBe(200);
+    expect(await (await get("/api/v1/playback-sessions", alice)).json()).toMatchObject({ sessions: [{ state: "playing" }] });
     expect(JSON.stringify(aliceView)).not.toContain("Alice laptop");
     const bobView = (await (await get("/api/v1/playback-sessions", bob)).json()) as { sessions: Array<{ sessionId: string }> };
     expect(bobView.sessions.map((row) => row.sessionId)).toEqual([bobOpen.sessionId]);

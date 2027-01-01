@@ -5,7 +5,7 @@ Open **Control → System → Configuration and backups**.
 - **Save configuration on server** writes a complete configuration JSON file to the backup directory.
 - **Export configuration file** downloads the same format to your browser.
 - **Validate and import** checks a selected file and stages it for the next server restart.
-- **Show server backup restore** opens the field **Server backup path**. Enter a path inside the configured backup directory, or the path of a safety file, and select **Validate and restore**. A `.db` file from `tantalar-entrypoint backup` replaces only the database: the current configuration and credentials stay.
+- Open **Server backup restore** to see the field **Server backup path**. Enter a path inside the configured backup directory, or the path of a safety file, and select **Validate and restore**. A `.db` file from `tantalar-entrypoint backup` replaces only the database: the current configuration and credentials stay.
 - **Cancel pending import** cancels an import before restart.
 
 On a new installation, select **Restore from a backup instead** on the first screen. Create a temporary account with **Create account and continue**, choose the file under **Backup file** and select **Check and restore**.

@@ -3,7 +3,7 @@
  * Each test saves pictures in its output folder.
  */
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { signIn } from "./helpers";
+import { signIn, small } from "./helpers";
 import { serveTitleLists } from "./managed-title";
 
 const VIEWS = [["dark", 1440], ["light", 1440], ["dark", 390], ["light", 390]] as const;
@@ -75,7 +75,7 @@ for (const [scheme, width] of VIEWS) {
   test(`tags in Control: ${scheme} ${width}`, async ({ page }) => {
     await prepare(page, scheme, width);
     await page.goto("/#/admin/media/managed/series/series-harbour?section=files");
-    const files = page.getByTestId("managed-series-files-grid");
+    const files = page.getByTestId("series-episodes-grid");
     await expect(files.getByText("H.264").first()).toBeVisible();
     await expectSoft(page, width);
     if (scheme === "dark") {
@@ -94,6 +94,7 @@ for (const [scheme, width] of VIEWS) {
       await button.click();
       await expectSoft(page, width);
       await picture(page, `matching-${layout.split(" ")[0]!.toLowerCase()}`);
+      if (width < 576) expect.soft(await small(local.getByRole("button", { name: /^Filter / })), layout).toEqual([]);
     }
 
     const pages = [["releases", "media/releases/movie/movie-observatory"], ["quality", "acquisition/quality"], ["versions", "acquisition/versions"], ["film-lists", "acquisition/lists"], ["flows", "flows"], ["updates", "system/updates"]] as const;
@@ -117,6 +118,7 @@ for (const [scheme, width] of VIEWS) {
     await expect(grid.getByRole("button", { name: "Filter Codec: HEVC" }).first()).toBeVisible();
     await expectSoft(page, width);
     await picture(page, "movies");
+    if (width < 576) expect(await small(grid.getByRole("button", { name: /^Filter / }))).toEqual([]);
     await grid.getByRole("button", { name: "Details layout" }).click();
     await expectSoft(page, width);
     await picture(page, "movies-details");

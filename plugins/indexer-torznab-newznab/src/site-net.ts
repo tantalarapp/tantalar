@@ -84,6 +84,10 @@ export async function checkPublicUrl(
 
 const OWN_HEADERS = new Set(["host", "connection", "content-length", "transfer-encoding", "accept-encoding", "upgrade"]);
 
+/** HTTP 429, or HTTP 503 with the time of the next try. A browser check has its own message. */
+const asksToWait = ({ statusCode, headers }: http.IncomingMessage): boolean =>
+  statusCode === 429 || (statusCode === 503 && Boolean(headers["retry-after"]) && headers["cf-mitigated"] !== "challenge");
+
 function send(url: URL, request: SiteRequest, signal: AbortSignal, lookup: LookupFunction): Promise<{ response: http.IncomingMessage; body: Buffer }> {
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = { "user-agent": "Mozilla/5.0 (compatible; Tantalar)", accept: "text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.8" };
@@ -91,7 +95,7 @@ function send(url: URL, request: SiteRequest, signal: AbortSignal, lookup: Looku
     if (request.form !== undefined) headers["content-type"] = "application/x-www-form-urlencoded";
     const call = (url.protocol === "https:" ? https : http).request(url, { method: request.form === undefined ? "GET" : "POST", headers: { ...headers, "accept-encoding": "gzip, deflate, br" }, lookup, signal, agent: false }, (response) => {
       // The page of a rate limit is not used. Do not wait for it, so that a slow page cannot hide the limit.
-      if (response.statusCode === 429) {
+      if (asksToWait(response)) {
         response.on("error", () => undefined);
         resolve({ response, body: Buffer.alloc(0) });
         call.destroy();
@@ -142,7 +146,7 @@ export async function fetchSitePage(
     const start = performance.now();
     const { response, body } = await send(url, current, AbortSignal.timeout(Math.max(0, Math.ceil(timeLeft))), checkedLookup);
     timeLeft -= performance.now() - start;
-    const status = response.statusCode ?? 0;
+    const status = asksToWait(response) ? 429 : response.statusCode ?? 0;
     if (status === 429) await hooks?.limited(response.headers["retry-after"]);
     if ([301, 302, 303, 307, 308].includes(status) && response.headers.location && redirects < MAX_REDIRECTS) {
       const next = new URL(response.headers.location, url);

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AvailableUpdate, UpdateStatus } from "@tantalar/contracts";
-import { ProductVersion } from "../src/shell/ProductVersion";
+import { ProductVersion, shortVersion } from "../src/shell/ProductVersion";
 import { UpdateNotice, UpdatesPage } from "../src/shell/UpdatesPage";
 import { interruptions, splitPoint } from "../src/shell/updates-model";
 import { matchingPages, matchingSettings } from "../src/shell/control-search";
@@ -119,7 +119,7 @@ describe("the version", () => {
     mount();
     expect((await screen.findAllByText("0.0.2 Alpha did not install")).length).toBeGreaterThan(0);
     screen.getByText("The disk is full. The installed version still runs.");
-    fireEvent.click(screen.getByRole("button", { name: "Show update log" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update log" }));
     screen.getByText("Starting update to 0.0.2");
   });
 
@@ -180,6 +180,24 @@ describe("the notes", () => {
     expect(within(historyCard).queryByRole("heading", { level: 3, name: "0.0.1 Alpha" })).toBeNull();
     fireEvent.click(showOlder);
     within(historyCard).getByRole("heading", { level: 3, name: "0.0.1 Alpha" });
+  });
+
+  it("keeps the full changelog of a release closed below its short list, and shows none for an older release", async () => {
+    const details = [{ group: "Downloads", changes: ["Codec column: shows <b>HEVC</b>.", "Queue order: stays after a reload."] }, { group: "Phones", changes: ["Menu: opens faster."] }];
+    mock.updates.mockResolvedValue(status({ available: available({ notes: [{ version: "0.0.2", label: "0.0.2 Alpha", changes: ["Downloads: better."], details }] }) }));
+    mock.updateHistory.mockResolvedValue({ releases: [{ version: "0.0.1", label: "0.0.1 Alpha", changes: ["Core: installed version."], day: null, url: "https://example.test/v0.0.1" }], installs: [] });
+    mount();
+    const historyCard = (await heading("Release history")).closest("section")!;
+    await within(historyCard).findByText("Installed version.");
+    const [toggle, ...others] = within(historyCard).getAllByRole("button", { name: /full changelog/i });
+    expect(others).toEqual([]);
+    expect(toggle!.getAttribute("aria-expanded")).toBe("false");
+    expect(within(historyCard).queryByRole("heading", { name: "Downloads" })).toBeNull();
+    fireEvent.click(toggle!);
+    expect(toggle!.getAttribute("aria-expanded")).toBe("true");
+    expect(within(historyCard).getAllByRole("heading", { level: 4 }).map((node) => node.textContent)).toEqual(["Downloads", "Phones"]);
+    within(historyCard).getByText("Shows <b>HEVC</b>.");
+    within(historyCard).getByText("Opens faster.");
   });
 
   it("splits a point only at a short topic", () => {
@@ -492,7 +510,7 @@ describe("while an update runs", () => {
 describe("the quiet signs outside the page", () => {
   beforeEach(() => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ version: "0.0.1", label: "0.0.1 Alpha" }), { status: 200 }))));
 
-  it("turns the version in the header into a link only when an update exists", async () => {
+  it("keeps the installed version in the header and adds a link only when an update exists", async () => {
     mount(<ProductVersion checkUpdates />);
     await screen.findByText("0.0.1 Alpha");
     expect(screen.queryByRole("link")).toBeNull();
@@ -500,7 +518,14 @@ describe("the quiet signs outside the page", () => {
     mock.updates.mockResolvedValue(status({ available: available() }));
     mount(<ProductVersion checkUpdates />);
     expect((await screen.findByRole("link", { name: "Update available" })).getAttribute("href")).toBe("#/admin/system/updates");
+    expect(await screen.findByText("0.0.1 Alpha")).toBeTruthy();
   });
+
+  it.each([
+    ["0.4.2 alpha.20300102.1234", "0.4.2 · 1234"],
+    ["0.4.2 Alpha", "0.4.2 Alpha"],
+    ["1.0.0", "1.0.0"],
+  ])("shortens %s to %s in a narrow header", (label, short) => expect(shortVersion(label)).toBe(short));
 
   it("does not ask for updates outside Control", async () => {
     mount(<ProductVersion />);

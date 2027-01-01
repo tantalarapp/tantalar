@@ -61,6 +61,18 @@ async function attached(sessionId = "one") {
 }
 
 describe("player startup", () => {
+  it("reports a viewer pause and resume with the session position", async () => {
+    await open();
+    const video = await attached();
+    fireEvent.playing(video);
+    fireEvent.pause(video);
+    await wait(10_000);
+    expect(vi.mocked(api.touchPlaybackSession).mock.calls.at(-1)?.[3]).toBe(true);
+    fireEvent.playing(video);
+    await wait(10_000);
+    expect(vi.mocked(api.touchPlaybackSession).mock.calls.at(-1)?.[3]).toBe(false);
+  });
+
   it("names each step until the first picture and explains a slow start", async () => {
     await open();
     expect(status()).toBe("Preparing the stream…");

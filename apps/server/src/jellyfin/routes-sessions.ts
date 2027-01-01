@@ -112,6 +112,7 @@ export function registerSessionRoutes(app: FastifyInstance, context: JellyfinRou
     if (session) {
       await found.serving.invoke("session-touch", {
         sessionId: session.servingSessionId,
+        paused: inputBoolean(request, "IsPaused"),
         ...(positionMs !== undefined ? { positionMs } : {}),
       }).catch(() => undefined);
     }

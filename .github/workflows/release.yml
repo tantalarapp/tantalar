@@ -221,6 +221,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/docs-release.mjs
+            scripts/release-notes.mjs
             docs-site
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v4
@@ -314,8 +315,8 @@ jobs:
         run: |
           if [ "$LATEST" = true ]; then kind=--latest; else kind=--prerelease; fi
           # The app, this page and the website changelog all show the same notes.
-          awk -v heading="## $VERSION · " '/^## /{found=index($0, heading)==1; next} found' docs/release-notes.md > notes.md
-          grep -q '^- ' notes.md
+          # The full changelog is below them, closed until the reader opens it.
+          node scripts/release-notes.mjs "$VERSION" > notes.md
           gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file notes.md "$kind" \
             --title "Tantalar ${VERSION/-/ }" \
             release/* artifacts/sbom.json artifacts/licenses.json artifacts/licenses-summary.txt

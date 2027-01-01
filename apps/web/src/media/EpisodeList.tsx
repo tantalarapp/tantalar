@@ -8,11 +8,9 @@ import { type AriaAttributes, useId, useMemo, useState } from "react";
 import { type ComboboxProps, Select } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { api, type LibraryItem, type SeriesEpisode } from "../api";
-import { CodecTag } from "../components/CodecTag";
 import { RemuxTag } from "../components/RemuxTag";
 import { MediaArtwork } from "../components/MovieMetadata";
 import { patchHistoryState } from "../player/return";
-import { codecLabel } from "../state-label";
 import { WatchedToggle } from "./watched";
 
 const pad = (value: number) => String(value).padStart(2, "0");
@@ -52,7 +50,7 @@ function Season({ episodes, current, onWatch }: {
         const key = episodeKey(episode);
         const title = episodeTitle(episode);
         const selected = episode.fileId === current;
-        const codec = codecLabel(episode.videoCodec);
+        const minutes = episode.episode?.runtimeMinutes;
         return (
           <li key={episode.fileId} aria-current={selected ? "true" : undefined} className="tantalar-media-episode-row">
             <button type="button" className="tantalar-media-episode" data-watch={episode.fileId} onClick={() => onWatch(episode.fileId)}
@@ -68,7 +66,13 @@ function Season({ episodes, current, onWatch }: {
                   </span>
                 ) : null}
                 <span className="tantalar-media-episode__title">{title}</span>
-                {episode.episode?.runtimeMinutes || codec || episode.bluRayRemux ? <span className="tantalar-media-episode__meta">{episode.episode?.runtimeMinutes ? `${episode.episode.runtimeMinutes} min ` : ""}<CodecTag value={episode.videoCodec} /> <RemuxTag value={episode.bluRayRemux} /></span> : null}
+                {minutes || episode.bluRayRemux ? (
+                  <span className="tantalar-media-episode__meta">
+                    {minutes ? `${minutes} min` : null}
+                    {minutes && episode.bluRayRemux ? " " : null}
+                    <RemuxTag value={episode.bluRayRemux} />
+                  </span>
+                ) : null}
               </span>
             </button>
             <WatchedToggle item={episode} label={`${key ? `${key} ` : ""}${title}`} size={16} />

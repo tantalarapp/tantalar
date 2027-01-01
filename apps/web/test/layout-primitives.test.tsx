@@ -71,16 +71,34 @@ describe("ConfirmDialog", () => {
 });
 
 describe("Disclosure", () => {
-  it("uses a labelled Show and Hide button", () => {
+  it("keeps its label and reports the state with aria-expanded", () => {
     const change = vi.fn();
     wrap(<Disclosure label="Advanced diagnostics" onOpenChange={change}><p>Runtime: linux</p></Disclosure>);
-    const toggle = screen.getByRole("button", { name: "Show advanced diagnostics" });
+    const toggle = screen.getByRole("button", { name: "Advanced diagnostics" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByText("Runtime: linux").closest("[hidden]")).toBeTruthy();
     fireEvent.click(toggle);
-    expect(screen.getByRole("button", { name: "Hide advanced diagnostics" }).getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("Runtime: linux").closest("[hidden]")).toBeNull();
+    expect(toggle.textContent).toBe("Advanced diagnostics");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const content = screen.getByText("Runtime: linux").parentElement!;
+    expect(content.hidden).toBe(false);
+    expect(toggle.getAttribute("aria-controls")).toBe(content.id);
     expect(change).toHaveBeenCalledWith(true);
+  });
+
+  it("follows the state from outside", () => {
+    const change = vi.fn();
+    wrap(<Disclosure label="Saved profile" open={false} onOpenChange={change}><p>Endpoint</p></Disclosure>);
+    const toggle = screen.getByRole("button", { name: "Saved profile" });
+    fireEvent.click(toggle);
+    expect(change).toHaveBeenCalledWith(true);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("can be the heading of its section and have a longer name", () => {
+    wrap(<Disclosure label="Technical details" ariaLabel="Technical details for Usenet" headingLevel={3}><p>ID</p></Disclosure>);
+    const heading = screen.getByRole("heading", { level: 3 });
+    expect(within(heading).getByRole("button", { name: "Technical details for Usenet" })).toBeTruthy();
   });
 });
 

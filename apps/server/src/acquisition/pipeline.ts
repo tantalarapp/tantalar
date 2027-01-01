@@ -13,9 +13,11 @@
  *    explicitly healthy (fail-closed kill switch).
  */
 import {
+  CapabilityNames,
   EventTypes,
   DownloadClientError,
   isDownloadClientError,
+  grabPauseOf,
   validateDownloadRequest,
   validateDownloadStatus,
   type CandidateRelease,
@@ -98,7 +100,8 @@ export interface DispatchResult {
     | "no_download_client"
     | "interactive_pick_missing"
     | "duplicate_release"
-    | "dead_release_link";
+    | "dead_release_link"
+    | "grab_limit";
   /** Rejections that a confirmed manual override set aside for this grab. */
   readonly overriddenReasons?: readonly string[];
   /** The release the download client refused, when every fallback was refused. */
@@ -111,6 +114,7 @@ export interface DispatchResult {
 
 const INDEXER_CAP = "dev.tantalar.capability.indexer";
 const DOWNLOAD_CLIENT_CAP = "dev.tantalar.capability.download-client";
+const RELEASE_REQUESTS_CAP = CapabilityNames.ReleaseRequests;
 const TRACKER_RULES_CAP = "dev.tantalar.capability.tracker.rules";
 const VPN_BINDING_CAP = "dev.tantalar.capability.vpn-binding";
 const NATIVE_PROVIDER: Record<ReleaseKind, string> = {
@@ -123,6 +127,9 @@ const OTHER_PROVIDER: Record<ReleaseKind, string> = {
   torrent: "dev.tantalar.plugin.qbittorrent",
   nzb: "dev.tantalar.plugin.sabnzbd",
 };
+
+/** The file of this release comes from its indexer. A magnet link needs no request. */
+const isWebAddress = (url: string): boolean => /^https?:/i.test(url);
 
 async function removeReplaced(client: CapabilityProvider, job: DownloadJobRecord, keepFiles: boolean): Promise<void> {
   const downloadId = job.providerJobId;
@@ -147,12 +154,18 @@ export function heldDownload(job: DownloadJobRecord | null | undefined, sourceUr
 }
 
 /** Add a release. `link` is the address for the client when the search result gave only the page of the release. A client can answer with the failed download that it still holds for the item: drop that one, then add again. */
-export async function addToClient(client: CapabilityProvider, request: DownloadRequest, jobs?: DownloadJobStore, link: Pick<DownloadRequest, "sourceUrl" | "publicOnly"> = request): Promise<{ status: DownloadStatus; droppedJobId?: string }> {
+export async function addToClient(container: ServiceContainer, client: CapabilityProvider, request: DownloadRequest, jobs?: DownloadJobStore, link: Pick<DownloadRequest, "sourceUrl" | "publicOnly"> = request): Promise<{ status: DownloadStatus; droppedJobId?: string }> {
   const { sourceUrl, publicOnly } = link;
-  const add = async () => validateDownloadStatus(
-    await client.invoke("add", { ...request, sourceUrl, ...(publicOnly ? { publicOnly } : {}) }),
-    { itemKey: request.itemKey },
-  );
+  const add = async () => {
+    // This client does not say when it asks the indexer for the file, so the handover counts.
+    if (!client.reportsReleaseRequests && isWebAddress(sourceUrl)) {
+      await container.providers(RELEASE_REQUESTS_CAP)[0]?.invoke("begin", { indexerId: request.trackerId, url: sourceUrl });
+    }
+    return validateDownloadStatus(
+      await client.invoke("add", { ...request, sourceUrl, ...(publicOnly ? { publicOnly } : {}) }),
+      { itemKey: request.itemKey },
+    );
+  };
   const status = await add();
   const held = await jobs?.findByProvider(client.pluginId, status.downloadId);
   if (!held || !isReplaceable(held)) return { status };
@@ -208,6 +221,8 @@ export class GrabPipeline {
     input: DecideInput,
     excludedSources: readonly string[] = [],
     deadReleases: readonly SkippedDeadRelease[] = [],
+    /** The first release that waits for the grab limit of its indexer. */
+    waitingGuid?: string,
   ): Promise<DispatchResult> {
     let checkDestination: (() => Promise<void>) | undefined;
     if (input.refreshContext) {
@@ -291,7 +306,10 @@ export class GrabPipeline {
     }
 
     if (chosenGuid === null) {
-      const reason = deadReleases.length
+      // A release that only waits can still be downloaded later, so it decides before a dead link.
+      const reason = waitingGuid
+        ? "grab_limit"
+        : deadReleases.length
         ? "dead_release_link"
         : excludedSources.length
           ? "duplicate_release"
@@ -308,12 +326,23 @@ export class GrabPipeline {
         verdict,
         blockedReason: reason,
         ...(lastDead ? { refusedGuid: lastDead.guid, deadLinkReason: lastDead.reason } : {}),
+        ...(waitingGuid ? { refusedGuid: waitingGuid } : {}),
         ...(deadReleases.length ? { skippedDeadReleases: deadReleases } : {}),
       };
     }
 
     const chosen = input.candidates.find((c) => c.release.guid === chosenGuid);
     if (!chosen) throw new DownloadClientError("invalid_request", "candidate vanished between steps");
+
+    // Another indexer can have a suitable release now, so leave out the ones that cannot be requested.
+    const withoutIndexer = () => this.#decide(
+      { ...input, candidates: input.candidates.filter(({ release }) => release.indexerId !== chosen.release.indexerId || !isWebAddress(release.downloadUrl)) },
+      excludedSources, deadReleases, waitingGuid ?? chosen.release.guid,
+    );
+    if (input.mode === "automatic" && isWebAddress(chosen.release.downloadUrl)) {
+      const paused = await this.#opts.container.providers(RELEASE_REQUESTS_CAP)[0]?.invoke("paused", { indexerIds: [chosen.release.indexerId] }) as { indexerIds: string[] } | undefined;
+      if (paused?.indexerIds.length) return withoutIndexer();
+    }
 
     // Announce safety: ask the tracker plugin when the release names one.
     if (chosen.release.kind === "torrent" && chosen.release.downloadUrl.startsWith("magnet:") === false) {
@@ -352,10 +381,15 @@ export class GrabPipeline {
       if (isDownloadClientError(error, "duplicate_release")) {
         await emit(EventTypes.GrabDecision, { itemKey: input.itemKey, decided: false, reason: "duplicate_release" });
         if (input.mode === "automatic") {
-          const next = await this.#decide(input, [...excludedSources, releaseSourceRef(chosen.release.downloadUrl)], deadReleases);
+          const next = await this.#decide(input, [...excludedSources, releaseSourceRef(chosen.release.downloadUrl)], deadReleases, waitingGuid);
           return next.grabbed || next.verdict.winnerGuid ? next : { ...next, refusedGuid: next.refusedGuid ?? chosen.release.guid };
         }
         return { grabbed: false, verdict, blockedReason: "duplicate_release" };
+      }
+      // Another grab took the last place after the check above.
+      if (input.mode === "automatic" && grabPauseOf(error)) {
+        await emit(EventTypes.GrabDecision, { itemKey: input.itemKey, decided: false, reason: "grab_limit", releaseId: releaseFingerprint(chosen) });
+        return withoutIndexer();
       }
       if (input.mode === "automatic" && isDeadReleaseLinkError(error)) {
         const detail = error instanceof Error && error.message.trim()
@@ -376,6 +410,7 @@ export class GrabPipeline {
           { ...input, blacklistedGuids: [...(input.blacklistedGuids ?? []), chosen.release.guid] },
           [...excludedSources, releaseSourceRef(chosen.release.downloadUrl)],
           nextDead,
+          waitingGuid,
         );
         return next.grabbed || next.verdict.winnerGuid
           ? next
@@ -492,7 +527,7 @@ export class GrabPipeline {
     const held = heldDownload(await this.#opts.jobs?.findActive(itemKey, request.kind === "nzb" ? "usenet" : "torrent", versionId), request.sourceUrl);
     if (held) throw Object.assign(new Error(held), { statusCode: 409 });
     // The job keeps the link of the search result, so that the same release is recognized later.
-    let { status, droppedJobId } = await addToClient(clientProvider, request, this.#opts.jobs, await this.#downloadLink(candidate));
+    let { status, droppedJobId } = await addToClient(this.#opts.container, clientProvider, request, this.#opts.jobs, await this.#downloadLink(candidate));
     if (this.#opts.jobs) {
       const sourceRef = releaseSourceRef(request.sourceUrl);
       let createdRecordId: string | null = null;

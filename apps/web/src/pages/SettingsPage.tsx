@@ -782,10 +782,12 @@ function searchLimit(indexer: IndexerRecord): string | null {
   if (!pause) return null;
   const time = formatUpcomingTime(pause.recoverAt);
   const until = time ? ` until ${time}` : "";
-  const cause = pause.reason === "provider" ? `The indexer paused all searches${until}.`
-    : pause.reason === "window" ? `All searches are paused${until}, because this indexer is at its search limit.`
-    : `Automatic searches are paused${until}, because this indexer is at its ${pause.reason === "hour" ? "hourly" : "daily"} limit.`;
-  return `${cause} They start again automatically. A test does not change this.`;
+  const cause = pause.reason === "provider" ? `The indexer accepts no more requests now, so Tantalar paused all searches${until}.`
+    : pause.reason === "window" ? `Tantalar paused all searches${until}. Account search limit reached.`
+    : pause.reason === "hour" || pause.reason === "day" ? `Tantalar paused automatic searches${until}. Saved ${pause.reason === "hour" ? "hourly" : "daily"} limit reached.`
+    : pause.reason === "grabs" ? `Tantalar paused automatic searches and download requests (grabs)${until}. Account grab limit reached.`
+    : `The indexer accepts no more download requests (grabs) now, so Tantalar paused automatic searches${until}.`;
+  return `${cause} Searches start again automatically. A test does not change this.`;
 }
 
 function IndexerRow({ indexer, onToggle, onTested }: {
@@ -1700,9 +1702,8 @@ function McpSetup({ status, onOpenAudit }: { readonly status: McpStatus; readonl
 
       <Divider />
 
-      <Disclosure label="Available tools">
-      <section aria-labelledby="mcp-tools-heading">
-        <Title order={3} id="mcp-tools-heading">Available tools</Title>
+      <Disclosure label="Available tools" headingLevel={3}>
+      <section aria-label="Available tools">
         {status.tools.length === 0 ? <Text size="sm" c="dimmed">No tools reported by the module.</Text> : (
           <Stack gap="xs" mt="sm">
             {status.tools.map((tool) => (

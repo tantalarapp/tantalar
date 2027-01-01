@@ -82,6 +82,7 @@ import { MediaSearch } from "./media/MediaSearch";
 import { ColourModeSwitch } from "./theme/ColourModeSwitch";
 import { MediaAccessContext } from "./media/MediaCardMenu";
 import { clearTitleReturn } from "./media/title-link";
+import { trackManagedList } from "./shell/managed-list-return";
 import { markDirectPlayer, playerOrigin, trackPlayer, trackScroll } from "./player/return";
 
 const RouteFallback = (
@@ -275,7 +276,6 @@ function ActiveControlNavigation(props: {
   area?: ControlArea;
   child?: ControlChild;
   collapsed: boolean;
-  mobile: boolean;
   onNavigate: (area: ControlArea, child?: ControlChild, issue?: string) => void;
 }) {
   const activity = useNavActivity(props.area === "playback");
@@ -438,6 +438,7 @@ function ProductApp() {
     const onHashChange = (event: HashChangeEvent) => {
       const next = requestedRoute();
       trackPlayer(event.oldURL, hash => hash.replace(/^#\/?/, "") ? parseHash(hash).name : "root", next?.name === "player" ? next.fileId : null);
+      trackManagedList(event.oldURL);
       setRoute(next ?? (signedIn && !startPage.isFetching ? rootRoute() : null));
       closeNav();
     };
@@ -701,6 +702,23 @@ function ProductApp() {
     }
   };
 
+  const navigationToggle = isDesktop ? (
+    <ActionIcon
+      variant="subtle"
+      size="lg"
+      className="tantalar-nav-collapse"
+      aria-label={railCollapsed ? "Expand navigation" : "Collapse navigation"}
+      aria-expanded={!railCollapsed}
+      aria-controls="tantalar-navbar"
+      title={railCollapsed ? "Expand navigation" : "Collapse navigation"}
+      onClick={toggleDesktopNavigation}
+    >
+      {railCollapsed
+        ? <IconChevronRight className="tantalar-nav-icon" aria-hidden="true" />
+        : <IconChevronLeft className="tantalar-nav-icon" aria-hidden="true" />}
+    </ActionIcon>
+  ) : null;
+
   return (
     <CollectionUserContext.Provider key={userId ?? "anonymous"} value={userId}>
     <ThemeEngineProvider adminId={userId}>
@@ -781,30 +799,12 @@ function ProductApp() {
           className="tantalar-shell-navbar"
           aria-label={isControl ? "Control navigation" : "Media navigation"}
         >
-          <div className="tantalar-nav-header" data-collapsed={railCollapsed || undefined}>
-            {isDesktop ? (
-              <ActionIcon
-                variant="subtle"
-                size="lg"
-                className="tantalar-nav-collapse"
-                aria-label={railCollapsed ? "Expand navigation" : "Collapse navigation"}
-                aria-expanded={!railCollapsed}
-                aria-controls="tantalar-navbar"
-                title={railCollapsed ? "Expand navigation" : "Collapse navigation"}
-                onClick={toggleDesktopNavigation}
-              >
-                {railCollapsed
-                  ? <IconChevronRight className="tantalar-nav-icon" aria-hidden="true" />
-                  : <IconChevronLeft className="tantalar-nav-icon" aria-hidden="true" />}
-              </ActionIcon>
-            ) : null}
-          </div>
+          {isControl ? null : <div className="tantalar-nav-header" data-collapsed={railCollapsed || undefined}>{navigationToggle}</div>}
           {isControl ? (
             <ActiveControlNavigation
               area={route.name === "admin" ? route.area : undefined}
               child={route.name === "admin" ? route.child : undefined}
               collapsed={railCollapsed}
-              mobile={!isDesktop}
               onNavigate={(area, child, issue) => navigate({ name: "admin", area, ...(child ? { child } : {}), ...(issue ? { issue } : {}) })}
             />
           ) : (
@@ -812,6 +812,8 @@ function ProductApp() {
               {mediaNavigation}
             </Stack>
           )}
+          {/* The Control links start directly below the logo, so the button is after them. */}
+          {isControl && isDesktop ? <div className="tantalar-nav-header tantalar-nav-header--end" data-collapsed={railCollapsed || undefined}>{navigationToggle}</div> : null}
           <div
             className="tantalar-navigation-footer tantalar-account-footer"
             data-collapsed={railCollapsed || undefined}

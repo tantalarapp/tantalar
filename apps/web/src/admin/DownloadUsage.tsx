@@ -188,25 +188,6 @@ function UsageTable({ usage }: { usage: Usage }) {
   </div>;
 }
 
-function SpeedTable({ samples, disk }: { samples: readonly SpeedPoint[]; disk: string }) {
-  if (samples.length === 0) return <Text size="sm" c="dimmed">No speed samples yet</Text>;
-  return <div className="tantalar-download-usage__scroll" tabIndex={0} role="region" aria-label="Speed samples">
-    <table className="tantalar-download-usage__table tantalar-striped">
-      <thead><tr><th scope="col">Time</th><th scope="col">Speed</th><th scope="col">{disk} used</th></tr></thead>
-      <tbody>
-        {[...samples].reverse().map(sample => {
-          const volume = sample.disk;
-          return <tr key={sample.at}>
-            <th scope="row">{timeLabel(sample.at, true)}</th>
-            <td>{speedLabel(sample.bytesPerSecond)}</td>
-            <td>{volume ? `${percentLabel(volume.usedBytes / volume.totalBytes * 100)} of ${formatBytes(volume.totalBytes)}` : "Unavailable"}</td>
-          </tr>;
-        })}
-      </tbody>
-    </table>
-  </div>;
-}
-
 /** Same footprint as the chart, so loading, errors and empty periods do not move the queue. */
 function ChartMessage({ actions, children, busy }: { actions: ReactNode; children: ReactNode; busy?: boolean }) {
   return <div className="tantalar-usage-chart">
@@ -325,7 +306,8 @@ export function DownloadUsage() {
       <div className="tantalar-download-usage__controls">
         <SegmentedSwitch size="xs" value={view} aria-label="Chart period" data={VIEWS}
           onChange={value => { setView(value); if (value !== "live") setDays(value); }} />
-        <Button type="button" variant="default" size="xs" className="tantalar-download-usage__toggle"
+        {/* Live has no table. The hidden button keeps its space, so the period control does not move under the pointer. */}
+        <Button type="button" variant="default" size="xs" className="tantalar-download-usage__toggle" style={{ visibility: live ? "hidden" : undefined }}
           aria-expanded={open} aria-controls={tableId} data-open={open || undefined} onClick={() => setOpen(!open)}>
           {open ? "Hide table" : "Show table"}
         </Button>
@@ -339,20 +321,12 @@ export function DownloadUsage() {
     ) : null}
     {excluded?.length ? <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>Excludes {excluded.join(", ")}. These clients do not report usage right now.</Text> : null}
     {chart}
-    <div id={tableId} className="tantalar-download-usage__history" hidden={!open}>
-      {live
-        ? <SpeedTable samples={samples} disk={disk} />
-        : usage.isError
-          ? <Text size="sm" c="dimmed">Usage is unavailable</Text>
-          : usage.data ? <UsageTable usage={usage.data} /> : <Text size="sm" c="dimmed" role="status">Loading…</Text>}
+    <div id={tableId} className="tantalar-download-usage__history" hidden={live || !open}>
+      {usage.isError
+        ? <Text size="sm" c="dimmed">Usage is unavailable</Text>
+        : usage.data ? <UsageTable usage={usage.data} /> : <Text size="sm" c="dimmed" role="status">Loading…</Text>}
       <Text size="xs" c="dimmed" className="tantalar-download-usage__note">
-        {live
-          ? `Speed and disk samples that the server takes every 2 seconds, kept for 5 minutes. ${diskKind === "usenet"
-            ? "The chart shows the disk that holds the first configured Usenet download folder."
-            : diskKind === "torrent"
-              ? "The chart shows the disk that holds the first configured torrent download folder."
-              : "No download disk reading is available."} A break in a line means no measurement.`
-          : <>Includes native Usenet downloads, fill servers and torrent peers. External download clients are excluded. Days use the server time zone{usage.data?.timeZone ? ` (${usage.data.timeZone})` : ""}. Days without measured transfers are not listed, and the chart leaves them empty.</>}
+        Includes native Usenet downloads, fill servers and torrent peers. External download clients are excluded. Days use the server time zone{usage.data?.timeZone ? ` (${usage.data.timeZone})` : ""}. Days without measured transfers are not listed, and the chart leaves them empty.
       </Text>
     </div>
   </section>;

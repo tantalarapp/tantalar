@@ -104,6 +104,43 @@ describe("torrent-native download slots", () => {
     expect((await status(first.downloadId)).state).toBe("completed");
   });
 
+  it("starts waiting torrents in the moved order after a reload and never stops the running one", async () => {
+    await mount();
+    const [run, a, b, c] = [await add("Run"), await add("WaitA"), await add("WaitB"), await add("WaitC")].map(job => job.downloadId) as [string, string, string, string];
+    await client("advance");
+    expect(await engineCap("queue-order")).toEqual({ started: [run], waiting: [a, b, c] });
+    await expect(engineCap("queue-move", { downloadId: c, before: a, seen: [a, b, c] })).resolves.toEqual({ moved: true, started: [run], waiting: [c, a, b] });
+    expect(await states(run, c)).toEqual(["downloading", "queued"]);
+    await expect(engineCap("queue-move", { downloadId: run, step: "last" })).resolves.toEqual({ moved: false, reason: "not_waiting" });
+    await expect(engineCap("queue-move", { downloadId: b, step: "first", seen: [a, b, c] })).resolves.toEqual({ moved: false, reason: "order_changed" });
+
+    await unmount();
+    await mount();
+    expect(await engineCap("queue-order")).toEqual({ started: [run], waiting: [c, a, b] });
+    const started: string[] = [];
+    for (let i = 0; i < 40 && started.length < 4; i++) {
+      await client("advance");
+      for (const id of [run, a, b, c]) if (!started.includes(id) && (await status(id)).receivedBytes > 0) started.push(id);
+    }
+    expect(started).toEqual([run, c, a, b]);
+  });
+
+  it("does not start a torrent by the old order when a move lands during the VPN check", async () => {
+    await mount();
+    const [run, a, b] = [await add("Run"), await add("OldNext"), await add("NewNext")].map(job => job.downloadId) as [string, string, string];
+    await client("advance");
+    await client("pause", { downloadId: run });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(ctx, "invoke").mockImplementationOnce(async () => { await gate; return { allowDispatch: true, health: "healthy" }; });
+    const pass = client("advance");
+    await engineCap("queue-move", { downloadId: b, step: "first" });
+    release();
+    await pass;
+    expect((await status(b)).receivedBytes).toBeGreaterThan(0);
+    expect((await status(a)).receivedBytes).toBe(0);
+  });
+
   it("gives a manual pause's slot to the next torrent and keeps queue priority after resume", async () => {
     await mount();
     const first = await add("PauseFirst");

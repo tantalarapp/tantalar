@@ -40,7 +40,7 @@ test("connects a WireGuard profile in two actions, reports protection, and confi
   await page.locator('input[type="file"]').setInputFiles({ name: "provider.conf", mimeType: "text/plain", buffer: Buffer.from("[Interface]\n# UI fixture; the Linux proof uses a real generated WireGuard profile.\n") });
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Download protection" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Preview saved profile" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Saved profile" })).toBeVisible();
   // The state is a tag, so product text styles must not change its weight.
   await expect(page.locator(".tantalar-vpn .tantalar-metadata-tag")).toHaveCSS("font-weight", "600");
   await page.locator(".tantalar-vpn").screenshot({ path: test.info().outputPath("vpn-state.png") });

@@ -69,6 +69,8 @@ export function humanReason(code: string, detail?: { quality?: string }): string
       return "Rejected: too few seeders";
     case "seeders_not_reported":
       return "Rejected: indexer did not report a seeder count";
+    case "grab_limit":
+      return "Tantalar paused this download request (grab). Check Indexers for the account limit or indexer refusal.";
     case "duplicate_release":
       return "Another version of this title already uses this release.";
     case "release_held_by_sibling_version":

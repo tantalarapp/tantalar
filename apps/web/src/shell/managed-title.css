@@ -5,6 +5,7 @@
  */
 .manage-page {
   --u: var(--tantalar-space-unit, 4px);
+  --nav-height: 2.25rem;
   width: min(100%, 72rem);
   min-width: 0;
   margin-inline: auto;
@@ -78,7 +79,7 @@
   gap: calc(var(--u) * 1);
 }
 .manage-nav__link {
-  min-height: 2.25rem;
+  min-height: var(--nav-height);
   padding: 0 calc(var(--u) * 3);
   border: 0;
   border-radius: var(--tantalar-radius-md, 8px);
@@ -192,6 +193,28 @@
 .manage-files__name { white-space: normal; overflow-wrap: anywhere; }
 .tantalar-managed-file.manage-files__name:focus-visible { outline-offset: -2px; border-radius: 4px; }
 #manage-files-heading:focus { outline: none; }
+
+/* The files of an episode: each name starts on the edge of the title, and its facts follow. */
+.manage-episode__files { margin: 0; padding: 0; list-style: none; display: grid; gap: calc(var(--u) * 2); font-size: 0.875rem; line-height: 1.4; }
+/* The files start below the preview and use the full width of the card. On a narrow card they come before the button. */
+@container (max-width: 44rem) {
+  #manage-episodes [data-list="summary"] .tantalar-explorer__field[data-action] { order: 1; }
+  #manage-episodes [data-list="summary"] .manage-files__name { flex-basis: 100%; }
+}
+.manage-episode__files li { display: flex; flex-wrap: wrap; align-items: baseline; gap: calc(var(--u) * 1) calc(var(--u) * 3); min-width: 0; }
+.manage-episode__files .manage-files__name { flex: 0 1 auto; min-width: 0; }
+.manage-episode__tags { display: inline-flex; flex-wrap: wrap; gap: calc(var(--u) * 2); }
+.manage-episode__note { color: var(--tantalar-color-text-dimmed, #a3a8b3); }
+.manage-episode__status[data-missing] { color: color-mix(in srgb, var(--tantalar-color-warning) 80%, var(--tantalar-color-text)); font-weight: 600; }
+:root[data-mantine-color-scheme="light"] .manage-episode__status[data-missing] { color: color-mix(in srgb, var(--tantalar-color-warning) 55%, var(--tantalar-color-text)); }
+.manage-match-toggle.mantine-Button-root[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--tantalar-color-text-dimmed, #a3a8b3) 55%, var(--tantalar-color-border, #2d3039));
+  background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 9%, var(--tantalar-color-surface-raised, #1f222b));
+}
+.manage-match-form { display: grid; gap: calc(var(--u) * 3); min-width: 0; }
+.manage-match-form[data-kind="movie"] { margin-top: calc(var(--u) * 4); }
+/* Above the episodes, the form is its own block. */
+.manage-match-form[data-kind="series"] { padding: calc(var(--u) * 4); border: 1px solid var(--tantalar-color-border, #2d3039); border-radius: var(--tantalar-radius-md, 8px); }
 /* Equal digits keep the dates and running times of the episode rows in line. */
 /* A film icon stands in for a missing preview. Its text stays as the accessible name. */
 #manage-episodes .tantalar-movie-artwork [role="img"] { align-content: center; font-size: 0; }
@@ -214,7 +237,7 @@
   }
   .manage-nav__link { flex: 0 0 auto; text-align: center; }
   /* The links cover the top of the page here, so a section stops below them. */
-  .manage-section { scroll-margin-top: calc(var(--app-shell-header-offset, 64px) + 2.25rem + var(--u) * 7); }
+  .manage-section { scroll-margin-top: calc(var(--app-shell-header-offset, 64px) + var(--nav-height) + var(--u) * 7); }
 }
 /* Also on tablets, where the side menu makes the card about as narrow as on a phone. */
 @media (max-width: 56em) {
@@ -229,6 +252,14 @@
 @media (max-width: 40em) {
   .manage-fields, .manage-artwork { grid-template-columns: minmax(0, 1fr); }
   .manage-artwork__slot[data-variant="poster"] .manage-artwork__frame { max-width: 12rem; }
+}
+/* A finger needs 44px. */
+@media (max-width: 47.99em), (pointer: coarse) {
+  .manage-page { --nav-height: 2.75rem; }
+  .managed-back.mantine-Button-root,
+  .manage-page :is(.manage-hero, .manage-review, .manage-content) .mantine-Button-root:not(.tantalar-explorer__layout),
+  .manage-overview .media-tags .mantine-Input-input { min-height: 2.75rem; }
+  .manage-overview .media-tags .mantine-Group-root > .mantine-Button-root { flex-shrink: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .manage-nav__link, .manage-artwork__frame { transition: none; }

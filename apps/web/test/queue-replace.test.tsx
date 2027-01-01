@@ -79,18 +79,21 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("queue row pause or resume toggle", () => {
-  it("is one icon-only button, placed to the left of the title cell, that names its action and title", async () => {
+  it("is one icon-only button, placed before Queue and Title, that names its action and title", async () => {
     jobs = [MOVIE, { ...MOVIE, jobId: "job-p", state: "paused" }, { ...MOVIE, jobId: "job-f", state: "failed", failureReason: "CRC" }];
     renderQueue();
     const pause = await screen.findByRole("button", { name: "Pause Elf Me" });
     expect(pause.textContent).toBe("");
-    // In Details view the toggle sits in its own leading cell directly before the Title cell, not in Actions.
+    // The leading toggle keeps its own cell before the first data column.
     const row = pause.closest("tr")!;
     const cells = [...row.children];
     const toggleCell = pause.closest("td")!;
     expect(toggleCell.classList.contains("tantalar-grid-leading")).toBe(true);
     expect(cells.indexOf(toggleCell)).toBe(1);
-    expect(cells[2]!.textContent).toContain("Elf Me");
+    const headers = row.closest("table")!.querySelectorAll("thead th");
+    expect(headers[2]!.textContent).toBe("Queue");
+    expect(headers[3]!.textContent).toBe("Title");
+    expect(cells[3]!.textContent).toContain("Elf Me");
     expect(screen.getByTestId("remove-job-m").closest("td")).not.toBe(toggleCell);
     const resume = screen.getByRole("button", { name: "Resume Elf Me" });
     expect(resume.getAttribute("data-testid")).toBe("resume-job-p");

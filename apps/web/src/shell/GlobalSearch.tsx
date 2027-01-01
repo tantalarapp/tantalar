@@ -557,6 +557,7 @@ export function GlobalSearch({
           onClick={reveal}
         >
           <IconMagnifyingglass aria-hidden="true" fill="currentColor" />
+          <span>Search</span>
         </button>
       ) : (
         <div className="tantalar-global-search__field">

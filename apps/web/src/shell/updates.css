@@ -595,8 +595,43 @@
   color: var(--tantalar-color-text, #f2f4ee);
 }
 
-.updates-older > .tantalar-disclosure > button {
+/* The full changelog of one version, below its short list. */
+.updates-list + .updates-full {
   margin: 0 20px 16px;
+}
+
+.updates-changelog__content .updates-list + .updates-full {
+  margin: 0;
+}
+
+.updates-full__group {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.updates-full__group:first-child {
+  margin-top: 8px;
+}
+
+.updates-full__group + .updates-full__group {
+  margin-top: 20px;
+}
+
+.updates-full__group h4 {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.updates-full__group .updates-list {
+  padding: 0;
+  border-top: 0;
+}
+
+.updates-older > .tantalar-disclosure > button {
+  margin: 0 20px 8px;
 }
 
 .updates-older--toggle {
@@ -1314,8 +1349,13 @@
     padding-inline: 16px;
   }
 
-  .updates-changelog__content .updates-list {
+  .updates-changelog__content .updates-list,
+  .updates-full__group .updates-list {
     padding-inline: 0;
+  }
+
+  .updates-list + .updates-full {
+    margin-inline: 16px;
   }
 
   .updates-older > .tantalar-disclosure > button {
@@ -1372,10 +1412,6 @@
   .updates-version-copy {
     width: 40px;
     height: 40px;
-  }
-
-  .updates-older > .tantalar-disclosure > button {
-    min-height: 44px;
   }
 
   .updates-console__btn {

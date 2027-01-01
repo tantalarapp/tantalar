@@ -120,13 +120,19 @@ describe("the hooks of a site job", () => {
     await expect(runSiteJob(search("one"), 10_000, hooks({ limited: async () => { throw own; } }))).rejects.toBe(own);
   });
 
-  it.each([["120"], ["Wed, 01 Jul 2026 10:00:00 GMT"], [undefined]])("tells the wait time %s of a rate limit before it rejects", async (retryAfter) => {
+  it.each([[429, "120"], [429, "Wed, 01 Jul 2026 10:00:00 GMT"], [429, undefined], [503, "60"]] as const)("reports HTTP %s with wait time %s before it rejects", async (status, retryAfter) => {
     // The page never ends and is not packed as it says: the limit counts at once.
-    answer = (_request, response) => void response.writeHead(429, { "content-encoding": "gzip", ...(retryAfter ? { "retry-after": retryAfter } : {}) }).write("slow");
+    answer = (_request, response) => void response.writeHead(status, { "content-encoding": "gzip", ...(retryAfter ? { "retry-after": retryAfter } : {}) }).write("slow");
     const failure = await runSiteJob(search("one"), 5_000, hooks()).catch((error: unknown) => { log.push("rejected"); return error; });
     expect(failure).toBeInstanceOf(IndexerError);
     expect(failure).toMatchObject({ code: "rate_limited", message: "the site is rate limited" });
     expect(log).toEqual(["ask", "/one", `limited ${retryAfter}`, "rejected"]);
+  });
+
+  it("treats a 503 without a waiting time as an unavailable site", async () => {
+    answer = (_request, response) => void response.writeHead(503).end();
+    await expect(runSiteJob(search("one"), 5_000, hooks())).rejects.toMatchObject({ code: "unavailable" });
+    expect(log).toEqual(["ask", "/one"]);
   });
 
   it("does not ask for an address that it refuses", async () => {

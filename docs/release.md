@@ -1,6 +1,6 @@
 # Releasing Tantalar
 
-Current release: **0.1.1 Alpha** (`0.1.1-alpha.20261231.1693`).
+Current release: **0.1.1 Alpha** (`0.1.1-alpha.20270101.1850`).
 
 Status: **pre-release**. Alpha releases can change configuration and data
 formats between versions. Back up before every upgrade (see [deploy.md](deploy.md)).
@@ -26,7 +26,7 @@ pnpm version:set <semver> "<human label>" <channel>
 pnpm run version:check
 ```
 
-`version:set` also gives the section "Unreleased" in the [release notes](release-notes.md) its version. The app shows these notes before an update, so write them in plain words. A release without a section, or without "Changes", stops.
+`version:set` also gives the section "Unreleased" in the [release notes](release-notes.md) its version. The app shows these notes before an update, so write them in plain words. A release without a section, without "Changes" or without a "Full changelog" stops. The full changelog holds every change that a person can notice, in groups. The app, the guides and the GitHub release show it closed below the short list.
 
 A version with a prerelease suffix is published
 as a GitHub prerelease when a stable version exists. Until then, each new alpha
@@ -83,7 +83,7 @@ macOS warns about a downloaded app without an Apple signature. The workflow sign
 
 ## The release file
 
-Each installed Tantalar reads `update.json` one time a day, if the administrator did not turn the check off. The file has the version, the notes of this version and of at most 20 older ones, and the size and SHA-256 of each download. An Ed25519 signature covers all of it. An installed copy accepts only a file that a key in `RELEASE_KEYS` signed ([`update-feed.ts`](../apps/server/src/update-feed.ts)). `SHA256SUMS` cannot do this, because it comes from the same place as the downloads.
+Each installed Tantalar reads `update.json` one time a day, if the administrator did not turn the check off. The file has the version, the notes of this version and of at most 20 older ones, each with its full changelog, and the size and SHA-256 of each download. When the file gets larger than 256 KB, the oldest versions lose their full changelog. An Ed25519 signature covers all of it. An installed copy accepts only a file that a key in `RELEASE_KEYS` signed ([`update-feed.ts`](../apps/server/src/update-feed.ts)). `SHA256SUMS` cannot do this, because it comes from the same place as the downloads.
 
 | Key | Where the private half is |
 |---|---|

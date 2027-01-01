@@ -295,27 +295,27 @@ export function IdentifyFileForm({ target, onMatched, onError, onChoose, onFileR
       const { candidate, key: versionKey } = choice;
       const wanted = choice.managed?.wantedVersionProfileIds;
       const versions = wanted ?? ["default"];
-      return <Group key={versionKey} wrap="nowrap" align="flex-start" className="local-file-identify__candidate">
+      return <div key={versionKey} className="tantalar-artwork-flow local-file-identify__candidate">
         <MediaArtwork src={candidate.artworkUrl} title={candidate.title} compact />
-        <div className="local-file-identify__details">
+        <div className="tantalar-artwork-flow__copy">
           <Text fw={600}>{candidate.title}{candidate.year ? ` (${candidate.year})` : ""}</Text>
           {/* A saved title is told apart from a provider result with the same name. */}
           {versionKey.startsWith("managed:") ? <Text size="xs" c="dimmed">{candidate.provider && candidate.externalId ? "In Tantalar" : "Local title in Tantalar"}</Text> : null}
-          <Text size="sm" lineClamp={2}>{candidate.overview}</Text>
+          {candidate.overview ? <Text size="sm" lineClamp={2}>{candidate.overview}</Text> : null}
           {/* A Default-only title has nothing to choose, so the select stays hidden. */}
-          {candidate.kind === "movie" && (versions.length > 1 || versions[0] !== "default") ? <NativeSelect label={`Version for ${candidate.title}`} value={selectedVersions[versionKey] ?? wanted?.[0] ?? "default"}
+          {candidate.kind === "movie" && (versions.length > 1 || versions[0] !== "default") ? <div data-below><NativeSelect mt="xs" label={`Version for ${candidate.title}`} value={selectedVersions[versionKey] ?? wanted?.[0] ?? "default"}
             data={versions.map(id => ({ value: id, label: profiles.data?.profiles.find(profile => profile.id === id)?.name ?? (id === "default" ? "Default" : "Unavailable version") }))}
-            onChange={event => { setSelectedVersions({ ...selectedVersions, [versionKey]: event.currentTarget.value }); setFailure(null); }} disabled={busy || managed.isPending || managed.isError} /> : null}
+            onChange={event => { setSelectedVersions({ ...selectedVersions, [versionKey]: event.currentTarget.value }); setFailure(null); }} disabled={busy || managed.isPending || managed.isError} /></div> : null}
           {candidate.kind === "series" && !group && choice.managed && (!EPISODE_KEY.test(episode) || /^S0+E/.test(episode))
             ? <SpecialPicker seriesId={choice.managed.id} title={candidate.title} value={episode} disabled={busy} onPick={value => { setEpisode(value); setEpisodeError(""); }} /> : null}
-          <Button size="xs" mt="xs" variant="default" loading={busyKey === versionKey} disabled={busy || matches.isFetching || query !== input.trim() || !managed.isSuccess} onClick={() => void match(choice)}
-            {...(actionLabel ? { "aria-label": `${actionLabel} to ${candidate.title}` } : {})}>{actionLabel ?? `Use this ${kind}`}</Button>
+          <div data-below><Button size="xs" mt="xs" variant="default" loading={busyKey === versionKey} disabled={busy || matches.isFetching || query !== input.trim() || !managed.isSuccess} onClick={() => void match(choice)}
+            {...(actionLabel ? { "aria-label": `${actionLabel} to ${candidate.title}` } : {})}>{actionLabel ?? `Use this ${kind}`}</Button></div>
           {failure?.key === versionKey && failure.copy && failure.retry ? <Text size="sm" c="var(--tantalar-color-danger)" mt="xs" role="status">{failure.message}</Text> : null}
           {failure?.key === versionKey && failure.copy && failure.item ? <CopyConflict copy={failure.copy} title={candidate.title} busy={busy} fileId={target.fileId} onRemoved={onFileRemoved}
             onKeep={() => void match(choice, { item: failure.item!, copy: failure.copy! })} onCancel={() => setFailure(null)} /> : null}
           {failure?.key === versionKey && !failure.copy ? <Text ref={errorRef} size="sm" role="alert" mt="xs" className="local-file-identify__error">{failure.message}</Text> : null}
         </div>
-      </Group>;
+      </div>;
     })}
     {matches.data?.candidates.length === 0 && !saved.length ? <Text size="sm">No matching titles. Change the search text{group ? "" : " or the media type"}.</Text> : null}
     {group ? null : <LocalTitleOption onFileRemoved={onFileRemoved} fileId={target.fileId} kind={kind} episode={episode} query={input}

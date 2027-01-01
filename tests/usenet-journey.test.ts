@@ -109,7 +109,7 @@ it.each(["movie", "series"] as const)("searches, downloads, imports, manages, an
     mkdirSync(mediaRoot);
     const library = await request("/api/v1/libraries", "POST", { name: "Journey", rootPath: mediaRoot, kind }, 201);
     await request("/api/v1/acquisition/usenet", "PUT", { servers: [{ id: "fixture", name: "Fixture", host: "localhost", port: (nntp.address() as AddressInfo).port, tls: "implicit", username: "fixture", password: "fixture-password", confirmPassword: "fixture-password", priority: 0, connections: 1 }] });
-    await request("/api/v1/indexers", "POST", { name: "Fixture", protocol: "newznab", baseUrl: indexerUrl, apiKey: "fixture", enabled: true }, 201);
+    await request("/api/v1/indexers", "POST", { name: "Fixture", protocol: "newznab", baseUrl: indexerUrl, apiKey: "fixture", enabled: true, limits: { maxGrabsPerWindow: 1 } }, 201);
     const search = await request(`/api/v1/acquisition/search?query=Journey&kind=${kind}`);
     const managed = await request("/api/v1/acquisition/managed", "POST", { ...search.data.candidates[0], destinationLibraryId: library.data.library.id, qualityProfile: "any", minimumAvailability: "announced" }, 201);
     const path = `/api/v1/acquisition/managed/${kind}/${managed.data.item.id}`;
@@ -156,6 +156,10 @@ it.each(["movie", "series"] as const)("searches, downloads, imports, manages, an
       if (row?.importHandoffPath) break;
       await new Promise(done => setTimeout(done, 200));
     } while (Date.now() < deadline);
+    expect(nzbRequests).toBe(1);
+    // The process of the download client asked for the file, and core counted that one request.
+    expect((await request("/api/v1/indexers")).data.indexers[0].grabs).toMatchObject({ used: 1, remaining: 0, reason: "limit" });
+    await request("/api/v1/queue", "POST", { kind: "usenet", title: "Pasted", sourceUrl: `${indexerUrl}/release.nzb?id=2&token=fixture` }, 409);
     expect(nzbRequests).toBe(1);
     expect(row?.state).toBe("completed");
     expect(row?.importHandoffPath, importErrors.join("\n")).toBeTruthy();

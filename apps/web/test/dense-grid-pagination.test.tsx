@@ -245,6 +245,21 @@ describe("DenseGrid opt-in pagination", () => {
     expect(headers[0]).toContain("Name");
   });
 
+  it("puts a column that a saved order does not name after its default neighbour, where it can move", async () => {
+    const saved = vi.fn();
+    const letters = ["a", "b", "c", "d"].map(id => ({ id, header: id.toUpperCase(), accessorKey: id }));
+    const grid = (columnOrder: string[]) => <MantineProvider><DenseGrid testId="new-column" columns={letters} data={[{ a: 1, b: 2, c: 3, d: 4 }]} layout={{ hiddenColumns: [], density: "dense", columnOrder }} onLayoutChange={saved} /></MantineProvider>;
+    const headers = () => screen.getAllByRole("columnheader").map(header => header.textContent);
+    const { rerender } = render(grid(["d", "a", "c"]));
+    expect(headers()).toEqual(["D", "A", "B", "C"]);
+    fireEvent.click(screen.getByRole("button", { name: "Customize" }));
+    fireEvent.click(await screen.findByText("Move B right", { exact: true }));
+    expect(saved).toHaveBeenCalledWith(expect.objectContaining({ columnOrder: ["d", "a", "c", "b"] }));
+    // An order that names every column stays as the person set it.
+    rerender(grid(["d", "a", "c", "b"]));
+    expect(headers()).toEqual(["D", "A", "C", "B"]);
+  });
+
   it("tells a filtered no-match result apart from an empty collection and clears it in one step", async () => {
     render(<MantineProvider><DenseGrid columns={columns} data={rows.slice(0, 1)} testId="indexers-grid" ariaLabel="indexers" emptyMessage="No indexers configured." filters={[{ id: "name", label: "Name", options: [{ value: "Record 9", label: "Record 9" }] }]} /></MantineProvider>);
     const search = screen.getByRole("textbox", { name: "Filter indexers" });
@@ -358,13 +373,13 @@ describe("DenseGrid rows while the page refreshes", () => {
     const onPause = vi.fn();
     const view = render(page(1));
     const button = screen.getByRole("button", { name: "Pause" });
-    fireEvent.click(screen.getByRole("button", { name: /^Show more/i }));
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
     button.focus();
     view.rerender(page(2, onPause));
     expect(screen.getByText("Record 2")).toBeTruthy();
     expect(button.isConnected).toBe(true);
     expect(document.activeElement).toBe(button);
-    expect(screen.getByRole("button", { name: /^Hide more/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "More" }).getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(button);
     expect(onPause).toHaveBeenCalledWith("Record 2");
   });
@@ -375,14 +390,14 @@ describe("DenseGrid rows while the page refreshes", () => {
   ])("does not give the open part of a record %s to the next record when its row goes away", (_kind, record, rowTestId) => {
     const list = (names: readonly string[]) => <MantineProvider env="test"><DenseGrid<{ name: string }> testId="live" data={names.map(record)} rowTestId={rowTestId} columns={[
       { id: "name", header: "Name", accessorKey: "name" },
-      { id: "actions", header: "Actions", cell: ({ row }) => <Disclosure label={`parts of ${row.original.name}`}><input aria-label={`Name of ${row.original.name}`} /></Disclosure> },
+      { id: "actions", header: "Actions", cell: ({ row }) => <Disclosure label={`Parts of ${row.original.name}`}><input aria-label={`Name of ${row.original.name}`} /></Disclosure> },
     ]} /></MantineProvider>;
     const view = render(list(["Alpha", "Beta"]));
-    fireEvent.click(screen.getByRole("button", { name: "Show parts of Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Parts of Alpha" }));
     fireEvent.change(screen.getByLabelText("Name of Alpha"), { target: { value: "typed" } });
     view.rerender(list(["Beta"]));
     expect((screen.getByLabelText("Name of Beta") as HTMLInputElement).value).toBe("");
-    expect(screen.getByRole("button", { name: "Show parts of Beta" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Parts of Beta" }).getAttribute("aria-expanded")).toBe("false");
   });
 });
 

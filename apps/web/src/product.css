@@ -143,6 +143,12 @@ button:focus-visible,
   line-height: 1.3;
 }
 
+.tantalar-versions { display: contents; }
+
+/* The search field gives way first. The version stays on one line. */
+.tantalar-shell:not(.tantalar-media) .tantalar-version { white-space: nowrap; }
+.tantalar-shell:not(.tantalar-media) .tantalar-shell-header .mantine-Group-root:has(> .tantalar-brand) { flex-shrink: 0; }
+
 /* The brand link beside it has its own rules, so this link sets its complete look. */
 .tantalar-brand a.tantalar-version--update {
   color: var(--tantalar-color-text, #f2f4ee) !important;
@@ -190,18 +196,63 @@ button:focus-visible,
 .tantalar-nav-children {
   display: grid;
   gap: 1px;
-  margin: 2px 0 7px 20px;
-  padding-left: 8px;
-  border-left: 1px solid var(--tantalar-color-border, #2d3039);
+  margin: 2px 0 7px;
+  /* The line runs below the middle of the group icon. */
+  padding-inline-start: 20px;
+  --nav-branch-line: 1px solid color-mix(in srgb, var(--tantalar-color-text-dimmed, #a3a8b3) 30%, var(--tantalar-color-border, #2d3039));
 }
 
 .tantalar-nav-children[hidden] {
   display: none;
 }
 
+/* Each page has a rounded turn off the line. The line goes on to the next page and stops at the last one. */
+.tantalar-nav-branch {
+  position: relative;
+  padding-inline-start: 16px;
+}
+
+.tantalar-nav-branch::before,
+.tantalar-nav-branch:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  box-sizing: border-box;
+  border-inline-start: var(--nav-branch-line);
+  pointer-events: none;
+}
+
+.tantalar-nav-branch::before {
+  top: 0;
+  width: 12px;
+  height: 50%;
+  border-bottom: var(--nav-branch-line);
+  border-end-start-radius: 6px;
+}
+
+.tantalar-nav-branch:first-child::before {
+  top: -2px;
+  height: calc(50% + 2px);
+}
+
+.tantalar-nav-branch:not(:last-child)::after {
+  top: 0;
+  /* Past the 1px gap and into the next row, so rows of a fractional height leave no break. */
+  bottom: -2px;
+}
+
 .tantalar-nav-link--child {
   min-height: 34px;
   padding-inline: 8px;
+}
+
+/* Light themes use one white for the menu and for raised rows. Hover and the current page need their own steps. */
+:root[data-mantine-color-scheme="light"] .tantalar-nav-link--child:hover {
+  background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 4%, var(--tantalar-color-surface-raised, #1f222b)) !important;
+}
+
+:root[data-mantine-color-scheme="light"] .tantalar-nav-link--child[data-active] {
+  background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 8%, var(--tantalar-color-surface-raised, #1f222b)) !important;
 }
 
 .tantalar-nav-link--child :where(.mantine-NavLink-label) {
@@ -221,12 +272,6 @@ button:focus-visible,
 .tantalar-nav-link[data-active] .tantalar-nav-icon,
 .tantalar-nav-link:hover .tantalar-nav-icon {
   opacity: 1;
-}
-
-.tantalar-nav-link--child .tantalar-nav-icon {
-  width: 12px;
-  height: 12px;
-  opacity: 0.5;
 }
 
 .tantalar-nav-link[data-active] :where(.mantine-NavLink-label) {
@@ -347,6 +392,17 @@ button:focus-visible,
   box-shadow: 0 0 0 1px rgb(0 0 0 / 6%);
 }
 
+/* Tablets: the update link goes below the version, so the search field keeps its text. */
+@media (min-width: 48.01em) and (max-width: 61.99em) {
+  .tantalar-shell:not(.tantalar-media) .tantalar-versions {
+    display: grid;
+    gap: 2px;
+    padding-left: 8px;
+    border-left: 1px solid var(--tantalar-color-border, #2d3039);
+  }
+  .tantalar-shell:not(.tantalar-media) .tantalar-versions > .tantalar-version { padding: 0; border: 0; }
+}
+
 @media (max-width: 48em) {
   .tantalar-brand {
     display: block;
@@ -361,14 +417,44 @@ button:focus-visible,
     font-size: 0.6rem;
   }
 
-  /* The Overview has a line about an update, so the phone header stays clear. */
-  .tantalar-version,
+  /* The Overview and the menu show an update, so the phone header has no link to it. */
+  .tantalar-media .tantalar-version,
   .tantalar-brand a.tantalar-version--update {
     display: none;
   }
 
-  .tantalar-nav-children {
-    margin-left: 18px;
+  /* Control: the surface name and the installed version share one line under the logo,
+     inside the tap area of the logo. */
+  .tantalar-shell:not(.tantalar-media) .tantalar-brand {
+    display: grid;
+    grid-template: 1fr auto / auto 1fr;
+    gap: 0;
+  }
+
+  .tantalar-shell:not(.tantalar-media) .tantalar-brand > a[aria-label] {
+    grid-area: 1 / 1 / -1 / -1;
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-start;
+    min-height: 44px;
+  }
+
+  /* The wordmark has a small empty edge. Without it, the logo and the line below start together. */
+  .tantalar-shell:not(.tantalar-media) .tantalar-brand .tantalar-logo { margin-left: calc(var(--tantalar-space-unit, 4px) * -1); }
+
+  .tantalar-shell:not(.tantalar-media) .tantalar-brand :is(.tantalar-surface-name, .tantalar-version) {
+    grid-area: 2 / 2;
+    padding: 0;
+    border: 0;
+    font-size: 0.6875rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.3;
+    pointer-events: none;
+  }
+
+  .tantalar-shell:not(.tantalar-media) .tantalar-brand .tantalar-surface-name {
+    grid-column: 1;
+    margin-right: calc(var(--tantalar-space-unit, 4px) * 1.5);
   }
 
   .tantalar-activity-poster {

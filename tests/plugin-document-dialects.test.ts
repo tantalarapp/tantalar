@@ -46,7 +46,7 @@ for (const dialect of ["sqlite", "postgres"] as const) {
     });
 
     // Each first run reads a part of the titles and saves its place. The next run starts there.
-    it.each([["upgrade search", 20], ["metadata refresh", 50]] as const)("runs the %s again after its first run", async (job, first) => {
+    it.each([["upgrade search", 10], ["metadata refresh", 50]] as const)("runs the %s again after its first run", async (job, first) => {
       const library = await new LibraryRepository(db).create({ name: `Films for the ${job}`, kind: "movie", rootPath: join(tmpdir(), job) });
       const ids = Array.from({ length: 51 }, (_, n) => `movie-${String(n).padStart(2, "0")}`);
       await db.insertInto("media_catalog").values(ids.slice(0, 21).map(id => ({ fileId: `file-${id}`, libraryId: library.id, itemKey: id, versionId: "default", path: join(tmpdir(), `${id}.mkv`),

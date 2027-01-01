@@ -145,14 +145,21 @@ describe("codec tags and filters", () => {
     await waitFor(() => expect(vi.mocked(api.catalogPage).mock.calls.some(([options]) => options?.videoCodec === "hevc")).toBe(true));
   });
 
-  it("tags a download from its release name and filters the queue", async () => {
+  it("gives the codec of a download its own column and filters the queue", async () => {
     const job = { jobId: "j1", itemKey: movie.id, title: "Fixture.Movie.2026.1080p.BluRay.x264-GRP", source: "usenet", enginePluginId: "e", state: "completed", progressPercent: 100, sizeBytes: 1, receivedBytes: 1,
       etaAt: null, warnings: [], retryCount: 0, priority: 0, failureReason: null, removed: false, importHandoffPath: null, correlationId: null, createdAt: "", updatedAt: "",
       media: { title: "Fixture movie", kind: "movie", quality: "1080p" } } as unknown as DownloadJob;
-    const queue = vi.spyOn(api, "queue").mockResolvedValue({ jobs: [job], total: 1, facets: { state: ["completed"], source: ["usenet"], videoCodec: ["h264"] } });
+    const episode = { ...job, jobId: "j2", title: "Fixture.Series.S01E04.1080p.WEB-GRP", media: { title: "Fixture series", kind: "series", quality: "1080p", year: 2020, episode: "S01E04" } } as DownloadJob;
+    const queue = vi.spyOn(api, "queue").mockResolvedValue({ jobs: [job, episode], total: 2, facets: { state: ["completed"], source: ["usenet"], videoCodec: ["h264"] } });
     mount(<QueueView adminId={null} />);
     const grid = await screen.findByTestId("queue-grid");
-    expect(tagsIn(grid)).toEqual(["H.264"]);
+    const column = within(grid).getAllByRole("columnheader").findIndex(header => header.textContent === "Codec");
+    const cells = (title: string) => within(within(grid).getByText(title).closest("tr")!).getAllByRole("cell");
+    expect(within(cells("Fixture movie")[column]!).getByRole("button", { name: "Filter Codec: H.264" }).dataset.codec).toBe("h264");
+    // The title does not repeat the codec. A download without a known codec has no tag, and an episode keeps its number.
+    expect(within(grid).getAllByText("H.264")).toHaveLength(1);
+    expect(cells("Fixture series")[column]!.textContent).toBe("—");
+    expect(within(grid).getByText("2020 · Series · S01E04")).toBeTruthy();
     await pickCodec(grid, "H.264 (AVC)");
     await waitFor(() => expect(queue.mock.calls.at(-1)?.[1]?.filters).toEqual({ videoCodec: "h264" }));
   });

@@ -11,6 +11,13 @@
 /* Secondary accent for progress fills in every theme: the accent toned toward the text colour. */
 :root {
   --tantalar-color-secondary: color-mix(in srgb, var(--tantalar-color-primary) 72%, var(--tantalar-color-text));
+  /* Playback in the activity panel: cyan, so it stays apart from the download accent. */
+  --tantalar-color-playback: #74d7ec;
+  --tantalar-color-download: #c4f000;
+}
+:root[data-mantine-color-scheme="light"] {
+  --tantalar-color-playback: #0b6577;
+  --tantalar-color-download: #496400;
 }
 
 :root[data-tantalar-brand][data-mantine-color-scheme] {

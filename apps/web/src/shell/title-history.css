@@ -1,0 +1,24 @@
+/* The History section of a managed title: one block for each day, with the times in one column. */
+.manage-section.tantalar-history { gap: 0; font-variant-numeric: tabular-nums; }
+.tantalar-history__added { display: grid; gap: var(--tantalar-space-unit, 4px); padding-block: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 6); text-wrap: pretty; }
+.tantalar-history__day {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: calc(var(--tantalar-space-unit, 4px) * 4);
+  padding-block: calc(var(--tantalar-space-unit, 4px) * 5);
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+}
+.tantalar-history__day > .mantine-Title-root { font-size: 0.875rem; font-weight: 600; line-height: 1.5; }
+.tantalar-history__day > ul { display: grid; gap: calc(var(--tantalar-space-unit, 4px) * 5); margin: 0; padding: 0; list-style: none; }
+.tantalar-history__entry { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); align-items: baseline; font-size: 0.875rem; line-height: 1.5; }
+.tantalar-history__time, .tantalar-history__facts { color: var(--tantalar-color-text-dimmed, #a3a8b3); }
+.tantalar-history__what { display: grid; gap: var(--tantalar-space-unit, 4px); max-width: 65ch; overflow-wrap: anywhere; }
+.tantalar-history__headline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tantalar-space-unit, 4px) calc(var(--tantalar-space-unit, 4px) * 2); font-weight: 600; }
+.tantalar-history__headline[data-failed] > span:first-child { color: var(--tantalar-color-danger, #ff6f6a); }
+.tantalar-history__more { justify-self: start; margin-top: calc(var(--tantalar-space-unit, 4px) * 2); }
+.tantalar-history > .mantine-Text-root:last-child { padding-top: calc(var(--tantalar-space-unit, 4px) * 5); border-top: 1px solid var(--tantalar-color-border, #2d3039); }
+
+@media (max-width: 40em) {
+  .tantalar-history__day { grid-template-columns: minmax(0, 1fr); gap: calc(var(--tantalar-space-unit, 4px) * 3); }
+}

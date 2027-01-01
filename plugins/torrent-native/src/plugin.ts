@@ -30,6 +30,13 @@ import {
   type DownloadState,
   type DownloadStatus,
   type ProviderSpeedLimit,
+  byQueuePosition,
+  moveInQueue,
+  parseQueueMove,
+  queueOrder,
+  type QueueEntry,
+  type QueueMoveResult,
+  type QueueOrder,
 } from "@tantalar/contracts";
 import {
   DEFAULT_TORRENT_LIMITS,
@@ -241,7 +248,7 @@ function emptyResume(): ResumeDoc {
 let emitFn: PluginContext["emit"] | null = null;
 let logFn: PluginContext["log"] | null = null;
 /** Cross-capability invoke bridge for the kill-switch gate (null when unmounted). */
-let invokeCtx: Pick<PluginContext, "invoke"> | null = null;
+let invokeCtx: Pick<PluginContext, "invoke" | "releaseRequest"> | null = null;
 let storeGet: ((key: string) => Promise<{ doc: unknown } | null>) | null = null;
 let storePut: ((key: string, doc: unknown) => Promise<void>) | null = null;
 let progressTimer: NodeJS.Timeout | null = null;
@@ -670,7 +677,7 @@ async function addJob(rawPayload: unknown): Promise<DownloadStatus> {
   // Resolve the metainfo and compute the job footprint BEFORE touching disk.
   assertStorageSafe(0);
   const resolvedSource = /^https?:\/\//i.test(req.sourceUrl)
-    ? await cacheReleaseSource(req.sourceUrl, cfg.downloadRoots[0]!, ".torrent", cfg.maxMetadataBytes, req.publicOnly)
+    ? await cacheReleaseSource(req.sourceUrl, cfg.downloadRoots[0]!, ".torrent", cfg.maxMetadataBytes, req.publicOnly, invokeCtx?.releaseRequest?.({ indexerId: req.trackerId, url: req.sourceUrl }))
     : req.sourceUrl;
   let infoHash: string;
   let displayName: string;
@@ -942,7 +949,7 @@ async function publishLiveProgress(): Promise<void> {
       }
     }
 
-    enforceSlots(doc, killSwitchOpen && cfg.trackerMode !== "disabled");
+    await applySlots(killSwitchOpen && cfg.trackerMode !== "disabled");
 
     if (killSwitchOpen && cfg.trackerMode !== "disabled" && suspendedJobs.size > 0 && pendingRecovery.size === 0) {
       await scheduleBackgroundRecovery();
@@ -1083,13 +1090,49 @@ async function retryJob(payload: Record<string, unknown>): Promise<DownloadStatu
     invokeCtx ?? { invoke: async () => { throw new Error("VPN binding gate unavailable"); } },
     PLUGIN_ID,
   );
-  const doc = await loadResume();
   // An error destroyed the torrent in the engine. Resume opens it again; then the slots apply.
   if (torrent.error || !torrent.paused || torrent.done) engine.resume(torrent.infoHash);
   else heldTorrents.add(torrent.infoHash);
-  enforceSlots(doc, true);
+  await applySlots(true);
   await engine.advance?.(torrent.infoHash);
   return statusOf(id, job, engine.get(job.infoHash)!);
+}
+
+function inQueueOrder(doc: ResumeDoc): StoredJob[] {
+  return Object.values(doc.jobs).sort((a, b) =>
+    byQueuePosition({ id: a.downloadId, position: a.queuePosition }, { id: b.downloadId, position: b.queuePosition }));
+}
+
+/** Which torrents hold a slot and which ones wait for one. */
+function queueEntries(doc: ResumeDoc): QueueEntry[] {
+  return Object.values(doc.jobs).map((job) => {
+    const t = engine.get(job.infoHash);
+    const kind = !t || t.error || t.done ? "other" : heldTorrents.has(t.infoHash) ? "waiting" : t.paused ? "other" : "started";
+    return { id: job.downloadId, position: job.queuePosition, kind };
+  });
+}
+
+async function readQueueOrder(): Promise<QueueOrder> {
+  return queueOrder(queueEntries(await loadResume()));
+}
+
+/** Save a new order of the waiting torrents. Torrents that hold a slot stay in front, so none of them stops. */
+async function moveQueued(payload: Record<string, unknown>): Promise<QueueMoveResult> {
+  const move = parseQueueMove(payload);
+  if (!move) throw new DownloadClientError("invalid_request", "a queue move needs a download and one destination");
+  return updateResume((doc) => {
+    const { positions, result } = moveInQueue(queueEntries(doc), move);
+    for (const [id, position] of positions) doc.jobs[id]!.queuePosition = position;
+    return result;
+  });
+}
+
+/**
+ * Apply the slots by the saved order. It runs between saves: with an order that
+ * was read before a move, a torrent could start and then lose its slot.
+ */
+function applySlots(release: boolean): Promise<void> {
+  return updateResume((doc) => enforceSlots(doc, release));
 }
 
 /**
@@ -1103,7 +1146,7 @@ async function retryJob(payload: Record<string, unknown>): Promise<DownloadStatu
 function enforceSlots(doc: ResumeDoc, release: boolean): void {
   let active = 0;
   const seen = new Set<string>();
-  const ordered = Object.values(doc.jobs).sort((a, b) => a.queuePosition - b.queuePosition);
+  const ordered = inQueueOrder(doc);
   for (const job of ordered) {
     const t = engine.get(job.infoHash);
     if (!t || seen.has(t.infoHash)) continue;
@@ -1145,9 +1188,7 @@ async function advanceAll(): Promise<{ downloads: DownloadStatus[] }> {
   // Deterministic test/step surface: apply the download slots, then drive
   // every transferring job one step in queue order. Completed jobs keep
   // advancing so seeding time accrues for tracker-obligation evaluation.
-  const doc = await loadResume();
-  const ordered = Object.values(doc.jobs).sort((a, b) => a.queuePosition - b.queuePosition);
-  const wantsNetwork = ordered.some((job) => {
+  const wantsNetwork = inQueueOrder(await loadResume()).some((job) => {
     const t = engine.get(job.infoHash);
     return t && (!t.paused || heldTorrents.has(t.infoHash));
   });
@@ -1157,8 +1198,8 @@ async function advanceAll(): Promise<{ downloads: DownloadStatus[] }> {
       PLUGIN_ID,
     );
   }
-  enforceSlots(doc, true);
-  for (const job of ordered) {
+  await applySlots(true);
+  for (const job of inQueueOrder(await loadResume())) {
     const t = engine.get(job.infoHash);
     if (!t || t.paused) continue;
     await engine.advance?.(job.infoHash);
@@ -1245,7 +1286,6 @@ async function setDownloadSettings(
   await storePut(DOWNLOAD_SETTINGS_KEY, next);
   cfg = { ...cfg, ...next };
   applyEngineLimits();
-  const doc = await loadResume();
   let release = cfg.engineMode !== "webtorrent" || cfg.trackerMode !== "disabled";
   if (release) {
     try {
@@ -1257,7 +1297,7 @@ async function setDownloadSettings(
       release = false; // The progress poll starts held torrents when the tunnel is healthy.
     }
   }
-  enforceSlots(doc, release);
+  await applySlots(release);
   return downloadSettings();
 }
 
@@ -1533,7 +1573,7 @@ async function recoverOnMount(generation = recoveryGeneration): Promise<number> 
   }
 
   let recovered = 0;
-  for (const job of Object.values(doc.jobs).sort((a, b) => a.queuePosition - b.queuePosition)) {
+  for (const job of inQueueOrder(doc)) {
     if (generation !== recoveryGeneration) return recovered;
     const latest = await loadResume();
     if (generation !== recoveryGeneration) return recovered;
@@ -1647,6 +1687,7 @@ const plugin: PluginDefinition = definePlugin({
     subscriptions: [],
     entry: { command: "node dist/plugin.js" },
   }),
+  reportsReleaseRequests: true,
 
   async mount(ctx: PluginContext) {
     emitFn = (type, payload, opts) => ctx.emit(type, payload, opts);
@@ -1772,6 +1813,10 @@ const plugin: PluginDefinition = definePlugin({
           return selectFiles(payload);
         case "queue-position":
           return setQueuePosition(payload);
+        case "queue-order":
+          return readQueueOrder();
+        case "queue-move":
+          return moveQueued(payload);
         case "cleanup-completed":
           return cleanupCompleted(payload);
         default:

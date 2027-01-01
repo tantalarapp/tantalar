@@ -112,6 +112,8 @@ interface SeriesState {
   modeBeforeOff?: SeriesMonitorMode;
   /** The date on which "future" was chosen. Episodes that aired before it are never wanted. */
   futureFrom?: string;
+  /** True after an administrator chose automatic searches for specials (season 0). They stay wanted without it. */
+  searchSpecials?: true;
   destinationLibraryId?: string;
   minimumAvailability?: string;
   year?: number;
@@ -217,6 +219,7 @@ function formatSeries(seriesId: string, rec: SeriesState, episodeKeys?: readonly
     seasons: rec.seasons,
     episodeCount: rec.episodes.size,
     monitorMode: rec.monitorMode,
+    ...(rec.searchSpecials ? { searchSpecials: true } : {}),
     ...(rec.destinationLibraryId ? { destinationLibraryId: rec.destinationLibraryId } : {}),
     ...(rec.minimumAvailability ? { minimumAvailability: rec.minimumAvailability } : {}),
     ...(rec.externalId ? { externalId: rec.externalId } : {}),
@@ -270,6 +273,7 @@ function savedShow(id: string, s: SeriesState) {
     monitorMode: s.monitorMode,
     ...(s.modeBeforeOff ? { modeBeforeOff: s.modeBeforeOff } : {}),
     ...(s.futureFrom ? { futureFrom: s.futureFrom } : {}),
+    ...(s.searchSpecials ? { searchSpecials: true } : {}),
     ...(s.destinationLibraryId ? { destinationLibraryId: s.destinationLibraryId } : {}),
     ...(s.minimumAvailability ? { minimumAvailability: s.minimumAvailability } : {}),
     ...(s.year !== undefined ? { year: s.year } : {}),
@@ -295,7 +299,7 @@ async function restore(log: PluginContext["log"]): Promise<void> {
   const saved = await saves?.load();
   let undated = false;
   const doc = saved as
-    | { shows?: Array<{ id: string; name: string; monitored: boolean; profile: QualityProfile; seasons: number; episodesPerSeason: number; monitorMode?: SeriesMonitorMode; modeBeforeOff?: SeriesMonitorMode; futureFrom?: string; destinationLibraryId?: string; minimumAvailability?: string; year?: number; originCountry?: string[]; externalId?: string; provider?: string; overview?: string; artworkUrl?: string; episodes?: EpisodeRecord[]; acquiredEpisodeKeys?: string[]; manualFields?: string[] }>; removed?: Array<{ id: string; identity: string }> }
+    | { shows?: Array<{ id: string; name: string; monitored: boolean; profile: QualityProfile; seasons: number; episodesPerSeason: number; monitorMode?: SeriesMonitorMode; modeBeforeOff?: SeriesMonitorMode; futureFrom?: string; searchSpecials?: true; destinationLibraryId?: string; minimumAvailability?: string; year?: number; originCountry?: string[]; externalId?: string; provider?: string; overview?: string; artworkUrl?: string; episodes?: EpisodeRecord[]; acquiredEpisodeKeys?: string[]; manualFields?: string[] }>; removed?: Array<{ id: string; identity: string }> }
     | undefined;
   restoreEach("removed series", doc?.removed, (item) => removed.set(item.id, item.identity), log);
   restoreEach("series", doc?.shows, (s) => {
@@ -530,7 +534,8 @@ const plugin: PluginDefinition = definePlugin({
               throw error;
             }
           }
-          await emitFn?.(EventTypes.SeriesAdded, { seriesId: id, name, seasons: seasonCounts.size, episodeCount: episodes.size, monitored, monitorMode });
+          await emitFn?.(EventTypes.SeriesAdded, { seriesId: id, name, seasons: seasonCounts.size, episodeCount: episodes.size, monitored, monitorMode,
+            ...(payload.source === "library-scan" ? { source: payload.source } : {}) });
           if (payload.createOnly !== true) await persist(false, changed);
           return { seriesId: id, created: true, ...(again ? { returned: true } : {}) };
         }
@@ -661,6 +666,8 @@ const plugin: PluginDefinition = definePlugin({
           if (mode === "all" || mode === "future" || mode === "missing" || mode === "none") setMonitorMode(rec, mode);
           // Without a mode, `monitored` works as in `set-monitoring`. A series that is monitored already keeps its mode.
           else if (typeof payload.monitored === "boolean") setMonitored(rec, payload.monitored);
+          if (payload.searchSpecials === true) rec.searchSpecials = true;
+          else if (payload.searchSpecials === false) delete rec.searchSpecials;
           if (Array.isArray(payload.manualFields)) {
             rec.manualFields = [...new Set(payload.manualFields.map(String).filter((field) => ["title", "year", "overview", "artworkUrl"].includes(field)))];
           }
@@ -683,12 +690,13 @@ const plugin: PluginDefinition = definePlugin({
           // Monitored episodes without an acquired release; the caller may
           // pass `acquiredKeys` (episode keys already grabbed/imported).
           const acquired = new Set(Array.isArray(payload.acquiredKeys) ? (payload.acquiredKeys as unknown[]).map(String) : []);
-          const out: Array<{ seriesId: string; episodeKey: string; query: string; airDate: string | null; minimumAvailability?: string }> = [];
+          const out: Array<{ seriesId: string; episodeKey: string; query: string; airDate: string | null; minimumAvailability?: string; searchSpecials?: true }> = [];
           for (const [seriesId, rec] of shows) {
             for (const [key, ep] of rec.episodes) {
               if (isWanted(rec, key, ep) && !acquired.has(`${seriesId}:${key}`)) {
                 out.push({ seriesId, episodeKey: key, query: `${rec.name} ${key}`, airDate: ep.airDate ?? null,
-                  ...(rec.minimumAvailability ? { minimumAvailability: rec.minimumAvailability } : {}) });
+                  ...(rec.minimumAvailability ? { minimumAvailability: rec.minimumAvailability } : {}),
+                  ...(rec.searchSpecials ? { searchSpecials: true } : {}) });
               }
             }
           }

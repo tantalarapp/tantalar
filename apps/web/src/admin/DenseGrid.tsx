@@ -16,7 +16,7 @@
  * action instead of the caller's empty-collection text.
  */
 import { Disclosure } from "../components/Disclosure";
-import { Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { Children, createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import {
   functionalUpdate,
   getCoreRowModel,
@@ -25,6 +25,7 @@ import {
   getSortedRowModel,
   useReactTable,
   type Cell,
+  type Column,
   type ColumnDef,
   type PaginationState,
   type RowData,
@@ -36,6 +37,7 @@ import { codecName, labelKind, metadataLabel } from "../state-label";
 import { ActionNotice } from "../components/ActionNotice";
 import { qualityTier } from "../components/QualityTag";
 import { SegmentedButtonGroup } from "../components/SegmentedSwitch";
+import "../components/artwork-flow.css";
 import "./DenseGrid.css";
 
 import { CollectionUserContext } from "./collection-user-context";
@@ -79,7 +81,7 @@ declare module "@tanstack/react-table" {
     compactLabel?: string;
     /** Columns and tiles show the value as plain text in one line at the top, not as a tag. */
     compactText?: boolean;
-    /** `status`: its own line under the facts of a card. `labels`: a quiet line of tags after the other values, left out of small tiles. */
+    /** `status`: a line under the facts of a card, shared by the columns with this place. `labels`: a quiet line of tags after the other values, left out of small tiles. */
     compactPlace?: "status" | "labels";
     /** Only the `compact` list layout shows this value. A tile has less width. */
     compactList?: boolean;
@@ -96,6 +98,10 @@ declare module "@tanstack/react-table" {
     lead?: boolean;
     /** Render the column's own cell even when its name marks it as a type, quality or state label. */
     rawCell?: boolean;
+    /** Names of the two sort directions, for example "Oldest first" and "Newest first". Default: Ascending and Descending. */
+    sortNames?: { readonly asc: string; readonly desc: string };
+    /** A longer name for the Sort menu, where the header has little space. */
+    sortLabel?: string;
   }
 }
 
@@ -128,6 +134,8 @@ export interface DenseGridProps<T> {
   isRowSelected?: (row: T) => boolean;
   rowAriaLabel?: (row: T) => string;
   rowTestId?: (row: T) => string;
+  /** Keep the element of a row when the row gets another place, for a list that people reorder. Default: the place. */
+  rowKey?: (row: T) => string;
   /** Optional mode-specific control rendered beside the text filter. */
   toolbarStart?: ReactNode;
   searchControl?: ReactNode;
@@ -193,6 +201,12 @@ export interface GridLayout {
 const LOADING_ROWS = 5;
 const PAGE_SIZES = [25, 50, 100] as const;
 const check = <IconCheckmark width={12} height={12} fill="currentColor" role="img" aria-label="Selected" />;
+/** A column that a saved order does not name, such as a new one, goes after the column that it follows by default. */
+function completeOrder(saved: readonly string[] | undefined, ids: readonly string[]): string[] {
+  const order = [...saved ?? []];
+  if (order.length) ids.forEach((id, index) => { if (!order.includes(id)) order.splice(index ? order.indexOf(ids[index - 1]!) + 1 : 0, 0, id); });
+  return order;
+}
 const headerLabel = (header: unknown, id: string) => typeof header === "string" ? header : id;
 
 const IDENTITY = ["id", "sessionId", "itemKey", "fileId", "releaseId", "episodeKey", "versionId"] as const;
@@ -212,6 +226,31 @@ function Rendered<C extends object>({ content, context }: { content: ReactNode |
  * the search field or a scroll does not draw hundreds of posters again. `draw`
  * is new each time, so it does not count, and `from` must name all that it uses.
  */
+const ShortTags = createContext(false);
+const SHORT_TAGS = 4;
+
+/**
+ * The genres or tags of a card. The tiles of one row share their height, so a long list would leave the
+ * other tiles half empty. A tile shows the first tags and a button for the rest. A `label` stays with the first tag.
+ */
+export function TagList({ name, label, children }: { readonly name: string; readonly label?: string; readonly children: ReactNode }) {
+  const short = useContext(ShortTags);
+  const [open, setOpen] = useState(false);
+  const tags = Children.toArray(children);
+  const rest = tags.length - SHORT_TAGS;
+  // One more tag takes no more room than the button.
+  const folds = short && rest > 1;
+  const shown = tags.slice(0, folds && !open ? SHORT_TAGS : undefined);
+  // The button stays with the last tag, so it never starts a line alone.
+  const last = folds ? shown.pop() : undefined;
+  return <span className="tantalar-file-tags">
+    {label && shown.length ? <span className="tantalar-file-tags__pair"><span className="tantalar-explorer__label">{label}</span>{shown.shift()}</span> : null}
+    {shown}
+    {folds ? <span className="tantalar-file-tags__pair">{last}<button type="button" className="tantalar-explorer__label-button" data-more aria-expanded={open} onClick={() => setOpen(!open)}
+      aria-label={open ? `Show fewer ${name}` : `Show ${rest} more ${name}`}>{open ? "Show fewer" : `${rest} more`}</button></span> : null}
+  </span>;
+}
+
 const GridCard = memo(function GridCard({ draw }: { readonly draw: () => ReactNode; readonly from: readonly unknown[] }) {
   return draw();
 }, (before, after) => before.from.length === after.from.length && before.from.every((value, index) => Object.is(value, after.from[index])));
@@ -233,6 +272,7 @@ export function DenseGrid<T>({
   isRowSelected,
   rowAriaLabel,
   rowTestId,
+  rowKey,
   toolbarStart,
   searchControl,
   defaultView = "details",
@@ -290,11 +330,10 @@ export function DenseGrid<T>({
   const [pagination, setPagination] = useState<PaginationState>({ pageIndex: Math.max(0, (initialQuery?.page ?? 1) - 1), pageSize: initialQuery?.pageSize ?? 25 });
   const hidden = new Set(layout.hiddenColumns.filter(id => columns.find(c => c.id === id)?.enableHiding !== false));
   if (columns.length && columns.every(c => hidden.has(String(c.id)))) hidden.delete(String(columns[0]!.id));
-  const visibleColumns = columns.filter(c => !hidden.has(String(c.id ?? ""))).sort((a, b) => {
-    const order = layout.columnOrder ?? [];
-    const rank = (id: string) => order.includes(id) ? order.indexOf(id) : columns.findIndex(c => c.id === id) + order.length;
-    return rank(String(a.id)) - rank(String(b.id));
-  });
+  const columnIds = columns.map(column => String(column.id ?? "")).filter(Boolean);
+  const columnOrder = completeOrder(layout.columnOrder, columnIds);
+  const visibleColumns = columns.filter(c => !hidden.has(String(c.id ?? "")));
+  if (columnOrder.length) visibleColumns.sort((a, b) => columnOrder.indexOf(String(a.id)) - columnOrder.indexOf(String(b.id)));
   const view = layout.view ?? defaultView;
   const boxRef = useRef<HTMLDivElement>(null);
   const [boxWidth, setBoxWidth] = useState(0);
@@ -345,6 +384,7 @@ export function DenseGrid<T>({
   const table = useReactTable({
     data: tableData,
     autoResetPageIndex: false,
+    ...(rowKey ? { getRowId: rowKey } : {}),
     defaultColumn: { filterFn: (row, id, filter) => {
       const value = row.getValue(id);
       return (Array.isArray(value) ? value : [value]).some(item => String(item).toLowerCase() === String(filter).toLowerCase());
@@ -354,7 +394,7 @@ export function DenseGrid<T>({
     manualSorting: Boolean(onQueryChange),
     manualPagination: Boolean(onQueryChange),
     rowCount: onQueryChange ? total ?? 0 : undefined,
-    state: { sorting, globalFilter: searchText, columnSizing, columnFilters, columnVisibility: Object.fromEntries([...hidden, ...folded].map(id => [id, false])), columnOrder: [...(layout.columnOrder ?? [])], ...(paginationEnabled ? { pagination } : {}) },
+    state: { sorting, globalFilter: searchText, columnSizing, columnFilters, columnVisibility: Object.fromEntries([...hidden, ...folded].map(id => [id, false])), columnOrder, ...(paginationEnabled ? { pagination } : {}) },
     onSortingChange: (updater) => {
       onLayoutChange({ ...layout, sorting: functionalUpdate(updater, sorting) });
       setPagination(current => ({ ...current, pageIndex: 0 }));
@@ -412,8 +452,7 @@ export function DenseGrid<T>({
 
   const moveColumn = (id: string, direction: -1 | 1) => {
     if (!onLayoutChange || !layout) return;
-    const ids = columns.map((column) => String(column.id ?? "")).filter(Boolean);
-    const order = layout.columnOrder?.length ? [...layout.columnOrder] : ids;
+    const order = [...(columnOrder.length ? columnOrder : columnIds)];
     const current = order.indexOf(id);
     const target = current + direction;
     if (current < 0 || target < 0 || target >= order.length) return;
@@ -461,10 +500,11 @@ export function DenseGrid<T>({
     const values = (Array.isArray(raw) ? raw : [raw]).filter(value => value !== null && value !== undefined && value !== "").map(String);
     const label = typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : cell.column.id;
     const buttons = (subset: string[]) => subset.map(value => <button type="button" className="tantalar-explorer__label-button" key={value} data-tier={tierOf(cell.column.id, value)} data-codec={codecOf(cell.column.id, value)} aria-label={`Filter ${label}: ${metadataLabel(cell.column.id, value)}`} onClick={() => applyFilter(cell.column.id, value)}>{metadataLabel(cell.column.id, value)}</button>);
-    if (compact && (cell.column.columnDef.meta?.compactLabel || cell.column.columnDef.meta?.compactPlace)) return <span className="tantalar-file-tags">{buttons(values)}</span>;
-    return values.length ? <span className="tantalar-explorer__labels">{buttons(values.slice(0, 3))}{values.length > 3 ? <Disclosure label={`${values.length - 3} more ${label.toLowerCase()}`} className="tantalar-explorer__more-labels">{buttons(values.slice(3))}</Disclosure> : null}</span> : "—";
+    if (compact && (cell.column.columnDef.meta?.compactLabel || cell.column.columnDef.meta?.compactPlace)) return <TagList name={cell.column.id} label={cell.column.columnDef.meta.compactPlace === "labels" ? cell.column.columnDef.meta.compactLabel : undefined}>{buttons(values)}</TagList>;
+    return values.length ? <span className="tantalar-explorer__labels">{buttons(values.slice(0, 3))}{values.length > 3 ? <Disclosure label={`${values.length - 3} more`} ariaLabel={`${values.length - 3} more, ${label.toLowerCase()}`} className="tantalar-explorer__more-labels">{buttons(values.slice(3))}</Disclosure> : null}</span> : "—";
   };
-  const renderCell = (cell: Cell<T, unknown>) => view === "details" && artwork && cell.column.id === table.getVisibleLeafColumns()[0]?.id
+  const artworkColumn = columns.find(column => column.meta?.lead)?.id ?? table.getVisibleLeafColumns()[0]?.id;
+  const renderCell = (cell: Cell<T, unknown>) => view === "details" && artwork && cell.column.id === artworkColumn
     ? <div className="tantalar-explorer__table-title"><div>{artwork(cell.row.original)}</div><span>{renderValue(cell)}</span></div>
     : renderValue(cell);
   const hasValue = (cell: Cell<T, unknown>) => Array.isArray(cell.getValue()) ? (cell.getValue() as unknown[]).length > 0 : cell.getValue() != null && cell.getValue() !== "";
@@ -484,6 +524,8 @@ export function DenseGrid<T>({
   const leadFirst = (cells: Cell<T, unknown>[]) => namedLead ? [...cells].sort((a, b) => Number(b.column.id === namedLead) - Number(a.column.id === namedLead)) : cells;
   const compact = view !== "details" && (view !== "list" || listLayout === "compact");
   const tileView = view === "small" || view === "medium" || view === "large";
+  /** List and Columns show the artwork beside the title. What starts below the artwork uses the full width of the card. */
+  const besideArtwork = Boolean(artwork) && view !== "details" && !tileView;
   const renderLeading = (row: T) => rowLeading && (!rowLeading.canRender || rowLeading.canRender(row)) ? rowLeading.render(row) : null;
   const renderCompact = (cell: Cell<T, unknown>) => cell.column.columnDef.meta?.compactCell?.(cell.row.original) ?? renderValue(cell);
   const renderCompactFields = (cells: Cell<T, unknown>[], leading?: ReactNode) => {
@@ -494,6 +536,7 @@ export function DenseGrid<T>({
       : fields.slice(1, 3);
     const shown = basics.filter(hasValue);
     const placed = (place: "status" | "labels") => cells.filter(cell => cell.column.columnDef.meta?.compactPlace === place && hasValue(cell));
+    const status = placed("status");
     const labels = view === "small" ? [] : placed("labels");
     const facts = shown.filter(cell => cell.column.columnDef.meta?.compactText);
     // Neighbours with the same label share it, each on its own line.
@@ -511,14 +554,13 @@ export function DenseGrid<T>({
           : <div className="tantalar-explorer__field" data-primary>{renderValue(title)}</div>
       ) : null}
       {facts.length ? <div className="tantalar-explorer__facts">{facts.map(cell => <span key={cell.id}>{renderCompact(cell)}</span>)}</div> : null}
-      {placed("status").map(cell => <div key={cell.id} className="tantalar-explorer__status">{renderCompact(cell)}</div>)}
+      {status.length ? <div className="tantalar-explorer__status">{status.map(cell => <span key={cell.id}>{renderCompact(cell)}</span>)}</div> : null}
       <div className="tantalar-explorer__basics">{groups.map(({ label, cells: group }) => label
         ? <div key={group[0]!.id} data-labelled={label}><span className="tantalar-explorer__label">{label}</span><div className="tantalar-explorer__group">{group.map(cell => <div key={cell.id}>{renderCompact(cell)}</div>)}</div></div>
         : <div key={group[0]!.id}>{renderCompact(group[0]!)}</div>)}</div>
-      {labels.length ? <div className="tantalar-explorer__tags">{labels.map(cell => <span key={cell.id}>
-        {cell.column.columnDef.meta?.compactLabel ? <span className="tantalar-explorer__label">{cell.column.columnDef.meta.compactLabel}</span> : null}
+      {labels.length ? <ShortTags value={view !== "list"}><div className="tantalar-explorer__tags">{labels.map(cell => <span key={`${cell.column.id}${recordKey(cell.row.original)}`}>
         {renderCompact(cell)}
-      </span>)}</div> : null}
+      </span>)}</div></ShortTags> : null}
       {cells.filter(cell => !cell.column.accessorFn).map(cell => <div key={cell.id} className="tantalar-explorer__field" data-action>{renderCompact(cell)}</div>)}
     </>;
   };
@@ -612,7 +654,12 @@ export function DenseGrid<T>({
     setPagination(current => ({ ...current, pageIndex: 0 }));
   };
   const sortColumn = sorting[0] ? table.getAllLeafColumns().find(column => column.id === sorting[0]!.id) : undefined;
-  const sortLabel = sortColumn ? headerLabel(sortColumn.columnDef.header, sortColumn.id) : "";
+  const sortNameOf = (column: Column<T, unknown>) => column.columnDef.meta?.sortLabel ?? headerLabel(column.columnDef.header, column.id);
+  const sortLabel = sortColumn ? sortNameOf(sortColumn) : "";
+  const sortNames = sortColumn?.columnDef.meta?.sortNames ?? { asc: "Ascending", desc: "Descending" };
+  /** The direction that a click on a sort field starts with. A field with its own first direction does not pass it on to the next one. */
+  const startsDescending = (column: Column<T, unknown>) => column.id !== sortColumn?.id && column.columnDef.sortDescFirst !== undefined ? column.columnDef.sortDescFirst
+    : column.id !== sortColumn?.id && sortColumn?.columnDef.sortDescFirst !== undefined ? false : sorting[0]?.desc ?? false;
   const noun = (ariaLabel ?? "").trim().toLowerCase() || "results";
   // A search or filter with no matches must not reuse the caller's "nothing configured" text.
   const emptyState = filtering ? (
@@ -626,7 +673,7 @@ export function DenseGrid<T>({
   const showPageControls = filteredRowCount > PAGE_SIZES[0] || pagination.pageSize !== PAGE_SIZES[0] || pagination.pageIndex > 0;
 
   return (
-    <Box ref={boxRef} data-testid={testId} className="tantalar-explorer" data-view={view} data-list={view === "list" && listLayout !== "fields" ? listLayout : undefined} data-density={layout.density} data-has-leading={hasLeading || undefined} data-selecting={checkedIds.length > 0 || undefined} aria-busy={loading || pendingQuery || undefined}>
+    <Box ref={boxRef} data-testid={testId} className="tantalar-explorer" data-view={view} data-list={view === "list" && listLayout !== "fields" ? listLayout : undefined} data-density={layout.density} data-has-leading={hasLeading || undefined} data-beside-artwork={besideArtwork || undefined} data-selecting={checkedIds.length > 0 || undefined} aria-busy={loading || pendingQuery || undefined}>
       <div className="tantalar-dense-grid__toolbar">
         <div className="tantalar-explorer__primary">
           {toolbarStart}
@@ -653,7 +700,7 @@ export function DenseGrid<T>({
           <Menu shadow="sm" position="bottom-end">
             <Menu.Target>
               <Button variant="default" className="tantalar-explorer__control" aria-haspopup="menu"
-                aria-label={sortColumn ? `Sort by ${sortLabel}, ${sorting[0]!.desc ? "descending" : "ascending"}` : "Sort"}
+                aria-label={sortColumn ? `Sort by ${sortLabel}, ${(sorting[0]!.desc ? sortNames.desc : sortNames.asc).toLowerCase()}` : "Sort"}
                 leftSection={<IconArrowUpArrowDown width={16} height={16} fill="currentColor" aria-hidden="true" />}
                 rightSection={sortColumn ? (sorting[0]!.desc ? <IconArrowDown width={12} height={12} fill="currentColor" aria-hidden="true" /> : <IconArrowUp width={12} height={12} fill="currentColor" aria-hidden="true" />) : null}>
                 <span className="tantalar-explorer__control-text">{sortColumn ? sortLabel : "Sort"}</span>
@@ -663,14 +710,14 @@ export function DenseGrid<T>({
               <Menu.Label>Sort by</Menu.Label>
               <Menu.Item onClick={() => table.setSorting([])} rightSection={sortColumn ? null : check}>Default order</Menu.Item>
               {table.getAllLeafColumns().filter(c => c.getCanSort()).map(c => (
-                <Menu.Item key={c.id} onClick={() => table.setSorting([{ id: c.id, desc: sorting[0]?.desc ?? false }])} rightSection={sortColumn?.id === c.id ? check : null}>
-                  {headerLabel(c.columnDef.header, c.id)}
+                <Menu.Item key={c.id} onClick={() => table.setSorting([{ id: c.id, desc: startsDescending(c) }])} rightSection={sortColumn?.id === c.id ? check : null}>
+                  {sortNameOf(c)}
                 </Menu.Item>
               ))}
               <Menu.Divider />
               <Menu.Label>Direction</Menu.Label>
-              <Menu.Item disabled={!sortColumn} onClick={() => table.setSorting([{ id: sorting[0]!.id, desc: false }])} rightSection={sortColumn && !sorting[0]!.desc ? check : null}>Ascending</Menu.Item>
-              <Menu.Item disabled={!sortColumn} onClick={() => table.setSorting([{ id: sorting[0]!.id, desc: true }])} rightSection={sortColumn && sorting[0]!.desc ? check : null}>Descending</Menu.Item>
+              <Menu.Item disabled={!sortColumn} onClick={() => table.setSorting([{ id: sorting[0]!.id, desc: false }])} rightSection={sortColumn && !sorting[0]!.desc ? check : null}>{sortNames.asc}</Menu.Item>
+              <Menu.Item disabled={!sortColumn} onClick={() => table.setSorting([{ id: sorting[0]!.id, desc: true }])} rightSection={sortColumn && sorting[0]!.desc ? check : null}>{sortNames.desc}</Menu.Item>
             </Menu.Dropdown>
           </Menu>
           <Menu shadow="sm" position="bottom-end">
@@ -735,7 +782,7 @@ export function DenseGrid<T>({
           {filters.map(filter => <Select searchable clearable key={filter.id} label={filter.label} placeholder="All" value={columnFilters.find(f => f.id === filter.id)?.value ?? null} data={filter.options.map(option => ({ ...option, label: labelKind(filter.id) && labelKind(filter.id) !== "codec" ? metadataLabel(filter.id, option.value) : option.label }))} onChange={value => applyFilter(filter.id, value ?? "")} />)}
         </div>
       </section> : null}
-      {columnFilters.length ? <Group gap="xs" mb="sm" aria-label="Active filters">{columnFilters.map(filter => <button type="button" className="tantalar-explorer__label-button" key={filter.id} data-codec={codecOf(filter.id, filter.value)} aria-label={`Remove ${filters.find(f => f.id === filter.id)?.label ?? filter.id}: ${filterValueLabel(filter.id, String(filter.value))} filter`} onClick={() => applyFilter(filter.id, "")}>{filters.find(f => f.id === filter.id)?.label ?? filter.id}: {filterValueLabel(filter.id, String(filter.value))} ×</button>)}<Button size="compact-xs" variant="subtle" onClick={() => { setColumnFilters([]); setPagination(current => ({ ...current, pageIndex: 0 })); }}>Clear filters</Button></Group> : null}
+      {columnFilters.length ? <Group gap="xs" mb="sm" className="tantalar-explorer__active-filters" aria-label="Active filters">{columnFilters.map(filter => <button type="button" className="tantalar-explorer__label-button" key={filter.id} data-codec={codecOf(filter.id, filter.value)} aria-label={`Remove ${filters.find(f => f.id === filter.id)?.label ?? filter.id}: ${filterValueLabel(filter.id, String(filter.value))} filter`} onClick={() => applyFilter(filter.id, "")}>{filters.find(f => f.id === filter.id)?.label ?? filter.id}: {filterValueLabel(filter.id, String(filter.value))} ×</button>)}<Button size="compact-xs" variant="subtle" onClick={() => { setColumnFilters([]); setPagination(current => ({ ...current, pageIndex: 0 })); }}>Clear filters</Button></Group> : null}
       <ActionNotice message={saveError ? "Account preference sync failed. Layout is saved on this device." : null} title="Layout saved locally" severity="warning" />
       {selection ? <VisuallyHidden role="status">{checkedIds.length ? `${checkedIds.length} selected` : ""}</VisuallyHidden> : null}
       {selection && selectableIds.length > 0 ? (
@@ -769,9 +816,31 @@ export function DenseGrid<T>({
             const from = continuous ? [row.original, place, startColumn, view, listLayout, layout, columns, artwork, rowDetail, onRowActivate, cardActivation, isRowSelected, rowAriaLabel, rowTestId, selection, rowLeading] : [{}];
             // In a window, the place in the full result keeps a card when rows above it come or go.
             return <GridCard key={place ?? row.id} from={from} draw={() => {
-            const detail = rowDetail?.(row.original);
+            const rowNote = rowDetail?.(row.original);
+            const detail = rowNote ? <div className="tantalar-explorer__detail">{rowNote}</div> : null;
             const leading = renderLeading(row.original);
             const leadingSlotBeforeArt = hasLeading && !tileView;
+            const media = artwork ? (
+              leadingSlotBeforeArt ? (
+                <div className="tantalar-explorer__media">
+                  <div className="tantalar-explorer__leading" aria-hidden={!leading || undefined}>{leading}</div>
+                  <div className="tantalar-explorer__artwork">
+                    {selection ? <div className="tantalar-explorer__select">{rowCheckbox(row.original)}</div> : null}
+                    {artwork(row.original)}
+                  </div>
+                </div>
+              ) : (
+                <div className="tantalar-explorer__artwork">
+                  {selection ? <div className="tantalar-explorer__select">{rowCheckbox(row.original)}</div> : null}
+                  {artwork(row.original)}
+                </div>
+              )
+              ) : leadingSlotBeforeArt ? <div className="tantalar-explorer__leading" aria-hidden={!leading || undefined}>{leading}</div> : null;
+            const visible = row.getVisibleCells();
+            const cells = leadFirst(compact ? row.getAllCells().filter(cell => cell.column.getIsVisible()) : visible.filter(cell => !cell.column.columnDef.meta?.secondary));
+            const renderCells = (shown: Cell<T, unknown>[]) => compact ? renderCompactFields(shown, tileView ? leading : undefined) : (summaryList ? renderSummary : renderFields)(shown);
+            const more = !compact && visible.some(cell => cell.column.columnDef.meta?.secondary && hasValue(cell)) ? <Disclosure label="More details" className="tantalar-explorer__more">{renderFields(visible.filter(cell => cell.column.columnDef.meta?.secondary))}</Disclosure> : null;
+            const open = onRowActivate && cardActivation === "button" ? <Button variant="subtle" aria-pressed={isRowSelected?.(row.original)} onClick={() => onRowActivate(row.original)}>{rowAriaLabel?.(row.original) ?? "Open"}</Button> : null;
             return <article data-testid={rowTestId?.(row.original)} role="listitem" className="tantalar-explorer__item" data-selected={isRowSelected?.(row.original) || undefined} data-checked={rowChecked(row.original) || undefined} data-selectable={selection ? true : undefined}
               data-index={place}
               data-stripe={view === "list" ? striped(index) : undefined}
@@ -794,28 +863,17 @@ export function DenseGrid<T>({
                 },
               } : {})}>
               {selection && !artwork ? <div className="tantalar-explorer__select">{rowCheckbox(row.original)}</div> : null}
-              {artwork ? (
-                leadingSlotBeforeArt ? (
-                  <div className="tantalar-explorer__media">
-                    <div className="tantalar-explorer__leading" aria-hidden={!leading || undefined}>{leading}</div>
-                    <div className="tantalar-explorer__artwork">
-                      {selection ? <div className="tantalar-explorer__select">{rowCheckbox(row.original)}</div> : null}
-                      {artwork(row.original)}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="tantalar-explorer__artwork">
-                    {selection ? <div className="tantalar-explorer__select">{rowCheckbox(row.original)}</div> : null}
-                    {artwork(row.original)}
-                  </div>
-                )
-              ) : leadingSlotBeforeArt ? <div className="tantalar-explorer__leading" aria-hidden={!leading || undefined}>{leading}</div> : null}
-              <div className="tantalar-explorer__fields">
-                {compact ? renderCompactFields(leadFirst(row.getAllCells().filter(cell => cell.column.getIsVisible())), tileView ? leading : undefined) : (summaryList ? renderSummary : renderFields)(leadFirst(row.getVisibleCells().filter(cell => !cell.column.columnDef.meta?.secondary)))}
-                {!compact && row.getVisibleCells().some(cell => cell.column.columnDef.meta?.secondary && hasValue(cell)) ? <Disclosure label="More details" className="tantalar-explorer__more">{renderFields(row.getVisibleCells().filter(cell => cell.column.columnDef.meta?.secondary))}</Disclosure> : null}
-                {detail ? <div className="tantalar-explorer__detail">{detail}</div> : null}
-                {onRowActivate && cardActivation === "button" ? <Button variant="subtle" aria-pressed={isRowSelected?.(row.original)} onClick={() => onRowActivate(row.original)}>{rowAriaLabel?.(row.original) ?? "Open"}</Button> : null}
-              </div>
+              {besideArtwork ? <>
+                <div className="tantalar-explorer__body tantalar-artwork-flow">
+                  {media}
+                  <div className="tantalar-explorer__fields tantalar-artwork-flow__copy">{renderCells(cells.filter(cell => cell.column.accessorFn))}</div>
+                </div>
+                {cells.filter(cell => !cell.column.accessorFn).map(cell => <div key={cell.id} className="tantalar-explorer__field" data-action>{compact ? renderCompact(cell) : renderValue(cell)}</div>)}
+                {more || detail || open ? <div className="tantalar-explorer__below">{more}{detail}{open}</div> : null}
+              </> : <>
+                {media}
+                <div className="tantalar-explorer__fields">{renderCells(cells)}{more}{detail}{open}</div>
+              </>}
             </article>;
             }} />;
           })}

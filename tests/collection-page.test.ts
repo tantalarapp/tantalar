@@ -20,6 +20,13 @@ it("keeps numeric order for filter labels and titles", () => {
   expect(collectionPage(rows, { sort: "title" }, fields).items).toEqual(expected);
 });
 
+it("puts rows without a value last in both directions only for the fields that ask for it", () => {
+  const rows = [{ id: "a" }, { id: "b", n: 10 }, { id: "c", n: 0 }, { id: "d" }, { id: "e", n: 9 }] as { id: string; n?: number }[];
+  const order = (desc: string, unknownLast?: string[]) => collectionPage(rows, { sort: "n", desc }, { n: row => row.n }, { unknownLast }).items.map(row => row.id).join("");
+  expect([order("false", ["n"]), order("true", ["n"])]).toEqual(["cebad", "becad"]);
+  expect([order("false"), order("true")]).toEqual(["adceb", "becad"]);
+});
+
 it("normalizes cast and director credits while excluding other crew jobs", () => {
   const snapshot = movieSnapshot({ id: 1, title: "Movie", credits: { cast: [{ name: " Sam " }, { name: "Sam" }, null], crew: [{ name: "Lee", job: "Director" }, { name: "Pat", job: "Producer" }] } }, { externalId: "tmdb-1", locale: "en-GB", fetchedAt: new Date().toISOString(), source: "hosted" });
   expect(snapshot?.actors).toEqual(["Sam"]);

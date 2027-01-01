@@ -1,4 +1,4 @@
-import { type DragEvent, useEffect, useRef, useState } from "react";
+import { type DragEvent, Fragment, type MouseEvent, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, FileButton, Group, NativeSelect, Stack, Text, TextInput, Textarea, Title } from "@mantine/core";
 import { api, type ApiError, type ManagedArtworkVariant, type ManagedMediaItem, type ManagedMediaPolicy, type ManagedMediaUpdate, type MetadataReview } from "../api";
@@ -12,10 +12,12 @@ import { QualityTag } from "../components/QualityTag";
 import { metadataLabel } from "../state-label";
 import { TitleTags } from "./ReleaseSearchPage";
 import { useAutoSearch } from "./auto-search";
+import { BackToList } from "./BackToList";
+import { MANAGED_LIST_HREF } from "./managed-list-return";
 import { useSectionScroll } from "./section-scroll";
 import { type Backlog, largeCount, LargeMonitoringDialog, searchesPastEpisodes, wantsPastEpisodes } from "./large-monitoring";
-import { ManagedTitleEpisodes } from "./ManagedTitleEpisodes";
 import { ManagedTitleFiles } from "./ManagedTitleFiles";
+import { ManagedTitleHistory } from "./ManagedTitleHistory";
 import { TitleAvailability } from "./TitleAvailability";
 import "./managed-title.css";
 
@@ -52,6 +54,7 @@ interface ManageForm {
   languages: string;
   minimumAvailability: ManagedMediaPolicy["minimumAvailability"];
   monitorMode: ManagedMediaPolicy["monitorMode"];
+  searchSpecials: boolean;
   monitored: boolean;
 }
 
@@ -68,6 +71,7 @@ function formFor(item: ManagedMediaItem): ManageForm {
     languages: (item.preferredLanguages ?? []).join(", "),
     minimumAvailability: item.minimumAvailability === "announced" || item.minimumAvailability === "in-cinemas" ? item.minimumAvailability : "released",
     monitorMode: item.monitorMode === "future" || item.monitorMode === "missing" || item.monitorMode === "none" ? item.monitorMode : "all",
+    searchSpecials: item.searchSpecials === true,
     monitored: item.monitored,
   };
 }
@@ -140,16 +144,21 @@ export function RemovalEffects({ count }: { count: number }) {
   </Text>;
 }
 
-const SECTIONS: ReadonlyArray<{ id: ManageSection; label: string; series?: true }> = [
+const SECTIONS: ReadonlyArray<{ id: ManageSection; label: string; only?: ManagedMediaItem["kind"] }> = [
   { id: "details", label: "Details" },
   { id: "artwork", label: "Artwork" },
   { id: "monitoring", label: "Monitoring and quality" },
-  { id: "files", label: "Files" },
-  { id: "episodes", label: "Episodes", series: true },
+  { id: "files", label: "Files", only: "movie" },
+  { id: "episodes", label: "Episodes and files", only: "series" },
+  { id: "history", label: "History" },
 ];
 
-/** Files and Episodes can be long, so each has its own view. The other sections share one. */
-const viewOf = (section: ManageSection) => section === "files" || section === "episodes" ? section : "overview";
+/** The list of files or episodes can be long, so it has its own view. The other sections share one. */
+const viewOf = (section: ManageSection) => section === "files" || section === "episodes" ? "list" : section === "history" ? "history" : "overview";
+
+/** The section that a link opens. The files of a series are with its episodes, and a film has no episodes. */
+const sectionOf = (kind: ManagedMediaItem["kind"], section: unknown): ManageSection =>
+  !isManageSection(section) ? "details" : kind === "series" ? section === "files" ? "episodes" : section : section === "episodes" ? "details" : section;
 
 /** The sections of the shared view, in page order. */
 const OVERVIEW = SECTIONS.map(entry => entry.id).filter(section => viewOf(section) === "overview");
@@ -159,9 +168,9 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
   const client = useQueryClient();
   const [notice, setNotice, noticeSeverity, noticeRevision] = useActionFeedback();
   const autoSearch = useAutoSearch(setNotice);
-  const [current, setCurrent] = useState<ManageSection>(!section || (section === "episodes" && kind !== "series") ? "details" : section);
+  const [current, setCurrent] = useState<ManageSection>(() => sectionOf(kind, section));
   const view = viewOf(current);
-  // A list loads when its section opens for the first time. It then keeps its page, search and choices.
+  // The list loads when its section opens for the first time. It then keeps its page, search and choices.
   const [visited, setVisited] = useState<ReadonlySet<ManageSection>>(() => new Set([current]));
   const detail = useQuery({
     queryKey: ["admin", "media", "managed", kind, id, "summary"],
@@ -175,6 +184,7 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
   const [formError, setFormError] = useState("");
   const [removalPending, setRemovalPending] = useState(false);
   const [deletePending, setDeletePending] = useState(false);
+  const [leavePending, setLeavePending] = useState(false);
   const [metadataReview, setMetadataReview] = useState<MetadataReview | null>(null);
   const [artworkBusy, setArtworkBusy] = useState<{ variant: ManagedArtworkVariant; action: "upload" | "reset" } | null>(null);
   const [artworkError, setArtworkError] = useState("");
@@ -247,7 +257,7 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
       const [path, search] = window.location.hash.split("?");
       const target = new URLSearchParams(search).get("section");
       if (path !== managedTitleHref(kind, id)) return;
-      goTo(isManageSection(target) && (target !== "episodes" || kind === "series") ? target : "details");
+      goTo(sectionOf(kind, target));
     };
     window.addEventListener("hashchange", follow);
     return () => window.removeEventListener("hashchange", follow);
@@ -267,10 +277,24 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
     ]);
   };
 
+  // The list asks before it takes the place of unsaved edits. A save that runs finishes first.
+  const leave = (event: MouseEvent) => {
+    if (!dirty || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (working !== "save") setLeavePending(true);
+  };
+  const back = <>
+    <BackToList onClick={leave} />
+    <ConfirmDialog opened={leavePending} title="Discard unsaved changes?" confirmLabel="Discard changes" cancelLabel="Keep editing"
+      onCancel={() => setLeavePending(false)} onConfirm={() => { window.location.hash = MANAGED_LIST_HREF; }}>
+      Your edits to this title are not saved.
+    </ConfirmDialog>
+  </>;
+
   if (detail.isLoading) return <Text role="status" aria-busy="true" className="manage-page">Loading title…</Text>;
   if (detail.isError || !item || !detail.data) {
     return <Stack className="manage-page" gap="md">
-      <a href="#/admin/media/managed" className="media-back">Managed titles</a>
+      {back}
       <Alert color="red" title="This title could not be loaded" role="alert">
         <Group justify="space-between" align="center">
           <Text size="sm">{detail.error instanceof Error ? detail.error.message : "The title may have been removed."}</Text>
@@ -305,6 +329,7 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
       languages: form.languages.split(",").map(value => value.trim()).filter(Boolean),
       minimumAvailability: form.minimumAvailability,
       ...(kind === "series" ? { monitorMode } : { monitored: form.monitored }),
+      ...(form.searchSpecials !== (item.searchSpecials === true) ? { searchSpecials: form.searchSpecials } : {}),
       ...(form.title.trim() !== item.title ? { title: form.title.trim() } : {}),
       ...(form.year && Number(form.year) !== item.year ? { year: Number(form.year) } : {}),
       ...(form.overview !== (item.overview ?? "") ? { overview: form.overview } : {}),
@@ -379,7 +404,7 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
       });
       setDeletePending(false);
       await client.invalidateQueries({ queryKey: ["admin", "media", "managed"] });
-      window.location.hash = "/admin/media/managed";
+      window.location.hash = MANAGED_LIST_HREF;
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "The title could not be removed.", "error");
       setDeletePending(false);
@@ -393,10 +418,18 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
   const profileCodec = selectedProfile && (selectedProfile.preferredVideoCodec ? fullName(selectedProfile.preferredVideoCodec) : "no preference");
 
   const facts = [kind === "movie" ? "Movie" : "Series", knownMovieSummary(item), item.metadataSnapshot?.certification].filter(Boolean).join(" · ");
+  const snapshot = item.metadataSnapshot;
+  // Only the facts that are known: a missing one is left out.
+  const known = ([
+    ["Genres", snapshot?.genres.join(", ")],
+    [kind === "series" ? "First aired" : "Released", snapshot?.releaseDate],
+    ["Rating", snapshot?.rating != null && snapshot.voteCount > 0 ? `${snapshot.rating.toFixed(1)}/10 from ${snapshot.voteCount.toLocaleString()} votes` : null],
+    ["Provider", item.provider ? `${item.provider === "tmdb" ? "TMDB" : item.provider}${item.externalId ? ` · ${item.externalId}` : ""}` : null],
+  ] as const).filter(([, value]) => value);
   const qualities = item.fileQualities ?? [];
   const destination = libraries.data?.libraries.find(library => library.id === item.destinationLibraryId)?.name;
   const canAutoSearch = item.monitored && item.acquisitionState !== "available";
-  const sections = SECTIONS.filter(entry => !entry.series || kind === "series");
+  const sections = SECTIONS.filter(entry => !entry.only || entry.only === kind);
 
   const saveBar = (
     <div className="manage-savebar" data-dirty={dirty || undefined} role="group" aria-label="Save changes">
@@ -411,7 +444,7 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
 
   return (
     <div className="manage-page">
-      <a href="#/admin/media/managed" className="media-back">Managed titles</a>
+      {back}
       <header className="manage-hero">
         {item.backdropUrl ? <img className="manage-hero__backdrop" src={item.backdropUrl} alt="" aria-hidden="true" /> : null}
         <div className="manage-hero__poster"><MediaArtwork src={item.artworkUrl} title={item.title} /></div>
@@ -459,12 +492,9 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
               <TextInput label="Year" name="year" type="number" inputMode="numeric" autoComplete="off" min={1800} max={3000} value={form.year} onChange={event => setForm({ ...form, year: event.currentTarget.value })} className="manage-fields__year" />
               <Textarea label="Overview" name="overview" minRows={4} autosize value={form.overview} placeholder={item.metadataSnapshot?.overview || "Add a short description of this title."} onChange={event => setForm({ ...form, overview: event.currentTarget.value })} className="manage-fields__wide" />
             </div> : null}
-            <dl className="manage-facts">
-              <dt>Genres</dt><dd>{item.metadataSnapshot?.genres.length ? item.metadataSnapshot.genres.join(", ") : "Unknown"}</dd>
-              <dt>{kind === "series" ? "First aired" : "Released"}</dt><dd>{item.metadataSnapshot?.releaseDate ?? "Unknown"}</dd>
-              <dt>Rating</dt><dd>{item.metadataSnapshot?.rating != null && item.metadataSnapshot.voteCount > 0 ? `${item.metadataSnapshot.rating.toFixed(1)}/10 from ${item.metadataSnapshot.voteCount.toLocaleString()} votes` : "Unknown"}</dd>
-              <dt>Provider</dt><dd>{item.provider ? `${item.provider === "tmdb" ? "TMDB" : item.provider}${item.externalId ? ` · ${item.externalId}` : ""}` : "Unknown"}</dd>
-            </dl>
+            {known.length ? <dl className="manage-facts">
+              {known.map(([label, value]) => <Fragment key={label}><dt>{label}</dt><dd>{value}</dd></Fragment>)}
+            </dl> : null}
             <TitleTags item={item} />
           </section>
 
@@ -486,10 +516,13 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
           <section id="manage-monitoring" className="manage-section" aria-labelledby="manage-monitoring-heading">
             <Title order={2} size="h3" id="manage-monitoring-heading">Monitoring and quality</Title>
             {form ? <div className="manage-fields">
-              {kind === "series" ? (
+              {kind === "series" ? <>
                 <NativeSelect label="Monitor" value={form.monitorMode} onChange={event => setForm({ ...form, monitorMode: event.currentTarget.value as ManageForm["monitorMode"] })}
                   data={[{ value: "all", label: "All episodes" }, { value: "future", label: "Future episodes" }, { value: "missing", label: "Missing episodes" }, { value: "none", label: "None" }]} />
-              ) : (
+                <NativeSelect label="Specials" value={form.searchSpecials ? "yes" : "no"} onChange={event => setForm({ ...form, searchSpecials: event.currentTarget.value === "yes" })}
+                  description="Specials are in season 0. You can search for them yourself." inputWrapperOrder={HELP_BELOW}
+                  data={[{ value: "no", label: "No automatic searches" }, { value: "yes", label: "Search automatically" }]} />
+              </> : (
                 <NativeSelect label="Monitor" value={form.monitored ? "yes" : "no"} onChange={event => setForm({ ...form, monitored: event.currentTarget.value === "yes" })}
                   description="Monitored titles get automatic searches and upgrades." inputWrapperOrder={HELP_BELOW}
                   data={[{ value: "yes", label: "Monitored" }, { value: "no", label: "Unmonitored" }]} />
@@ -503,6 +536,7 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
                 data={[{ value: "inherit", label: profileCodec ? `Use profile default: ${profileCodec}` : "Use profile default" }, { value: "none", label: "No preference" }, { value: "hevc", label: fullName("hevc") }, { value: "h264", label: fullName("h264") }]} />
               <TextInput label="Languages" name="languages" autoComplete="off" description="Separate languages with commas. Leave empty to accept all." inputWrapperOrder={HELP_BELOW} value={form.languages} onChange={event => setForm({ ...form, languages: event.currentTarget.value })} />
               <NativeSelect label="Destination library" value={form.destinationLibraryId} inputWrapperOrder={HELP_BELOW}
+                className={kind === "series" ? "manage-fields__wide" : undefined}
                 onChange={event => setForm({ ...form, destinationLibraryId: event.currentTarget.value })}
                 description={destinationBlocked(item.destinationLibraryId) ? "Tantalar cannot write to this library. You can still save the title details. New downloads need a writable library." : undefined}
                 data={(libraries.data?.libraries ?? [])
@@ -525,9 +559,9 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
 
           </div>
 
-          {visited.has("files") ? <ManagedTitleFiles summary={summary} active={view === "files"} destinationLibraryId={form?.destinationLibraryId ?? item.destinationLibraryId}
+          {visited.has(kind === "movie" ? "files" : "episodes") ? <ManagedTitleFiles summary={summary} active={view === "list"} destinationLibraryId={form?.destinationLibraryId ?? item.destinationLibraryId}
             working={working} setWorking={setWorking} onChanged={refreshAll} onNotice={setNotice} /> : null}
-          {visited.has("episodes") && kind === "series" ? <ManagedTitleEpisodes id={id} active={view === "episodes"} /> : null}
+          {visited.has("history") ? <ManagedTitleHistory kind={kind} id={id} active={view === "history"} /> : null}
           {/* Unsaved edits of the overview stay in reach beside a list. */}
           {view !== "overview" && (dirty || formError) ? saveBar : null}
         </div>

@@ -58,6 +58,23 @@ describe("Series page", () => {
     expect(region.getAllByRole("heading")).toHaveLength(1);
   });
 
+  it("keeps runtime and Remux without a codec badge or an empty episode detail line", async () => {
+    vi.mocked(api.lookupLibrary).mockResolvedValue({ items: [FOUNDATION], collections: [], continueWatching: [] });
+    vi.mocked(api.seriesEpisodes).mockResolvedValue({ items: [
+      file(FOUNDATION.fileId, { seasonNumber: 1, videoCodec: "hevc", episode: { episodeKey: "S01E01", title: "Arrival", runtimeMinutes: 45 } }),
+      file("second", { seasonNumber: 1, videoCodec: "av1" }),
+      file("third", { seasonNumber: 1, videoCodec: "h264", bluRayRemux: true }),
+      file("fourth", { seasonNumber: 1, episodeNumber: 4, bluRayRemux: true, episode: { episodeKey: "S01E04", title: "Departure", runtimeMinutes: 52 } }),
+    ] });
+    render(<MantineProvider env="test"><QueryClientProvider client={new QueryClient()}>
+      <MediaTitlePage fileId={FOUNDATION.fileId} onWatch={vi.fn()} onBack={() => {}} />
+    </QueryClientProvider></MantineProvider>);
+    const region = await screen.findByRole("region", { name: "Episodes" });
+    expect(region.querySelector('[data-kind="codec"]')).toBeNull();
+    expect([...region.querySelectorAll(".tantalar-media-episode__meta")].map(line => line.textContent))
+      .toEqual(["45 min", "Blu-ray Remux", "52 min Blu-ray Remux"]);
+  });
+
   it("opens show details with every file grouped by season", async () => {
     vi.mocked(api.browsePage).mockResolvedValue({ items: [FOUNDATION], total: 1, collections: [], continueWatching: [] });
     vi.mocked(api.seriesEpisodes).mockResolvedValue({ items: [

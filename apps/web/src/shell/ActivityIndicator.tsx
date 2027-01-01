@@ -9,13 +9,18 @@ import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type R
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Group, Modal, Popover, Progress, Stack, Text, VisuallyHidden } from "@mantine/core";
 import { useReducedMotion } from "@mantine/hooks";
-import { IconCheckmarkCircle, IconExclamationmarkTriangle, IconXmark, IconXmarkCircle } from "symbols-react";
+import {
+  IconArchivebox, IconArrowClockwise, IconArrowTrianglehead2ClockwiseRotate90, IconBoltBadgeAutomatic, IconCheckmarkCircle, IconCheckmarkShield,
+  IconExclamationmarkTriangle, IconFolder, IconGearshape, IconHourglass, IconLink, IconMagnifyingglass, IconPauseFill, IconPencil,
+  IconPlayFill, IconSquareAndArrowDown, IconTrash, IconTrayAndArrowDown, IconWrenchAndScrewdriver, IconXmark, IconXmarkCircle,
+  type IconComponent,
+} from "symbols-react";
 import { api, type CatalogRematchStatus, type ActiveImport, type ActiveDownload, type JobRun, type OpenIssue, type LibraryScanStatus, type ViewerPlaybackSession } from "../api";
 import { serverNow } from "../server-clock";
 import { titleHref } from "../media/title-link";
-import { matchingLabel, useSeriesMatches, type SeriesMatchState } from "../media/series-match";
+import { fileCount, useSeriesMatches, type SeriesMatchState } from "../media/series-match";
 import { useLibraryScans } from "../library-scans";
-import { activityLine, articlesChecked, durationLabel, phasePercent, remainingMsFromRate, remainingTimeLabel } from "../admin/DownloadProgress";
+import { articlesChecked, durationLabel, phasePercent, remainingMsFromRate, remainingTimeLabel } from "../admin/DownloadProgress";
 import { formatBytes } from "../format-bytes";
 import { CollectionUserContext } from "../admin/DenseGrid";
 import { useNoticeFeed, type FeedEntry, type NoticeFeed } from "../notifications";
@@ -50,6 +55,8 @@ export interface ActivityJob {
   id: string; jobKey: string; name: string; scope: string; startedAt: string; trigger: string;
   /** Set for a library scan (`core.library.<id>::scan`). */
   libraryId: string | null;
+  /** Only for a job that reports its real counts. */
+  progress?: JobRun["progress"];
 }
 export interface ActivitySummary { jobs: ActivityJob[]; downloads: readonly ActiveDownload[]; downloadTotal: number; count: number }
 type ScanProgress = NonNullable<LibraryScanStatus["progress"]>;
@@ -66,6 +73,7 @@ export function runningJobs(runs: readonly JobRun[], now = Date.now()): Activity
     jobs.push({
       id: run.id, jobKey: run.jobKey, name: run.name, scope: run.scope, startedAt: run.startedAt, trigger: run.trigger,
       libraryId: LIBRARY_SCAN_KEY.exec(run.jobKey)?.[1] ?? null,
+      ...(run.progress ? { progress: run.progress } : {}),
     });
   }
   return jobs;
@@ -103,8 +111,11 @@ function remainingLabel(etaAt: string | null, now: number): string | null {
 const clampPercent = (value: number) => Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
 
 export function downloadDetail(job: ActiveDownload, now = serverNow()): string {
-  // Verification, repair and extraction have no transfer: the phase replaces the byte count and the estimate.
-  if (job.activity && job.activity.phase !== "waiting") return `${activityLine(job.activity)} · ${durationLabel(job.activity.elapsedMs)} elapsed`;
+  // Verification, repair and extraction have no transfer: the time in the phase replaces the byte count and the estimate.
+  if (job.activity && job.activity.phase !== "waiting") {
+    const elapsed = `${durationLabel(job.activity.elapsedMs)} elapsed`;
+    return job.activity.percent === undefined ? elapsed : `${Math.floor(clampPercent(job.activity.percent))}% · ${elapsed}`;
+  }
   const parts = [`${Math.round(clampPercent(job.progressPercent))}%`];
   if (job.sizeBytes > 0) parts.push(`${formatBytes(job.receivedBytes)} of ${formatBytes(job.sizeBytes)}`);
   if (job.articles) parts.push(`${articlesChecked(job.articles)}, ${job.articles.missing.toLocaleString()} missing`);
@@ -118,6 +129,75 @@ function downloadBar(job: ActiveDownload): { percent: number | null; barLabel: s
   const activity = job.activity && job.activity.phase !== "waiting" ? job.activity : undefined;
   if (!activity) return { percent: clampPercent(job.progressPercent), barLabel: `${job.title}: download progress` };
   return { percent: activity.percent === undefined ? null : Math.floor(clampPercent(activity.percent)), barLabel: `${job.title}: ${activity.phase} progress` };
+}
+
+/** What a row does, in words and an icon above its title. Playback and downloads have their own colour; other work stays neutral. */
+export interface ActivityKind { readonly label: string; readonly icon: IconComponent; readonly tone?: "playback" | "download" }
+
+const PLAYBACK_KINDS: Readonly<Record<string, ActivityKind>> = {
+  playing: { label: "Playing", icon: IconPlayFill, tone: "playback" },
+  transcoding: { label: "Playing", icon: IconPlayFill, tone: "playback" },
+  waiting: { label: "Starting playback", icon: IconPlayFill, tone: "playback" },
+  paused: { label: "Paused", icon: IconPauseFill, tone: "playback" },
+};
+export const playbackKind = (state: string): ActivityKind => PLAYBACK_KINDS[state] ?? { label: "Playback", icon: IconPlayFill, tone: "playback" };
+
+const DOWNLOAD_PHASE_KINDS: Readonly<Record<string, ActivityKind>> = {
+  verifying: { label: "Verifying", icon: IconCheckmarkShield, tone: "download" },
+  repairing: { label: "Repairing", icon: IconWrenchAndScrewdriver, tone: "download" },
+  extracting: { label: "Extracting", icon: IconArchivebox, tone: "download" },
+  waiting: { label: "Waiting", icon: IconHourglass, tone: "download" },
+};
+export function downloadKind(job: Pick<ActiveDownload, "activity">): ActivityKind {
+  if (!job.activity) return { label: "Downloading", icon: IconTrayAndArrowDown, tone: "download" };
+  return DOWNLOAD_PHASE_KINDS[job.activity.phase] ?? { label: "Processing download", icon: IconGearshape, tone: "download" };
+}
+
+const IMPORTING: ActivityKind = { label: "Importing", icon: IconSquareAndArrowDown };
+const IMPORT_WAITING: ActivityKind = { label: "Waiting to import", icon: IconHourglass };
+const UPDATING: ActivityKind = { label: "Updating", icon: IconArrowClockwise };
+const MATCHING: ActivityKind = { label: "Matching", icon: IconLink };
+const AUTOMATIC_MATCHING: ActivityKind = { label: "Automatic matching", icon: IconLink };
+
+/** `subject` replaces a job name that would repeat the label. */
+type JobKind = ActivityKind & { readonly subject?: string };
+const CORE_JOB_KINDS: Readonly<Record<string, JobKind>> = {
+  "core::wanted-search": { label: "Searching", icon: IconMagnifyingglass, subject: "Missing media" },
+  "core::release-feed": { label: "Checking", icon: IconMagnifyingglass, subject: "New uploads" },
+  "core::upgrade-search": { label: "Searching", icon: IconMagnifyingglass, subject: "Quality upgrades" },
+  "core::film-lists-sync": { label: "Syncing", icon: IconArrowTrianglehead2ClockwiseRotate90, subject: "Film lists" },
+  "core::update-check": { label: "Checking for updates", icon: IconArrowClockwise, subject: "Tantalar" },
+  "core::backup": { label: "Backing up", icon: IconArchivebox, subject: "Configuration" },
+};
+/** Jobs of one library. Their row has the library's name as its title. */
+const LIBRARY_JOB = /^core\.library\.[^:]+::(.+)$/;
+const LIBRARY_JOB_KINDS: Readonly<Record<string, ActivityKind>> = {
+  scan: { label: "Scanning library", icon: IconFolder },
+  rename: { label: "Renaming files", icon: IconPencil },
+  "auto-rename": { label: "Renaming files", icon: IconPencil },
+  "recycle-cleanup": { label: "Cleaning recycle bin", icon: IconTrash },
+  "metadata-refresh": { label: "Refreshing metadata", icon: IconArrowTrianglehead2ClockwiseRotate90 },
+};
+
+/** The label and title of a job. A job that this list does not know keeps its own name under a general label. */
+export function jobRow(job: Pick<ActivityJob, "jobKey" | "name" | "scope">): { kind: ActivityKind; title: string; scope: string | null } {
+  const libraryKind = LIBRARY_JOB_KINDS[LIBRARY_JOB.exec(job.jobKey)?.[1] ?? ""];
+  if (libraryKind) return { kind: libraryKind, title: job.scope, scope: null };
+  const core = CORE_JOB_KINDS[job.jobKey];
+  if (core) return { kind: core, title: core.subject ?? job.name, scope: job.scope };
+  if (job.jobKey.startsWith("dev.tantalar.plugin.flows::")) {
+    return { kind: { label: "Running flow", icon: IconBoltBadgeAutomatic }, title: job.name.replace(/^Flow: /, ""), scope: null };
+  }
+  return { kind: { label: "Running job", icon: IconGearshape }, title: job.name, scope: job.scope };
+}
+
+/** Real counts of a job that reports them, or null. */
+function jobProgress(progress: JobRun["progress"]): { text: string; percent: number } | null {
+  if (!progress || !(progress.total > 0)) return null;
+  return {
+    text: `${progress.done.toLocaleString()} of ${progress.total.toLocaleString()}`,
+    percent: Math.floor(clampPercent((progress.done / progress.total) * 100)),
+  };
 }
 
 const JOBS_HREF = "#/admin/jobs";
@@ -211,21 +291,24 @@ function useQuickCancel(userId: string | null) {
 }
 type QuickCancel = ReturnType<typeof useQuickCancel>;
 
-function ActivityRow({ href, onOpen, title, detail, percent, barLabel, action, error }: {
-  href?: string; onOpen: () => void; title: string; detail: ReactNode; percent?: number | null; barLabel?: string;
+function ActivityRow({ kind, href, onOpen, title, detail, percent, barLabel, action, error }: {
+  kind: ActivityKind; href?: string; onOpen: () => void; title: string; detail: ReactNode; percent?: number | null; barLabel?: string;
   action?: ReactNode; error?: string;
 }) {
+  const Icon = kind.icon;
+  // The spaces keep the words apart in the link's accessible name.
   const text = <>
-    <span className="tantalar-activity__row-title">{title}</span>
-    <span className="tantalar-activity__row-detail">{detail}</span>
+    <span className="tantalar-activity__kind"><Icon aria-hidden="true" />{kind.label}</span>{" "}
+    <span className="tantalar-activity__row-title">{title}</span>{" "}
+    {detail ? <span className="tantalar-activity__row-detail">{detail}</span> : null}
   </>;
-  return <li className="tantalar-activity__item" data-action={action ? true : undefined}>
+  return <li className="tantalar-activity__item" data-tone={kind.tone} data-action={action ? true : undefined}>
     {href
       ? <a className="tantalar-activity__row" href={href} onClick={onOpen}>{text}</a>
       : <div className="tantalar-activity__row">{text}</div>}
     {action}
     {percent !== undefined && percent !== null
-      ? <Progress className="tantalar-activity__bar" value={percent} size={4} radius="sm" color="var(--tantalar-color-secondary)" aria-label={barLabel} />
+      ? <Progress className="tantalar-activity__bar" value={percent} size={4} radius="sm" color="var(--activity-tone)" aria-label={barLabel} />
       : null}
     {error ? <p className="tantalar-activity__error" role="alert">{error}</p> : null}
   </li>;
@@ -267,7 +350,7 @@ function AutomaticMatchRow({ status, updatedAt, failed, links, onOpen }: {
 }) {
   const stage = useRematchStage(status, updatedAt, failed);
   return <ul className="tantalar-activity__list" aria-label="Matching">
-    <ActivityRow onOpen={onOpen} href={links ? matchingHref() : undefined} title="Automatic matching"
+    <ActivityRow kind={AUTOMATIC_MATCHING} onOpen={onOpen} href={links ? matchingHref() : undefined} title="Unmatched files"
       detail={<>{status.checked.toLocaleString()} of {status.total.toLocaleString()} checked · {status.matched.toLocaleString()} matched
         <br />{stage ?? "No recent update from the server"}</>}
       percent={status.total ? 100 * status.checked / status.total : null} barLabel="Automatic matching progress" />
@@ -293,9 +376,10 @@ function SystemUpdateRow({ status, links, onOpen }: { status: UpdateStatus; link
   ].filter(Boolean);
   return <ul className="tantalar-activity__list" aria-label="System update">
     <ActivityRow
+      kind={UPDATING}
       onOpen={onOpen}
       href={links ? UPDATES_HREF : undefined}
-      title={`Updating to ${label}`}
+      title={`Tantalar ${label}`}
       detail={parts.join(" · ")}
       percent={summary.overallPercent}
       barLabel={`Updating to ${label}: ${summary.stageLabel}`}
@@ -311,9 +395,9 @@ function useRunningSeriesMatches(): readonly SeriesMatchState[] {
 function SeriesMatchRows({ matches, links, onOpen, now }: { matches: readonly SeriesMatchState[]; links: boolean; onOpen: () => void; now: number }) {
   if (!matches.length) return null;
   return <ul className="tantalar-activity__list" aria-label="Series matches">
-    {matches.map(state => <ActivityRow key={state.mutationId} onOpen={onOpen}
+    {matches.map(state => <ActivityRow key={state.mutationId} kind={MATCHING} onOpen={onOpen}
       href={links ? titleHref(state.variables!.fileId) : undefined}
-      title={matchingLabel(state.variables!)} detail={elapsedLabel(new Date(state.submittedAt).toISOString(), now)} />)}
+      title={state.variables!.candidate.title} detail={`${fileCount(state.variables!.count)} · ${elapsedLabel(new Date(state.submittedAt).toISOString(), now)}`} />)}
   </ul>;
 }
 
@@ -593,7 +677,7 @@ export function ActivityIndicator({ links = true, playbackPage = false }: { link
           <ul className="tantalar-activity__list" aria-label="Playback">
             {sessions.slice(0, SHOWN_ROWS).map(session => {
               const detail = playbackDetail(session);
-              return <ActivityRow key={session.sessionId} href="#/admin/playback" onOpen={close}
+              return <ActivityRow key={session.sessionId} kind={playbackKind(session.state)} href="#/admin/playback" onOpen={close}
                 title={session.title} detail={[session.viewer, session.client, detail.text].filter(Boolean).join(" · ")}
                 percent={detail.percent} barLabel={`${session.title}: playback position`} />;
             })}
@@ -608,24 +692,27 @@ export function ActivityIndicator({ links = true, playbackPage = false }: { link
           <ul className="tantalar-activity__list" aria-label="Jobs">
             {summary.jobs.slice(0, SHOWN_ROWS).map(job => {
               const scan = job.libraryId ? scanDetail(scans.data?.find(row => row.runId === job.id)?.progress ?? undefined) : null;
-              return <ActivityRow key={job.jobKey} onOpen={close}
+              const { kind, title, scope } = jobRow(job);
+              const progress = scan ?? jobProgress(job.progress);
+              return <ActivityRow key={job.jobKey} kind={kind} onOpen={close}
                 href={links ? job.libraryId ? LIBRARIES_HREF : JOBS_HREF : undefined}
-                title={job.libraryId ? `Scanning ${job.scope}` : job.name}
-                detail={job.libraryId ? scan?.text ?? elapsedLabel(job.startedAt, now) : `${job.scope} · ${elapsedLabel(job.startedAt, now)}`}
-                percent={scan?.percent} barLabel={`${job.name}, ${job.scope}: progress`} />;
+                title={title}
+                detail={scan?.text ?? [scope, progress?.text, elapsedLabel(job.startedAt, now)].filter(Boolean).join(" · ")}
+                percent={progress?.percent} barLabel={`${job.name}, ${job.scope}: progress`} />;
             })}
           </ul>
           {hiddenJobs > 0 ? <MoreLine href={links ? JOBS_HREF : undefined} onOpen={close}>And {hiddenJobs} more {hiddenJobs === 1 ? "job" : "jobs"}</MoreLine> : null}
         </> : null}
         {imports?.jobs.length ? (
           <ul className="tantalar-activity__list" aria-label="Imports">
-            {imports.jobs.map(job => <ActivityRow key={job.jobId} onOpen={close} href={links ? DOWNLOADS_HREF : undefined}
-              title={job.title} {...importStatus(job)} barLabel={`${job.title}: import progress`} />)}
+            {imports.jobs.map(job => <ActivityRow key={job.jobId} kind={job.importProgress ? IMPORTING : IMPORT_WAITING} onOpen={close}
+              href={links ? DOWNLOADS_HREF : undefined} title={job.title}
+              {...(job.importProgress ? importStatus(job) : { detail: null })} barLabel={`${job.title}: import progress`} />)}
           </ul>
         ) : null}
         {summary.downloads.length ? <>
           <ul className="tantalar-activity__list" aria-label="Downloads">
-            {summary.downloads.map(job => <ActivityRow key={job.jobId} onOpen={close} href={links ? DOWNLOADS_HREF : undefined}
+            {summary.downloads.map(job => <ActivityRow key={job.jobId} kind={downloadKind(job)} onOpen={close} href={links ? DOWNLOADS_HREF : undefined}
               title={job.title} detail={downloadDetail(job, serverNow(now))}
               {...downloadBar(job)}
               action={quick.available ? <CancelButton job={job} quick={quick} /> : undefined}
@@ -672,12 +759,12 @@ function clock(ms: number): string {
   return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}` : `${minutes}:${seconds}`;
 }
 
-/** Words and progress for one playback session. Position comes from the player's last report. */
+/** Position and progress for one playback session, from the player's last report. The row's label says that it plays. */
 export function playbackDetail(session: Pick<ViewerPlaybackSession, "positionMs" | "durationMs"> & { state: string }): { text: string; percent: number | null } {
-  const state = session.state === "waiting" ? "Starting" : session.state === "transcoding" ? "Converting" : "Playing";
-  if (session.durationMs <= 0) return { text: state, percent: null };
+  const converting = session.state === "transcoding" ? "Converting" : null;
+  if (session.durationMs <= 0) return { text: converting ?? "", percent: null };
   return {
-    text: `${state} · ${clock(session.positionMs)} of ${clock(session.durationMs)}`,
+    text: [converting, `${clock(session.positionMs)} of ${clock(session.durationMs)}`].filter(Boolean).join(" · "),
     percent: clampPercent((session.positionMs / session.durationMs) * 100),
   };
 }
@@ -714,7 +801,7 @@ export function MediaActivityIndicator({ isAdmin = false }: { isAdmin?: boolean 
       <ul className="tantalar-activity__list" aria-label="Playback">
         {rows.slice(0, SHOWN_ROWS).map(session => {
           const detail = playbackDetail(session);
-          return <ActivityRow key={session.sessionId} onOpen={close} href={titleHref(session.fileId)}
+          return <ActivityRow key={session.sessionId} kind={playbackKind(session.state)} onOpen={close} href={titleHref(session.fileId)}
             title={session.title} detail={detail.text} percent={detail.percent} barLabel={`${session.title}: playback position`} />;
         })}
       </ul>

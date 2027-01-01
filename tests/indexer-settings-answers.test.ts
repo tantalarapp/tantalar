@@ -113,7 +113,7 @@ describe("the report of a failed indexer", () => {
   it("does not come for the search limit that a person set", async () => {
     await service.update((await service.list())[0]!.id, { limits: { maxSearchesPerWindow: 1 } });
     await search(answers[0][1]);
-    expect(await search(answers[0][1])).toBe("Fixture reached its limit of 1 search in 60 seconds, set in Indexers under Advanced settings");
+    expect(await search(answers[0][1])).toBe("Tantalar paused searches on Fixture. The account reached its limit of 1 search in 60 seconds, set in Indexers under Account limits");
     expect(reports).toEqual(["auth_failed"]);
   });
 });

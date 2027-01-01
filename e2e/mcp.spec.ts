@@ -15,7 +15,7 @@ test("creates an MCP client key, verifies the protocol, and observes the audit c
   await expect(setup.getByText("Server ready", { exact: false })).toBeVisible();
   await expect(setup.getByLabel("Port")).toBeHidden();
 
-  await setup.getByRole("button", { name: "Show connection permissions", exact: true }).click();
+  await setup.getByRole("button", { name: "Connection permissions", exact: true }).click();
   await expect(setup.getByLabel("events.read")).toBeChecked();
   await expect(setup.getByLabel("operations.read")).toBeChecked();
   await expect(setup.getByLabel("config.read")).toBeChecked();

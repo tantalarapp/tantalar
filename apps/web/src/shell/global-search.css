@@ -286,12 +286,11 @@ p.tantalar-global-search__privacy {
   .tantalar-global-search__open { transition: none; }
 }
 
-/* Narrow phones: the brand symbol replaces the wordmark so the search button, activity and the Media switch fit. */
+/* Narrow phones: the brand symbol replaces the wordmark so the search field, activity and the Media switch fit. */
 .tantalar-brand__mark { display: none; }
 @media (max-width: 26.99em) {
   .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand .tantalar-logo,
-  .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand .tantalar-surface-name,
-  .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand .tantalar-version { display: none; }
+  .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand .tantalar-surface-name { display: none; }
   .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand__mark {
     display: block;
     width: 24px;

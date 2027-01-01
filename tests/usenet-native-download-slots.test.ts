@@ -366,6 +366,59 @@ describe("usenet-native download slots", () => {
       && (await status(second.downloadId)).state === "completed", "both jobs to complete");
   });
 
+  it("starts waiting downloads in the moved order after a reload and never stops the running one", async () => {
+    configure({ maxConcurrent: 1 });
+    await mount();
+    const names = ["Run", "WaitA", "WaitB", "WaitC"];
+    const held = gate();
+    fixture.gates.set("<synthetic-Run-3@fixture.invalid>", held.wait);
+    const ids: string[] = [];
+    for (const name of names) { release(name); ids.push((await add(name)).downloadId); }
+    const [run, a, b, c] = ids as [string, string, string, string];
+    await until(async () => (await status(run)).state === "downloading", "the first download to start");
+
+    expect(await engineCap("queue-order")).toEqual({ started: [run], waiting: [a, b, c] });
+    await expect(engineCap("queue-move", { downloadId: c, before: a, seen: [a, b, c] })).resolves.toEqual({ moved: true, started: [run], waiting: [c, a, b] });
+    await expect(engineCap("queue-move", { downloadId: run, step: "last" })).resolves.toEqual({ moved: false, reason: "not_waiting" });
+    await expect(engineCap("queue-move", { downloadId: b, before: a, seen: [a, b, c] })).resolves.toEqual({ moved: false, reason: "order_changed" });
+    for (let i = 0; i < 3; i++) { kick(); await tick(); }
+    expect(fixture.requested.every(id => id.includes("synthetic-Run-"))).toBe(true);
+
+    fixture.gates.clear();
+    held.open();
+    await unmount();
+    fixture.requested.length = 0;
+    await mount();
+    // The saved bytes of the running download keep it in front of the ones that wait.
+    expect(await engineCap("queue-order")).toEqual({ started: [run], waiting: [c, a, b] });
+    await until(async () => (await Promise.all(ids.map(status))).every(job => job.state === "completed"), "all downloads to complete");
+    const started = [...new Set(fixture.requested.map(id => id.split("-")[1]))].filter(name => name !== "Run");
+    expect(started).toEqual(["WaitC", "WaitA", "WaitB"]);
+  });
+
+  it("starts nothing by the old order while a move is saved, and changes nothing when the save fails", async () => {
+    configure({ maxConcurrent: 1 });
+    await mount();
+    release("OldNext");
+    release("NewNext");
+    const old = (await add("OldNext")).downloadId;
+    const next = (await add("NewNext")).downloadId;
+    const put = vi.spyOn(ctx.storage, "put").mockRejectedValueOnce(new Error("disk full"));
+    await expect(engineCap("queue-move", { downloadId: next, step: "first" })).rejects.toThrow(/disk full/);
+    expect(await engineCap("queue-order")).toEqual({ started: [], waiting: [old, next] });
+
+    const saving = gate();
+    const save = async (key: string, doc: unknown) => { await saving.wait; docs.set(key, structuredClone(doc)); };
+    put.mockImplementationOnce(save as typeof ctx.storage.put);
+    const move = engineCap("queue-move", { downloadId: next, step: "first" });
+    for (let i = 0; i < 3; i++) { kick(); await tick(); }
+    expect(fixture.requested).toEqual([]);
+    saving.open();
+    await move;
+    await until(async () => fixture.requested.length > 0, "a download to start");
+    expect(fixture.requested[0]).toContain("synthetic-NewNext-");
+  });
+
   it("starts no step while the VPN kill switch is closed", async () => {
     await mount();
     release("Guarded");

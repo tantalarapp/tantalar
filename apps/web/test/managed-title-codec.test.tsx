@@ -40,7 +40,7 @@ beforeEach(() => {
   vi.spyOn(api, "libraries").mockResolvedValue({ libraries: [] });
   vi.spyOn(api, "importDestinations").mockResolvedValue({ libraries: [] });
   vi.spyOn(api, "versionProfiles").mockResolvedValue({ profiles: [{ id: "default", name: "Default", qualityProfile: null }] });
-  vi.spyOn(api, "managedEpisodes").mockResolvedValue({ items: [], total: 0, facets: {} });
+  vi.spyOn(api, "managedEpisodeFiles").mockResolvedValue({ items: [], total: 0, facets: {} });
   vi.spyOn(api, "managedMedia").mockResolvedValue({ items: [] });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });

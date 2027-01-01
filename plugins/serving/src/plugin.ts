@@ -673,6 +673,7 @@ interface CopyStart {
 }
 
 interface Session {
+  viewerPaused?: boolean;
   readonly sessionId: string;
   readonly fileId: string;
   readonly userId: string;
@@ -1759,7 +1760,7 @@ function sessionRecord(session: Session) {
     client: session.client,
     network: session.network,
     mode: session.mode,
-    state: session.closed ? "ended" : workers.has(session.sessionId) ? "transcoding"
+    state: session.closed ? "ended" : session.viewerPaused ? "paused" : workers.has(session.sessionId) ? "transcoding"
       : session.mode === "hls" && !session.outputComplete ? "waiting" : "playing",
     positionMs: session.positionMs,
     durationMs: session.durationMs,
@@ -2701,6 +2702,7 @@ const plugin: PluginDefinition = definePlugin({
           const s = sessions.get(sessionId);
           if (!s || s.closed) throw new ServingError("not_found", `session ${sessionId} not active`);
           s.lastActivityAt = Date.now();
+          if (typeof payload.paused === "boolean") s.viewerPaused = payload.paused;
           s.viewerSegment = segmentNumber(payload.segment) ?? s.viewerSegment;
           if (payload.positionMs !== undefined) {
             const positionMs = Number(payload.positionMs);

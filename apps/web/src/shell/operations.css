@@ -1,10 +1,7 @@
-.tantalar-indexer-advanced {
-  padding: 0.75rem;
-  border: 1px solid var(--tantalar-color-border, #2d3039);
-  border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface, #171920);
-}
 
+/* The two main fields share one line, also on a phone. A third field and the description go below them. */
+.tantalar-account-limit { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem 0.75rem; }
+.tantalar-account-limit > :nth-child(n + 3) { grid-column: 1 / -1; }
 .tantalar-indexer-allowance {
   font-variant-numeric: tabular-nums;
 }
@@ -12,6 +9,74 @@
 .tantalar-indexer-allowance[data-tone="warning"] {
   color: var(--tantalar-color-warning, #ffb547);
 }
+
+/* The help button stays beside the status text in each layout. Its touch area is larger than its drawing. */
+.tantalar-indexer-status { display: inline-flex; align-items: center; gap: 0.25rem; max-width: 100%; vertical-align: middle; }
+.tantalar-indexer-status .tantalar-indexer-allowance { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.tantalar-indexer-help__trigger { position: relative; display: inline-grid; flex: none; place-items: center; width: 1.5rem; height: 1.5rem; margin-block: -0.25rem; padding: 0; vertical-align: middle; -webkit-tap-highlight-color: transparent; border: 0; border-radius: 50%; background: none; color: var(--tantalar-color-text-dimmed, #a3a8b3); cursor: pointer; transition: color 120ms ease-out, background-color 120ms ease-out; }
+.tantalar-indexer-help__trigger > svg { width: 1rem; height: 1rem; fill: currentColor; }
+.tantalar-indexer-help__trigger[aria-expanded="true"] { color: var(--tantalar-color-text, #f2f4ee); background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 10%, transparent); }
+@media (hover: hover) { .tantalar-indexer-help__trigger:hover { color: var(--tantalar-color-text, #f2f4ee); } }
+.tantalar-indexer-help__trigger:focus-visible { outline: 2px solid var(--tantalar-color-primary, #c4f000); outline-offset: 1px; }
+@media (max-width: 47.99em), (pointer: coarse) {
+  /* Room for the touch area, so that it stays inside the card. */
+  .tantalar-indexer-status { padding-inline-end: 0.5rem; }
+  .tantalar-indexer-help__trigger::after { content: ""; position: absolute; inset: -0.5rem; }
+}
+.tantalar-indexer-help.mantine-Popover-dropdown { display: grid; gap: 0.75rem; padding: 1rem; overflow-y: auto; border: 1px solid var(--tantalar-color-border, #2d3039); border-radius: calc(var(--tantalar-radius-md, 8px) + 4px); background: var(--tantalar-color-surface-raised, #1f222b); color: var(--tantalar-color-text, #f2f4ee); box-shadow: 0 8px 24px rgb(0 0 0 / 24%); font-size: 0.8125rem; line-height: 1.45; white-space: normal; }
+:root[data-mantine-color-scheme="light"] .tantalar-indexer-help.mantine-Popover-dropdown { box-shadow: 0 6px 16px rgb(0 0 0 / 10%); }
+.tantalar-indexer-help h3 { margin: 0; font-size: 0.875rem; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.tantalar-indexer-help p { margin: 0; text-wrap: pretty; }
+.tantalar-indexer-help .mantine-Button-root { justify-self: start; }
+.tantalar-indexer-help .tantalar-indexer-facts > div { padding-block: 0.375rem; }
+.tantalar-indexer-help__links { margin: 0; padding: 0.25rem 0 0; border-top: 1px solid var(--tantalar-color-border, #2d3039); list-style: none; }
+.tantalar-indexer-help__links a { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 0.75rem; align-items: center; min-height: 40px; margin-inline: -0.5rem; padding: 0.25rem 0.5rem; border-radius: 6px; color: var(--tantalar-color-text, #f2f4ee); text-decoration: none; }
+.tantalar-indexer-help__links a span { text-decoration: underline; text-underline-offset: 3px; }
+.tantalar-indexer-help__links a small { grid-row: 2; overflow-wrap: anywhere; color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: 0.75rem; }
+.tantalar-indexer-help__links a svg { grid-area: 1 / 2 / span 2; width: 0.75rem; height: 0.75rem; fill: currentColor; }
+.tantalar-indexer-help__links a:focus-visible { outline: 2px solid var(--tantalar-color-primary, #c4f000); outline-offset: 1px; }
+.tantalar-indexer-help__note { color: var(--tantalar-color-text-dimmed, #a3a8b3); }
+
+/* One warning above the list for all paused indexers. */
+.tantalar-indexer-pauses__box {
+  margin-bottom: 1rem;
+  padding: 0 1rem;
+  border: 1px solid color-mix(in srgb, var(--tantalar-color-warning, #ffb547) 45%, var(--tantalar-color-border, #2d3039));
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface-raised, #1f222b);
+  list-style: none;
+}
+.tantalar-indexer-pauses__item {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 1fr) auto;
+  gap: 0.25rem 0.75rem;
+  align-items: center;
+  padding-block: 0.75rem;
+}
+.tantalar-indexer-pauses__item + .tantalar-indexer-pauses__item { border-top: 1px solid var(--tantalar-color-border, #2d3039); }
+.tantalar-indexer-pauses__item > svg { width: 1rem; height: 1rem; align-self: start; margin-top: 0.2rem; fill: var(--tantalar-color-warning, #ffb547); }
+.tantalar-indexer-pauses__text { min-width: 0; font-size: 0.875rem; line-height: 1.45; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.tantalar-indexer-pauses__text strong { font-weight: 600; }
+.tantalar-indexer-pauses__text p { max-width: 80ch; margin: 0.125rem 0 0; color: var(--tantalar-color-text-dimmed, #a3a8b3); text-wrap: pretty; }
+@media (max-width: 47.99em) {
+  .tantalar-indexer-pauses__item > button { grid-column: 2; justify-self: start; margin-top: 0.25rem; min-height: 40px; }
+}
+
+.tantalar-indexer-activity { display: grid; gap: 1.5rem; font-size: 0.875rem; line-height: 1.45; }
+.tantalar-indexer-activity h3 { margin: 0 0 0.5rem; font-size: 0.9375rem; font-weight: 600; }
+.tantalar-indexer-activity p { margin: 0; }
+/* The fill goes past the text, so that the labels stay on the same edge as the headings. */
+.tantalar-indexer-facts { display: grid; margin: 0 -0.5rem; }
+.tantalar-indexer-facts > div { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 1rem; padding: 0.5rem; border-radius: calc(var(--tantalar-radius-md, 8px) / 2); }
+.tantalar-indexer-facts > div:nth-child(odd) { background: var(--tantalar-row-stripe); }
+.tantalar-indexer-facts dt { color: var(--tantalar-color-text-dimmed, #a3a8b3); }
+.tantalar-indexer-facts dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.tantalar-indexer-facts dd[data-tone="warning"] { color: var(--tantalar-color-warning, #ffb547); }
+.tantalar-indexer-searches { margin: 0; padding: 0; list-style: none; }
+.tantalar-indexer-searches li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 1rem; align-items: center; padding-block: 0.625rem; }
+.tantalar-indexer-searches li + li { border-top: 1px solid var(--tantalar-color-border, #2d3039); }
+.tantalar-indexer-searches strong { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.tantalar-indexer-searches li > div > span { display: block; color: var(--tantalar-color-text-dimmed, #a3a8b3); font-variant-numeric: tabular-nums; }
 
 .tantalar-media-search {
   width: 100%;
@@ -287,19 +352,16 @@
 }
 
 .playback-advanced {
-  display: grid;
-  justify-items: start;
-  gap: calc(var(--tantalar-space-unit, 4px) * 3);
   width: min(100%, 56rem);
 }
 
 .playback-advanced__details {
   width: 100%;
-  border-bottom: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
 .playback-advanced__details .tantalar-settings-row {
-  padding-inline: 0;
+  padding-inline: 12px;
+  border-radius: calc(var(--tantalar-radius-md, 8px) / 2);
 }
 
 @media (max-width: 62rem) {
@@ -330,9 +392,9 @@
 }
 
 @media (max-width: 47.99em), (pointer: coarse) {
-  .playback-toolbar .mantine-Button-root,
-  .playback-section .mantine-Button-root {
-    min-height: 40px;
+  .playback-control :is(.playback-toolbar, .playback-section, .playback-advanced) .mantine-Button-root:not(.tantalar-explorer__layout),
+  .tantalar-managed-actions[data-card] > .mantine-Button-root {
+    min-height: 2.75rem;
   }
 }
 
@@ -445,7 +507,7 @@
 
 .tantalar-vpn__advanced {
   margin-top: calc(var(--tantalar-space-unit, 4px) * 5);
-  padding-top: calc(var(--tantalar-space-unit, 4px) * 4);
+  padding-top: calc(var(--tantalar-space-unit, 4px) * 2);
   border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
@@ -493,6 +555,7 @@
  * cancels the row gap, so the footer does not grow until there is a result.
  */
 .tantalar-pane-result {
+  scroll-margin-block: 1rem;
   display: flex;
   flex: 1 0 100%;
   gap: 8px;
@@ -544,7 +607,7 @@
 .gpu-plot span { position: absolute; right: calc(100% + 8px); transform: translateY(-50%); }
 .gpu-plot span:nth-child(2) { top: 50%; }
 .gpu-plot span:nth-child(3) { top: 100%; }
-.gpu-plot svg { width: 100%; height: 100%; overflow: visible; fill: none; stroke: var(--gpu-ink); stroke-width: 2; stroke-linejoin: round; }
+.gpu-plot svg { width: 100%; height: 100%; overflow: visible; fill: none; stroke: var(--gpu-ink); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .gpu-plot .gpu-grid { stroke: var(--tantalar-color-border); stroke-width: 1; }
 .gpu-plot i { position: absolute; right: -3px; margin-top: -3px; width: 6px; height: 6px; border-radius: 50%; background: var(--gpu-ink); }
 .gpu-meter { height: 8px; margin-top: 12px; background: var(--tantalar-color-border); overflow: hidden; border-radius: 4px; }

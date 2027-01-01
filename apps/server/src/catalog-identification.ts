@@ -1039,7 +1039,7 @@ export async function identifyCatalogFile(container: ServiceContainer, path: str
     added = await provider.invoke(identity.kind === "movie" ? "add-movie" : "add-series", {
       ...candidate, ...details.metadata,
       title: details.metadata!.name ?? candidate.name, name: details.metadata!.name ?? candidate.name,
-      destinationLibraryId: libraryId, monitored: false, monitorMode: "none",
+      destinationLibraryId: libraryId, monitored: false, monitorMode: "none", source: "library-scan",
       // Release searches refuse a movie without this date.
       ...(identity.kind === "movie" ? { minimumAvailability: "released", ...(details.metadata!.releaseDate ? { availableAt: details.metadata!.releaseDate } : {}) } : {}),
       ...(details.episodes ? { episodes: details.episodes } : {}),

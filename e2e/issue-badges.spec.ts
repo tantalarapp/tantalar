@@ -61,7 +61,7 @@ test("each issue badge opens its issue, and an acknowledgement keeps the failure
   await page.setViewportSize({ width: 1440, height: 900 });
   await panel.getByRole("button", { name: "Acknowledge: Recycle-bin cleanup, Movies" }).click();
   await expect(page.getByRole("button", { name: /^Jobs ?, 1 warning$/ })).toBeVisible();
-  await panel.getByRole("button", { name: "Show 1 acknowledged, still unresolved" }).click();
+  await panel.getByRole("button", { name: "1 acknowledged, still unresolved" }).click();
   await expect(panel.getByRole("list", { name: "Acknowledged issues" })).toContainText("The plugin did not answer.");
 });
 

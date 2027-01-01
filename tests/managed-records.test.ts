@@ -164,6 +164,23 @@ describe("managed titles", () => {
     expect(await series(id)).toMatchObject({ monitored: true, monitorMode: "missing" });
   });
 
+  it("saves the choice for specials of a series, and refuses it for a film", async () => {
+    provide("tmdb-110", "series", "Special Choice", 2020, [episode(0, 1), episode(1, 1)]);
+    const id = await add("tmdb-110");
+    const saved = async () => (await call(`/series/${id}/summary`)).data.item.searchSpecials;
+    const automatic = async () => (await listManagedWanted(kernel.container, undefined, true)).filter(item => item.id === id).map(item => item.episodeKey);
+    expect([await saved(), await automatic()]).toEqual([false, ["S01E01"]]);
+    expect((await call(`/series/${id}`, "PATCH", { searchSpecials: true })).status).toBe(200);
+    expect([await saved(), await automatic()]).toEqual([true, ["S00E01", "S01E01"]]);
+    // Another edit keeps the choice.
+    expect((await call(`/series/${id}`, "PATCH", { monitorMode: "missing" })).status).toBe(200);
+    expect(await saved()).toBe(true);
+    expect((await call(`/series/${id}`, "PATCH", { searchSpecials: false })).status).toBe(200);
+    expect([await saved(), await automatic()]).toEqual([false, ["S01E01"]]);
+    provide("tmdb-111", "movie", "No Specials", 2019);
+    expect((await call(`/movie/${await add("tmdb-111")}`, "PATCH", { searchSpecials: true })).status).toBe(400);
+  });
+
   it("finds an old film available after a library scan identified it", async () => {
     provide("tmdb-603", "movie", "Neon Harbour", 1999);
     const id = await identifyCatalogFile(kernel.container, "Neon Harbour (1999).mkv", films, "movie");

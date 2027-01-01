@@ -262,7 +262,7 @@ describe("MCP feedback", () => {
     const reply = later();
     answers[CONFIG] = () => reply.response;
     await open();
-    fireEvent.click(button("Show server settings"));
+    fireEvent.click(button("Server settings"));
     const area = section("Streamable HTTP");
     type("Port", "8650");
     fireEvent.click(button("Apply configuration"));
@@ -277,7 +277,7 @@ describe("MCP feedback", () => {
   it("says what to do when the result of the settings is unknown", async () => {
     answers[CONFIG] = () => Promise.reject(new TypeError(RAW));
     await open();
-    fireEvent.click(button("Show server settings"));
+    fireEvent.click(button("Server settings"));
     fireEvent.click(button("Apply configuration"));
     await message("alert", "Select Refresh to see which settings are active", section("Streamable HTTP"));
     noRawText();
@@ -316,11 +316,11 @@ describe("indexer tests of the Settings page", () => {
   });
 
   it.each([
-    ["provider", {}, "The indexer paused all searches"],
-    ["hour", {}, "Automatic searches are paused"],
-    ["hour", { enabled: false }, "This indexer is off"],
+    ["provider", {}, "The indexer accepts no more requests now, so Tantalar paused all searches"],
+    ["window", {}, "Account search limit reached. Searches start again automatically."],
+    ["window", { enabled: false }, "This indexer is off"],
   ])("explains why searches can still wait after a passed test (%s)", async (reason, more, text) => {
-    answers["GET /api/v1/indexers"] = () => json({ indexers: [indexer({ allowance: { remainingHour: 0, remainingDay: 4, reason, recoverAt: new Date(Date.now() + 600_000).toISOString() }, ...more })] });
+    answers["GET /api/v1/indexers"] = () => json({ indexers: [indexer({ allowance: { remainingWindow: 0, reason, recoverAt: new Date(Date.now() + 600_000).toISOString() }, ...more })] });
     answers[TEST] = () => json({ ok: true });
     const area = await open();
     fireEvent.click(button("Test Fixture"));

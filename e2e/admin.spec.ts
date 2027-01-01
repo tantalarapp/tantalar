@@ -73,7 +73,7 @@ test("theme editor previews, saves and reverts, and rejects malicious CSS", asyn
 
 test("trace inspector reconstructs the grab to import chain", async ({ page }) => {
   await page.goto("/#/admin/audit/trace");
-  await page.getByRole("button", { name: "Show trace filters", exact: true }).click();
+  await page.getByRole("button", { name: "Trace filters", exact: true }).click();
   // The filter is debounced and clears the selection when it applies, so wait
   // for the filtered list before selecting a row.
   const filtered = page.waitForResponse(r => r.url().includes("/api/v1/system/activity?") && r.url().includes("correlationId=corr-e2e-activity"));

@@ -239,15 +239,9 @@
   overflow: auto;
 }
 
-.tantalar-trace-filters {
-  width: fit-content;
-}
-
-/* Match the height of the search field and toolbar buttons. */
-.tantalar-trace-filters > .tantalar-disclosure__toggle.mantine-Button-root {
-  height: 2.25rem;
-  padding-inline: 0.75rem;
-  font-size: 0.875rem;
+/* The filters take their own line, so the search field stays in line with the other controls. */
+.tantalar-dense-grid__toolbar .tantalar-explorer__primary > .tantalar-trace-filters {
+  flex: 1 1 100%;
 }
 
 @media (max-width: 74.99em) {

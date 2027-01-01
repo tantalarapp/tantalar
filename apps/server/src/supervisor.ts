@@ -12,7 +12,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Readable } from "node:stream";
-import { validateManifest, EventTypes, type PluginManifest } from "@tantalar/contracts";
+import { validateManifest, CapabilityNames, EventTypes, type PluginManifest } from "@tantalar/contracts";
 import type { EventBus } from "./events.js";
 import type { ServiceContainer, CapabilityProvider } from "./container.js";
 import type { Scheduler } from "./scheduler.js";
@@ -143,6 +143,8 @@ interface RunningPlugin extends PluginRuntime {
   seq: number;
   /** The `revision` answer of each capability. The plugin says when one changes. */
   revisions: Map<string, unknown>;
+  /** The plugin says at the start that it reports each request for a release file. */
+  reportsReleaseRequests: boolean;
   restartTimestamps: number[];
   backoffMs: number;
   restartTimer: NodeJS.Timeout | null;
@@ -326,6 +328,7 @@ export class Supervisor {
       importCalls: new Map(),
       seq: 0,
       revisions: new Map(),
+      reportsReleaseRequests: false,
       restartTimestamps: [],
       backoffMs: this.#opts.restartPolicy.initialBackoffMs,
       restartTimer: null,
@@ -561,7 +564,8 @@ export class Supervisor {
     proc.once("exit", ended);
 
     // Handshake: protocol version check (ADR-0004).
-    const ack = (await this.#request(plugin, "handshake", {}, 5000)) as {
+    const ack = (await this.#request(plugin, "handshake", { releaseRequests: true }, 5000)) as {
+      reportsReleaseRequests?: boolean;
       manifest?: unknown;
       protocolVersion?: number;
       __processExited?: boolean;
@@ -578,6 +582,7 @@ export class Supervisor {
     if (remote.id !== plugin.manifest.id) {
       throw new Error(`handshake failed: manifest id mismatch ${remote.id}`);
     }
+    plugin.reportsReleaseRequests = ack.reportsReleaseRequests === true;
     if (started) {
       await started();
       this.#assertWanted(plugin);
@@ -604,6 +609,7 @@ export class Supervisor {
     return {
       pluginId: plugin.manifest.id,
       capability,
+      get reportsReleaseRequests() { return plugin.reportsReleaseRequests; },
       invoke: async (operation, payload) => {
         if (plugin.state !== "healthy" && plugin.state !== "degraded") {
           throw new Error(`capability-unavailable: ${capability} (plugin ${plugin.state})`);
@@ -732,6 +738,23 @@ export class Supervisor {
         }
         const provider = this.#opts.container.resolve("dev.tantalar.capability.auth.introspection");
         result = { value: await provider.invoke("introspect", p) };
+      } catch (err) {
+        result = { error: (err as Error).message };
+      }
+      if (msg.id) {
+        plugin.proc?.stdin?.write(JSON.stringify({ id: msg.id, result }) + "\n");
+      }
+    } else if (msg.op === "release-request") {
+      // A download client asks an indexer for a release file now, or got its answer.
+      const { operation, ...payload } = msg.payload ?? {};
+      let result: unknown;
+      try {
+        if (!plugin.manifest.provides.includes(CapabilityNames.DownloadClient)) throw new Error("only a download client can request a release file");
+        if (operation !== "begin" && operation !== "answered") throw new Error(`unknown release request operation ${String(operation)}`);
+        // A server without indexer settings counts nothing.
+        const [counter] = this.#opts.container.providers(CapabilityNames.ReleaseRequests);
+        await counter?.invoke(operation, payload);
+        result = { value: {} };
       } catch (err) {
         result = { error: (err as Error).message };
       }

@@ -369,8 +369,8 @@ describe("release changelog integration", () => {
   it("rejects malformed release notes headings, duplicate versions and unknown subsections", () => {
     expect(() => parseReleaseNotes("## bad-heading\n")).toThrow(/## <version> · <label>/);
     expect(() => parseReleaseNotes("## 1.0.0 · 1.0.0\n### Changes\n- A: one.\n## 1.0.0 · 1.0.0\n### Changes\n- B: two.\n")).toThrow(/two sections for 1\.0\.0/);
-    expect(() => parseReleaseNotes("## 1.0.0 · 1.0.0\n### Notes\n- A: one.\n")).toThrow(/unknown subsection/);
-    expect(() => parseReleaseNotes("## 1.0.0 · 1.0.0\nStray paragraph.\n")).toThrow(/not a list item/);
+    expect(() => parseReleaseNotes("## 1.0.0 · 1.0.0\n### Notes\n- A: one.\n")).toThrow(/"Notes" is not known/);
+    expect(() => parseReleaseNotes("## 1.0.0 · 1.0.0\nStray paragraph.\n")).toThrow(/is not a point of a list/);
   });
 
   it("renders structured entries, escapes unsafe HTML, and collapses older releases", () => {
@@ -407,6 +407,35 @@ describe("release changelog integration", () => {
 
     const shortHtml = renderChangelog(entries.slice(0, 2), "0.1.0-alpha.20261230.1478");
     expect(shortHtml).not.toContain("<details");
+  });
+
+  it("renders the full changelog of a release closed below its short list, and nothing for an older release", () => {
+    const entries = parseReleaseNotes([
+      "## 1.1.0 · 1.1.0",
+      "### Changes",
+      "- Queue: move downloads.",
+      "### Full changelog",
+      "#### Downloads & queue",
+      "- Codec column: shows <b>HEVC</b> or `AV1`.",
+      "- Queue order: stays after a reload.",
+      "#### Phones",
+      "- Menu: opens faster.",
+      "## 1.0.0 · 1.0.0",
+      "### Changes",
+      "- Install: first version.",
+    ].join("\n"));
+    expect(entries[0].details.map((entry: { group: string }) => entry.group)).toEqual(["Downloads & queue", "Phones"]);
+    expect(entries[1]).not.toHaveProperty("details");
+
+    const html = renderChangelog(entries, "1.1.0");
+    // One closed list. An empty line would end the HTML block of the Markdown page.
+    expect(html.match(/<details\b[^>]*>/g)).toEqual(['<details class="release-entry__full">']);
+    expect(html).toMatch(/<summary class="release-entry__full-summary"><svg.+?<\/svg>Full changelog<\/summary>/);
+    expect(html).not.toMatch(/\n\s*\n/);
+    expect(html).toContain('<h4 class="release-entry__group">Downloads &amp; queue</h4>');
+    expect(html).toContain("Shows &lt;b&gt;HEVC&lt;/b&gt; or <code>AV1</code>.");
+    expect(html.indexOf("Move downloads.")).toBeLessThan(html.indexOf("<details"));
+    expect(html.indexOf("Opens faster.")).toBeLessThan(html.indexOf("</details>"));
   });
 
   it("injects the changelog into overview/releases.md and keeps stale-version checks strict outside it", () => {

@@ -5,6 +5,7 @@ import type { MoviePresentation } from "../api";
 import { VersionBadge } from "./VersionBadge";
 import { metadataLabel } from "../state-label";
 import "./movie-metadata.css";
+import "./artwork-flow.css";
 
 export function MediaArtwork({ src, title, variant = "poster", compact = false }: {
   src?: string;

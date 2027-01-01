@@ -127,20 +127,13 @@
   gap: calc(var(--tantalar-space-unit, 4px) * 2);
 }
 
-.tantalar-film-lists__empty {
-  display: grid;
-  justify-items: start;
-  gap: calc(var(--tantalar-space-unit, 4px) * 3);
-  padding: calc(var(--tantalar-space-unit, 4px) * 5);
-  border-top: 1px solid var(--tantalar-color-border, #2d3039);
-}
-
-.tantalar-film-lists__empty p {
-  max-width: 60ch;
+.tantalar-film-lists__guidance {
+  max-width: 75ch;
   margin: 0;
   color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: 0.875rem;
   line-height: 1.5;
+  text-wrap: pretty;
 }
 
 .tantalar-film-lists__review-row {
@@ -258,7 +251,6 @@
 @media (max-width: 40em) {
   .tantalar-film-lists__panel-head,
   .tantalar-film-lists__row,
-  .tantalar-film-lists__empty,
   .tantalar-film-lists__review-row,
   .tantalar-film-lists__run-row {
     padding-inline: calc(var(--tantalar-space-unit, 4px) * 4);

@@ -679,11 +679,18 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
       const settled = () => pendingClosesRef.current.delete(closing);
       void closing.then(settled, settled);
     };
+    // Loading a source also pauses the element. Report a viewer pause only after playback starts.
+    let paused: boolean | undefined;
+    const onPlaying = () => { paused = false; };
+    const onPause = () => { if (paused !== undefined && !switchingRef.current && !video.ended) paused = true; };
+    video.addEventListener("playing", onPlaying);
+    video.addEventListener("pause", onPause);
     const touchSession = () => {
       void api.touchPlaybackSession(
         decision.sessionId,
         Math.max(0, Math.round(titlePosition(video, mapping) * 1000)),
         Math.max(0, Math.round(titleDuration(video, mapping) * 1000)),
+        paused,
       ).then((response) => {
         if (!cancelled && response?.serverLoad) {
           setServerOverloaded(Boolean(response.serverLoad.overloaded));
@@ -777,6 +784,8 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
       engine?.destroy();
       setAirplay(false);
       window.clearInterval(heartbeat);
+      video.removeEventListener("playing", onPlaying);
+      video.removeEventListener("pause", onPause);
       window.removeEventListener("pagehide", onPageHide);
       closeSession();
       engineRef.current = null;

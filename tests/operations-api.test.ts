@@ -54,6 +54,8 @@ let address = "";
 let dir = "";
 const csrfRef = { current: "" };
 const cookieRef = { current: "" };
+/** Answers of an engine that has a queue. Without it, the engines are too old for an order. */
+let engineQueue: ((pluginId: string, operation: string, payload: Record<string, unknown>) => unknown) | null = null;
 const engineCalls: Array<{ pluginId: string; capability: string; operation: string; payload: Record<string, unknown> }> = [];
 let vpnAllowsDispatch = true;
 let vpnGateError = false;
@@ -89,6 +91,8 @@ beforeAll(async () => {
         capability,
         invoke: async (operation, payload) => {
           engineCalls.push({ pluginId, capability, operation, payload });
+          const queued = operation.startsWith("queue-") && engineQueue?.(pluginId, operation, payload);
+          if (queued) return queued;
           if (pluginId === "dev.tantalar.plugin.usenet-native" && operation === "configuration-status") {
             return { servers: usenetStatusServers };
           }
@@ -1351,6 +1355,73 @@ describe("queue API", () => {
     expect((await read()).counts).toEqual(before.map(count => count + 1));
     for (const job of [failed, imported, waiting]) await jobs.remove(job.jobId);
     expect((await read()).counts).toEqual(before);
+  });
+
+  it("shows the start order of the engines, sorts by it, and moves only waiting downloads of one engine", async () => {
+    await login();
+    const usenet = "dev.tantalar.plugin.usenet-native", torrent = "dev.tantalar.plugin.torrent-native", external = "dev.tantalar.plugin.sabnzbd";
+    const create = async (key: string, providerPluginId: string, state: "queued" | "downloading" | "paused" = "queued") => {
+      const { record } = await jobs.create({
+        itemKey: `movie-order-${key}`, title: `Order ${key}`, source: providerPluginId === torrent ? "torrent" : "usenet", providerPluginId,
+        providerJobId: `order-${key}`, sourceRef: `sha256:${createHash("sha256").update(`order-${key}`).digest("hex")}`,
+      });
+      if (state !== "queued") await jobs.updateProgress(record.jobId, { state });
+      return record.jobId;
+    };
+    const ids = {
+      later: await create("later", usenet), next: await create("next", usenet), paused: await create("paused", usenet, "paused"),
+      run: await create("run", usenet, "downloading"), other: await create("other", torrent), outside: await create("outside", external),
+    };
+    let waiting = ["order-next", "order-later"];
+    let answer: unknown;
+    let moves: Record<string, unknown>[] = [];
+    engineQueue = (pluginId, operation, payload) => {
+      if (operation === "queue-order") return pluginId === usenet ? { started: ["order-run"], waiting } : { started: [], waiting: ["order-other"] };
+      if (operation !== "queue-move") return undefined;
+      moves.push(payload);
+      if (answer instanceof Error) throw answer;
+      return answer;
+    };
+    type Row = { jobId: string; title: string; queue?: unknown };
+    const list = async (query = "&sort=queueOrder") => (await (await fetch(`${address}/api/v1/queue?page=1&pageSize=100&search=Order%20${query}`, authed())).json() as { jobs: Row[] }).jobs;
+    const move = async (jobId: string, body: Record<string, unknown>) => {
+      const response = await fetch(`${address}/api/v1/queue/${jobId}/actions`, authed("POST", { action: "move", ...body }));
+      return { status: response.status, body: await response.json() as { error?: string; position?: number; total?: number } };
+    };
+    try {
+      expect((await list()).map(job => [job.title.slice(6), job.queue])).toEqual([
+        ["run", undefined], ["next", { position: 1, total: 2 }], ["later", { position: 2, total: 2 }], ["other", { position: 1, total: 1 }],
+        ["outside", { managedBy: "SABnzbd" }], ["paused", undefined],
+      ]);
+      expect((await list("&sort=queueOrder&desc=true"))[0]!.title).toBe("Order paused");
+
+      answer = { moved: true, started: ["order-run"], waiting: ["order-later", "order-next"] };
+      expect(await move(ids.later, { before: ids.next, seen: [ids.next, ids.later] })).toEqual({ status: 200, body: { moved: true, position: 1, total: 2 } });
+      expect(moves).toEqual([{ downloadId: "order-later", before: "order-next", seen: ["order-next", "order-later"] }]);
+      waiting = ["order-later", "order-next"];
+      expect((await list()).slice(1, 3).map(job => job.title)).toEqual(["Order later", "Order next"]);
+
+      moves = [];
+      expect(await move(ids.later, {})).toMatchObject({ status: 400 });
+      expect(await move(ids.later, { after: ids.other })).toMatchObject({ status: 409, body: { error: expect.stringContaining("own queue") } });
+      expect(await move(ids.paused, { step: "first" })).toMatchObject({ status: 409 });
+      expect(await move(ids.outside, { step: "first" })).toMatchObject({ status: 409, body: { error: "The order of this download is set in SABnzbd. Change it there." } });
+      expect(moves).toEqual([]);
+
+      answer = { moved: false, reason: "order_changed" };
+      expect(await move(ids.next, { step: "first" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("changed before this move") } });
+      answer = new Error("storage: /private/path");
+      const failed = await move(ids.next, { step: "first" });
+      expect(failed.status).toBe(503);
+      expect(JSON.stringify(failed.body)).not.toContain("/private/path");
+
+      // An engine without an order never hides the downloads.
+      engineQueue = null;
+      expect((await list()).find(job => job.jobId === ids.next)?.queue).toEqual({ unavailable: true });
+    } finally {
+      engineQueue = null;
+      for (const id of Object.values(ids)) await jobs.remove(id);
+    }
   });
 
   it("pauses, resumes, prioritizes and guards the state machine", async () => {

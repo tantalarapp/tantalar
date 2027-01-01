@@ -23,6 +23,14 @@
   justify-content: center;
 }
 
+/* Control: the row after the links. The button keeps to the icon column in both widths. */
+.tantalar-nav-header--end:not([data-collapsed]) {
+  justify-content: flex-start;
+  padding-inline: 14px;
+}
+
+.tantalar-nav-header--end .tantalar-nav-icon { opacity: 1; }
+
 .tantalar-nav-collapse {
   flex: 0 0 auto;
   margin: 0;

@@ -84,7 +84,7 @@ test("Releases uses the recorded quality and server cutoff and keeps extra rejec
   await signIn(page);
   await page.goto("/#/admin/media/releases/movie/film");
   await expect(page.getByText(/cannot confirm the quality/)).toBeHidden();
-  await page.getByRole("button", { name: "Show file details" }).click();
+  await page.getByRole("button", { name: "File details" }).click();
   await expect(page.getByText(/cannot confirm the quality/)).toBeVisible();
   await expect(page.getByText(/Not a quality upgrade/)).toHaveCount(2);
   await expect(page.getByText("Size exceeds the limit.")).toBeVisible();

@@ -67,7 +67,7 @@ for (const theme of ["dark", "light", "graphite"] as const) {
       await expect(movieEditor.getByLabel("Version: Default", { exact: true })).toBeVisible();
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
       await page.screenshot({ path: test.info().outputPath(`movie-${theme}-${width}.png`), animations: "disabled" });
-      await movieEditor.getByRole("link", { name: "Managed titles", exact: true }).click();
+      await movieEditor.getByRole("link", { name: "Back to list", exact: true }).click();
       await expect(movieEditor).not.toBeVisible();
       await page.route(url => url.pathname === "/api/v1/library", route => route.fulfill({ json: { items: files().map(file => ({ ...movie, ...file })), total: 2, collections: [], continueWatching: [] } }));
       await page.goto("/#/movies");

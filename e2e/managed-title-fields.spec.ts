@@ -29,7 +29,9 @@ for (const kind of ["movie", "series"] as const) {
         await expect(codec.locator("option:checked")).toHaveText("Use profile default: HEVC (H.265)");
 
         const boxOf = async (name: string) => (await field(name).boundingBox())!;
-        const rows = [["Monitor", "Quality profile"], ["Minimum availability", "Preferred video codec"], ["Languages", "Destination library"]] as const;
+        const rows = kind === "series"
+          ? [["Monitor", "Specials"], ["Quality profile", "Minimum availability"], ["Preferred video codec", "Languages"]] as const
+          : [["Monitor", "Quality profile"], ["Minimum availability", "Preferred video codec"], ["Languages", "Destination library"]] as const;
         for (const [first, second] of rows) {
           const [left, right] = [await boxOf(first), await boxOf(second)];
           expect(Math.abs(left.width - right.width)).toBeLessThan(1);
@@ -42,12 +44,18 @@ for (const kind of ["movie", "series"] as const) {
         await page.getByRole("button", { name: "Discard" }).click();
         await expect(codec).toHaveValue("inherit");
         await codec.selectOption("none");
+        if (kind === "series") {
+          await expect(field("Specials")).toHaveValue("no");
+          await field("Specials").selectOption("yes");
+        }
         await section.scrollIntoViewIfNeeded();
         await page.screenshot({ path: test.info().outputPath("changed.png"), animations: "disabled" });
         await page.getByRole("button", { name: "Save changes" }).click();
         await expect(page.getByText("All changes saved.")).toBeVisible();
         await expect(codec).toHaveValue("none");
         expect(updates.map(update => update.videoCodecOverride)).toEqual(["none"]);
+        expect(updates.map(update => update.searchSpecials)).toEqual([kind === "series" ? true : undefined]);
+        if (kind === "series") await expect(field("Specials")).toHaveValue("yes");
         await section.screenshot({ path: test.info().outputPath("section.png"), animations: "disabled" });
       });
     }

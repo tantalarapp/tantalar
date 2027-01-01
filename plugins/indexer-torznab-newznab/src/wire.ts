@@ -101,9 +101,22 @@ function throwProviderError(xml: string): void {
   if (!root) return;
   const code = Number(/\bcode\s*=\s*["']?(\d{1,4})/i.exec(root[1]!)?.[1] ?? 900);
   if (code >= 100 && code < 200) throw new IndexerError("auth_failed", `the indexer rejected its API key or account (error ${code})`);
-  if (code === 500 || code === 501) throw new IndexerError("rate_limited", `the indexer reached its request or download limit (error ${code})`);
+  if (code === 429 || code === 500 || code === 501) throw new IndexerError("rate_limited", `the indexer reached its request or download limit (error ${code})`);
   if (code >= 200 && code < 300) throw new IndexerError("invalid_query", `the indexer does not support this request (error ${code})`);
   throw new IndexerError("unavailable", `the indexer reported error ${code}`);
+}
+
+/**
+ * Which limits of the account an answer reports as used up, from its `apilimits` element.
+ * Uploaders write the text of the items, so only the text around the items counts.
+ */
+export function usedUpLimits(xml: string): { searches: boolean; grabs: boolean } {
+  const first = xml.search(/<item[\s>]/);
+  const around = first < 0 ? xml : xml.slice(0, first) + xml.slice(xml.lastIndexOf("</item>"));
+  const limits = /<(?:newznab|torznab):apilimits\b([^<>]*)>/i.exec(around)?.[1] ?? "";
+  const count = (name: string) => Number(new RegExp(`\\b${name}\\s*=\\s*["'](\\d+)["']`, "i").exec(limits)?.[1] ?? 0);
+  const full = (kind: string) => count(`${kind}max`) > 0 && count(`${kind}current`) >= count(`${kind}max`);
+  return { searches: full("api"), grabs: full("grab") };
 }
 
 export interface CapsParseResult {
@@ -197,6 +210,11 @@ export function parseResults(xml: string, kind: "nzb" | "torrent"): WireRelease[
     const cats: number[] = [];
     for (const c of item.matchAll(/<category(?:\s[^<>]*)?>(\d+)<\/category>/g)) {
       cats.push(Number(c[1]));
+    }
+    // Newznab names the category in <category> and gives its number only here.
+    for (const m of item.matchAll(/<(?:torznab|newznab):attr\s[^<>]*>/g)) {
+      const id = attrOf(m[0], "name") === "category" ? Number(attrOf(m[0], "value")) : 0;
+      if (Number.isInteger(id) && id > 0 && !cats.includes(id)) cats.push(id);
     }
 
     out.push({

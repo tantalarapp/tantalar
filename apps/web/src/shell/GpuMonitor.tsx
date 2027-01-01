@@ -29,7 +29,9 @@ function LoadChart({ device }: { device: PlaybackGpu }) {
     }
     const join = previous !== undefined && at - previous <= 5_000;
     previous = at;
-    return `${join ? "L" : "M"}${600 - (last - at) / 100} ${100 - value}`;
+    const point = `${600 - (last - at) / 100} ${100 - value}`;
+    // The zero-length line makes a reading between two gaps visible as a dot.
+    return join ? `L${point}` : `M${point}h0`;
   }).join(" ");
   const peak = Math.max(utilization ?? 0, ...history.map(point => point.value ?? 0));
   return <div className="gpu-load">
@@ -61,7 +63,7 @@ export function GpuMonitor({ snapshot }: { snapshot: PlaybackAdminSnapshot }) {
       return <div className="gpu-device" key={device.index}>
         <div className="gpu-device-name">{devices.length > 1 && `GPU ${device.index} · `}{device.name} <span>All processes</span></div>
         <div className="gpu-metrics">
-          {device.utilization === null ? <div className="gpu-reading">GPU utilisation unavailable</div> : <LoadChart device={device} />}
+          {device.utilization === null && !device.history.some(point => point.value !== null) ? <div className="gpu-reading">GPU utilisation unavailable</div> : <LoadChart device={device} />}
           <div className="gpu-details">
             <div className="gpu-reading"><span>VRAM</span><strong>{measured ? `${usedMiB.toLocaleString()} / ${totalMiB.toLocaleString()} MiB` : "Unavailable"}</strong></div>
             {measured && <div role="meter" aria-label={`VRAM used on GPU ${device.index}, ${device.name}`} aria-valuenow={usedMiB} aria-valuemin={0} aria-valuemax={totalMiB}

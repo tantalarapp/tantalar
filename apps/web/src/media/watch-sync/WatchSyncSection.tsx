@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Text } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconArrowUpRight } from "symbols-react";
+import { Disclosure } from "../../components/Disclosure";
 import { watchSyncApi, type WatchSyncProvider, type WatchSyncStatus, type WatchSyncSummary } from "./watch-sync-api";
 import "./watch-sync.css";
 
@@ -272,8 +273,7 @@ export function WatchSyncSection({ userId, isAdmin }: { userId: string; isAdmin:
   return (
     <div className="tantalar-watch-sync">
       {status.data.providers.map((provider) => <ProviderRow key={userId + ":" + provider.id} userId={userId} provider={provider} isAdmin={isAdmin} />)}
-      <details className="tantalar-watch-sync__shared">
-        <summary>What Tantalar shares</summary>
+      <Disclosure label="What Tantalar shares" className="tantalar-watch-sync__shared">
         <ul>
           <li>Sent: movies and episodes you finish, with their TMDB, IMDb or TVDB ID and the time you finished them</li>
           <li>Received: completions that match titles in your libraries. They are marked watched here</li>
@@ -282,7 +282,7 @@ export function WatchSyncSection({ userId, isAdmin }: { userId: string; isAdmin:
           <li>Sync runs only when you press Sync now</li>
         </ul>
         <p>Tantalar uses Trakt but is not endorsed or certified by Trakt</p>
-      </details>
+      </Disclosure>
     </div>
   );
 }

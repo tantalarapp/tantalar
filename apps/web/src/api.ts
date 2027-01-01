@@ -5,6 +5,7 @@
  */
 
 import { airplayPickerSupported } from "./player/engine";
+import { formatUpcomingTime } from "./date";
 import { recordServerClock } from "./server-clock";
 import type {
   BrowserCapabilities as PlayerCapabilities,
@@ -21,7 +22,7 @@ import type {
   MediaMetadataSnapshot,
   WireguardProfilePreview,
 } from "@tantalar/contracts";
-import type { ActivityCategory, ActivityPage, ActivityTimeline, UpdateHistory, UpdateStatus } from "@tantalar/contracts";
+import type { ActivityCategory, ActivityPage, ActivityTimeline, TitleHistory, UpdateHistory, UpdateStatus } from "@tantalar/contracts";
 
 /** Visual Flows list query (`GET /api/v1/flows`). */
 export interface FlowListParams {
@@ -448,34 +449,90 @@ export interface IndexerRecord {
   /** "site" searches one torrent site with a site file. */
   readonly protocol: "torznab" | "newznab" | "site";
   readonly baseUrl: string;
+  /** The guide that a person saved for this indexer. */
+  readonly documentationUrl?: string;
   readonly hasApiKey: boolean;
   readonly site?: SiteFileSummary & { readonly values: SiteFileValues };
   readonly priority: number;
   readonly enabled: boolean;
   readonly limits: {
-    /** An explicit limit for all searches in one window. It is separate from the automatic limits. 0 means no limit. */
+    /** The search limit of the account at the indexer, entered by a person. It counts all searches. 0 means that none is entered. */
     maxSearchesPerWindow: number;
     windowMs: number;
+    /** Requests for an NZB or torrent file, separate from searches. 0 means no limit. An older server sends nothing. */
+    maxGrabsPerWindow?: number;
+    grabWindowMs?: number;
     retentionDays: number;
-    /** Automatic requests in the last hour and the last day. 0 means no limit. */
-    automaticPerHour: number;
-    automaticPerDay: number;
+    /** Limits for automatic requests that a person entered in an older version. Absent or 0 means none. */
+    automaticPerHour?: number;
+    automaticPerDay?: number;
     /** The wait between requests. It also applies to a search by hand. 0 means no wait. */
     spacingSeconds: number;
     /** The wait before the same automatic search runs again. 0 means no wait. */
     repeatHours: number;
     /** The pause when the indexer refuses a request and gives no waiting time. 0 stops this batch without an extra pause. */
     recoveryMinutes: number;
+    /** Compare the newest uploads with all titles at once. An older server sends nothing. */
+    checkNewUploads?: boolean;
   };
-  /** What is left of the automatic limits. A server that does not count requests sends nothing. */
-  readonly allowance?: {
+  /** Requests for NZB and torrent files in the period of the grab limit. An older server sends nothing. */
+  readonly grabs?: {
+    readonly used: number;
     /** null when there is no limit. */
-    readonly remainingHour: number | null;
-    readonly remainingDay: number | null;
+    readonly remaining: number | null;
+    readonly recoverAt: string | null;
+    /** "provider" when the indexer refused a grab. */
+    readonly reason: "limit" | "provider" | null;
+  };
+  /** What is left of the search limit, and why searches wait. A server that does not count requests sends nothing. */
+  readonly allowance?: {
+    /** null when there is no limit. Automatic searches and searches by hand share it. */
+    readonly remainingWindow?: number | null;
+    /** What is left of the limits that a person entered in an older version. */
+    readonly remainingHour?: number | null;
+    readonly remainingDay?: number | null;
     /** ISO time when requests can start again. */
     readonly recoverAt: string | null;
-    readonly reason: "hour" | "day" | "provider" | "window" | null;
+    /** "window" is the saved search limit, and "provider" a refusal of the indexer. */
+    readonly reason: "provider" | "window" | "hour" | "day" | null;
   };
+  /** ISO time when a search by hand is possible again. null when it is possible now. */
+  readonly manualFrom?: string | null;
+  /** How the indexer handled the last request. null before the first one. */
+  readonly contact?: { readonly state: "ok" | "limited" | "auth_failed" | "unreachable" | "failed"; readonly at: string } | null;
+}
+
+/** Requests and searches of one indexer. */
+export interface IndexerActivity {
+  /** Requests for NZB and torrent files in the last 24 hours. An older server sends nothing. */
+  readonly grabs?: number;
+  /** The last 24 hours: requests by cause, then searches by outcome. */
+  readonly day: Readonly<Record<"automatic" | "manual" | "test" | "link" | "found" | "empty" | "failed", number>>
+    /** Requests for new uploads, then what they gave. An older server sends nothing. */
+    & Partial<Readonly<Record<"feed" | "uploads" | "matched" | "grabbed", number>>>;
+  /** How Tantalar follows the new uploads. An older server sends nothing. */
+  readonly feed?: {
+    /** "unsupported": the indexer gives no list of new uploads. "waiting": a limit or a pause stops the check. */
+    readonly state: "off" | "unsupported" | "pending" | "ok" | "waiting" | "failed";
+    readonly checkedAt: string | null;
+    readonly nextAt: string | null;
+    /** More uploads came since the check before than Tantalar may read. */
+    readonly gap: boolean;
+  };
+  /** Titles that automatic searches leave alone now, because the last search found nothing suitable. */
+  readonly waitingTitles: number;
+  readonly recent: ReadonlyArray<{
+    readonly title: string;
+    readonly kind?: "movie" | "series";
+    readonly id?: string;
+    readonly episodeKey?: string;
+    readonly versionId?: string;
+    readonly at: string;
+    readonly automatic: boolean;
+    readonly outcome: "found" | "empty" | "unsuitable" | "failed" | "limited";
+    readonly requests: number;
+    readonly retryAt: string | null;
+  }>;
 }
 
 export type SiteFileValues = Readonly<Record<string, string | boolean>>;
@@ -499,6 +556,8 @@ export interface IndexerWriteInput {
   readonly name: string;
   readonly protocol: IndexerRecord["protocol"];
   readonly baseUrl: string;
+  /** Empty removes the saved address. */
+  readonly documentationUrl?: string;
   readonly apiKey?: string;
   readonly siteFile?: string;
   readonly siteValues?: SiteFileValues;
@@ -725,6 +784,12 @@ export interface ManagedMediaItem extends MoviePresentation {
   readonly missingFile?: boolean;
   /** Series: absent when the server cannot tell which episodes the files hold. */
   readonly missingEpisodes?: MissingEpisodes;
+  /** Missing episodes and specials, or 1 for a missing film. Absent when it is unknown, as the next field. */
+  readonly missingCount?: number;
+  /** The part of the aired episodes that has a file. 100 only when nothing is missing. */
+  readonly percentComplete?: number;
+  /** When the title was added. Absent when no addition was recorded. */
+  readonly addedAt?: string;
   readonly localLibraryIds?: readonly string[];
   /** Distinct qualities parsed from local file names. "unknown" means a file exists without a known quality. */
   readonly fileQualities?: readonly string[];
@@ -750,6 +815,8 @@ export interface ManagedMediaItem extends MoviePresentation {
   readonly minimumAvailability?: string;
   readonly preferredLanguages?: readonly string[];
   readonly monitorMode?: string;
+  /** Series only: automatic searches also look for specials (season 0). Absent from older servers and from lists. */
+  readonly searchSpecials?: boolean;
   readonly manualFields?: readonly string[];
   readonly episodeCount?: number;
   readonly acquiredEpisodeCount?: number;
@@ -864,6 +931,15 @@ export interface ManagedMediaDetail {
 
 export type ManagedFile = ManagedMediaDetail["files"][number];
 
+/** One episode of a series and the files that hold it. */
+export type EpisodeWithFiles = EpisodePresentation & {
+  /** `missing`: it aired and has no file. `none`: no file, and nobody knows that one is missing. */
+  readonly fileStatus: "available" | "missing" | "upcoming" | "none";
+  readonly files: readonly ManagedFile[];
+  /** A row for files whose episode the series does not list. Its title is the number. */
+  readonly notListed?: true;
+};
+
 /** The facts of a title page. Its files and episodes come in pages, when their section opens. */
 export interface ManagedMediaSummary {
   readonly item: ManagedMediaItem;
@@ -889,6 +965,7 @@ export interface ManagedMediaUpdate {
   readonly languages?: readonly string[];
   readonly minimumAvailability?: ManagedMediaPolicy["minimumAvailability"];
   readonly monitorMode?: ManagedMediaPolicy["monitorMode"];
+  readonly searchSpecials?: boolean;
 }
 
 /** ---- Operations types ---- */
@@ -980,6 +1057,14 @@ export interface DownloadUsage extends DownloadCoverage {
 }
 
 /** Durable download job row (queue + history). */
+/** One new place for a waiting download. `seen` is the order on the screen; the server refuses the move when it changed. */
+export interface QueueMoveRequest {
+  readonly step?: "first" | "earlier" | "later" | "last";
+  readonly before?: string;
+  readonly after?: string;
+  readonly seen?: readonly string[];
+}
+
 export interface DownloadJob extends VersionPresentation {
   readonly jobId: string;
   readonly itemKey: string;
@@ -1000,6 +1085,11 @@ export interface DownloadJob extends VersionPresentation {
   readonly warnings: readonly string[];
   readonly retryCount: number;
   readonly priority: number;
+  /**
+   * Present while the download waits for a slot: its place in the queue of its
+   * engine, the external client that sets the order, or no answer of the engine.
+   */
+  readonly queue?: { readonly position: number; readonly total: number } | { readonly managedBy: string } | { readonly unavailable: true };
   readonly failureReason: string | null;
   /** Present while a queued download waits for free space. It continues automatically. */
   readonly spaceWait?: string;
@@ -1451,6 +1541,7 @@ async function request<T>(path: string, init?: TantalarRequestInit): Promise<T> 
         error?: string;
         code?: string;
         source?: string;
+        retryAt?: string;
         retryAfterSeconds?: number;
         rolledBack?: boolean;
         review?: MetadataReview;
@@ -1464,8 +1555,10 @@ async function request<T>(path: string, init?: TantalarRequestInit): Promise<T> 
       };
       const rawMessage = body.error ?? `request failed: ${res.status}`;
       const humanized = humanizeApiError(rawMessage);
+      // The server does not know the clock of the reader, so a time comes apart from the text.
+      const retryTime = formatUpcomingTime(body.retryAt);
       const effectiveCode = typeof body.code === "string" && body.code ? body.code : humanized.code;
-      throw Object.assign(new Error(humanized.message), {
+      throw Object.assign(new Error(retryTime ? `${humanized.message} You can try again from ${retryTime}.` : humanized.message), {
         status: res.status,
         ...(effectiveCode ? { code: effectiveCode } : {}),
         ...(Array.isArray(body.issues) ? { issues: body.issues as FlowValidationIssue[] } : {}),
@@ -1750,10 +1843,10 @@ export const api = {
     }),
   cancelTranscodeSession: (sessionId: string) =>
     request<{ closed: boolean }>(`/api/v1/playback-session/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),
-  touchPlaybackSession: (sessionId: string, positionMs: number, durationMs: number) =>
+  touchPlaybackSession: (sessionId: string, positionMs: number, durationMs: number, paused?: boolean) =>
     request<{ touched: string; serverLoad?: PublicSystemLoadStatus }>(`/api/v1/playback-session/${encodeURIComponent(sessionId)}/touch`, {
       method: "POST",
-      body: JSON.stringify({ positionMs, durationMs }),
+      body: JSON.stringify({ positionMs, durationMs, paused }),
     }),
   systemLoad: ({ signal }: { signal?: AbortSignal } = {}) =>
     request<PublicSystemLoadStatus>("/api/v1/system/load", { signal }),
@@ -1939,6 +2032,7 @@ export const api = {
     ),
   /** Indexer management (admin). */
   indexers: () => request<{ indexers: ReadonlyArray<IndexerRecord> }>("/api/v1/indexers"),
+  indexerActivity: (id: string) => request<IndexerActivity>(`/api/v1/indexers/${encodeURIComponent(id)}/activity`),
   createIndexer: (input: IndexerWriteInput) =>
     request<{ indexer: IndexerRecord }>("/api/v1/indexers", {
       method: "POST",
@@ -2001,6 +2095,8 @@ export const api = {
     request<ManagedMediaSummary>(`/api/v1/acquisition/managed/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/summary`, { signal }),
   managedFiles: (kind: ManagedMediaItem["kind"], id: string, query: import("./admin/DenseGrid").ExplorerQuery, signal?: AbortSignal) =>
     request<{ items: ManagedFile[]; total: number; facets: Record<string, string[]> }>(`/api/v1/acquisition/managed/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/files?${explorerParams(query)}`, { signal }),
+  managedHistory: (kind: ManagedMediaItem["kind"], id: string, limit: number, signal?: AbortSignal) =>
+    request<TitleHistory>(`/api/v1/acquisition/managed/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/history?limit=${limit}`, { signal }),
   /** `unmatchedOnly` limits the group to files that still have no title, so matched episodes never change. */
   seriesGroup: (fileId: string, signal?: AbortSignal, options: { unmatchedOnly?: boolean } = {}) =>
     request<{ files: readonly SeriesGroupFile[] }>(`/api/v1/acquisition/series-groups/${encodeURIComponent(fileId)}${options.unmatchedOnly ? "?unmatchedOnly=1" : ""}`, { signal }),
@@ -2049,6 +2145,8 @@ export const api = {
     }),
   managedEpisodes: (id: string, query: import("./admin/DenseGrid").ExplorerQuery, signal?: AbortSignal) =>
     request<{ items: EpisodePresentation[]; total: number; facets: Record<string, string[]> }>(`/api/v1/acquisition/managed/series/${encodeURIComponent(id)}/episodes?${explorerParams(query)}`, { signal }),
+  managedEpisodeFiles: (id: string, query: import("./admin/DenseGrid").ExplorerQuery, signal?: AbortSignal) =>
+    request<{ items: EpisodeWithFiles[]; total: number; facets: Record<string, string[]> }>(`/api/v1/acquisition/managed/series/${encodeURIComponent(id)}/episodes?view=files&${explorerParams(query)}`, { signal }),
   refreshManagedMedia: (kind: ManagedMediaItem["kind"], id: string, reviewToken?: string) =>
     request<{ refreshed: true }>(`/api/v1/acquisition/managed/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/refresh`, {
       method: "POST",
@@ -2174,6 +2272,9 @@ export const api = {
       `/api/v1/queue/${encodeURIComponent(jobId)}/actions`,
       { method: "POST", body: JSON.stringify({ action, ...opts }) },
     ),
+  moveQueued: (jobId: string, move: QueueMoveRequest) =>
+    request<{ moved: true; position: number; total: number }>(
+      `/api/v1/queue/${encodeURIComponent(jobId)}/actions`, { method: "POST", body: JSON.stringify({ action: "move", ...move }) }),
   pluginDetail: (id: string) =>
     request<{
       manifest: { id: string; version: string; provides: readonly string[]; requires: readonly string[] };

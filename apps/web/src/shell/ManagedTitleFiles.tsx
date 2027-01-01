@@ -1,8 +1,9 @@
 /**
- * The Files section of a managed title: one page of its files, and the match of another library file.
+ * The files of a managed title, one page at a time, and the match of another library file.
+ * A film has the Files section. A series has Episodes and files, where each episode shows its files.
  * It sends no request while `active` is false. Its page, search and choices stay for the next visit.
  */
-import { Fragment, type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useDebouncedValue } from "@mantine/hooks";
 import { Alert, Button, Group, Modal, NativeSelect, Select, Stack, Text, TextInput, Title, VisuallyHidden } from "@mantine/core";
@@ -15,15 +16,14 @@ import { RemuxTag, remuxFilter } from "../components/RemuxTag";
 import { VersionBadge } from "../components/VersionBadge";
 import { codecLabel } from "../state-label";
 import { matchingHref } from "./control-routes";
+import { fileName, ManagedFileName } from "./ManagedFileName";
+import { ManagedTitleEpisodes } from "./ManagedTitleEpisodes";
 import { describeCatalogPath, EPISODE_KEY } from "./IdentifyFile";
 import { plural } from "./file-management-model";
 
 /** Files that the match list shows at once. The server allows no more in one answer. */
 const MATCH_PAGE_SIZE = 200;
 const EPISODE_CHOICES = 50;
-const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
-/** A long release name breaks after a separator, not inside a word. */
-const breakable = (name: string) => name.split(/(?<=[._-])/).map((part, index) => <Fragment key={index}>{index ? <wbr /> : null}{part}</Fragment>);
 
 type MovableFile = Pick<ManagedFile | CatalogItem, "fileId" | "libraryId" | "versionId" | "path">;
 
@@ -63,6 +63,9 @@ export function ManagedTitleFiles({ summary, active, destinationLibraryId, worki
   const moveTrigger = useRef<HTMLElement | null>(null);
   const movedFileId = useRef("");
   const heading = useRef<HTMLHeadingElement>(null);
+  // The episodes are a long list. The match opens above it on request, and only then reads the library files.
+  const [matchOpen, setMatchOpen] = useState(kind === "movie");
+  const matchId = useId();
 
   const wantedVersions = item.wantedVersionProfileIds ?? ["default"];
   const matchVersionId = wantedVersions.includes(chosenVersion) ? chosenVersion : wantedVersions[0] ?? "default";
@@ -72,16 +75,24 @@ export function ManagedTitleFiles({ summary, active, destinationLibraryId, worki
   const files = useQuery({
     queryKey: ["admin", "media", "managed", kind, id, "files", query],
     queryFn: ({ signal }) => api.managedFiles(kind, id, query, signal),
-    enabled: active,
+    enabled: active && kind === "movie",
     placeholderData: keepPreviousData,
     retry: false,
   });
+  const episodes = useQuery({
+    queryKey: ["admin", "media", "managed", kind, id, "episodes", "files", query],
+    queryFn: ({ signal }) => api.managedEpisodeFiles(id, query, signal),
+    enabled: active && kind === "series",
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+  const list = kind === "series" ? episodes : files;
   const profiles = versionProfiles.data?.profiles ?? [];
   const matchLibraryId = profiles.find(profile => profile.id === matchVersionId)?.destinationLibraryId ?? destinationLibraryId;
   const matchFiles = useQuery({
     queryKey: ["admin", "catalog", "match", matchLibraryId, matchQuery],
     queryFn: ({ signal }) => api.catalogPage({ pageSize: MATCH_PAGE_SIZE, libraryId: matchLibraryId, ...(matchQuery ? { search: matchQuery } : {}), signal }),
-    enabled: active && Boolean(matchLibraryId),
+    enabled: active && matchOpen && Boolean(matchLibraryId),
     // The last list stays on screen while a new search of the same library runs.
     placeholderData: (previous, last) => last?.queryKey[3] === matchLibraryId ? previous : undefined,
     retry: false,
@@ -166,7 +177,7 @@ export function ManagedTitleFiles({ summary, active, destinationLibraryId, worki
   };
 
   const rows = files.data?.items ?? [];
-  const facets = files.data?.facets ?? {};
+  const facets = list.data?.facets ?? {};
   const noFiles = files.data?.total === 0 && !query.search && !Object.keys(query.filters).length;
   const choice = (id: string, label: string, values: readonly string[] | undefined, name: (value: string) => string) =>
     values && values.length > 1 ? [{ id, label, options: values.map(value => ({ value, label: name(value) })) }] : [];
@@ -177,10 +188,9 @@ export function ManagedTitleFiles({ summary, active, destinationLibraryId, worki
     ...(facets.videoCodec?.length ? [{ id: "videoCodec", header: "Codec", accessorKey: "videoCodec", size: 72, meta: { compact: true, rawCell: true }, cell: ({ row }) => codecLabel(row.original.videoCodec)
       ? <CodecTag value={row.original.videoCodec} /> : <VisuallyHidden>Codec not known</VisuallyHidden> } satisfies ColumnDef<ManagedFile, unknown>] : []),
     { id: "name", header: "File", accessorFn: file => fileName(file.path), size: 200, meta: { lead: true }, cell: ({ row: { original: file } }) =>
-      <div id={`managed-file-${file.fileId}`} className="tantalar-managed-file manage-files__name" role="group" tabIndex={-1} aria-label={`File ${fileName(file.path)}`} title={file.path}>{breakable(fileName(file.path))}</div> },
+      <ManagedFileName id={`managed-file-${file.fileId}`} path={file.path} /> },
     ...(facets.bluRayRemux?.length ? [{ id: "bluRayRemux", header: "Release type", accessorFn: file => file.bluRayRemux ? "true" : undefined, enableSorting: false, size: 130, meta: { compact: true, fold: 2, rawCell: true },
       cell: ({ row }) => <RemuxTag value={row.original.bluRayRemux} /> } satisfies ColumnDef<ManagedFile, unknown>] : []),
-    ...(kind === "series" ? [{ id: "episodeKey", header: "Episode", accessorFn: file => file.itemKey.split(":")[1], size: 104, meta: { compact: true, fold: 3 } } satisfies ColumnDef<ManagedFile, unknown>] : []),
     ...(rows.some(file => file.showVersionBadge) ? [{ id: "versionId", header: "Version", accessorFn: file => file.versionName, size: 130, meta: { compact: true, fold: 4, rawCell: true },
       cell: ({ row }) => <VersionBadge {...row.original} /> } satisfies ColumnDef<ManagedFile, unknown>] : []),
     { id: "libraryId", header: "Library", accessorFn: file => libraryName(file.libraryId), size: 130, meta: { fold: 1 } },
@@ -191,24 +201,18 @@ export function ManagedTitleFiles({ summary, active, destinationLibraryId, worki
     } } satisfies ColumnDef<ManagedFile, unknown>] : []),
   ];
 
-  return (
-    <section id="manage-files" className="manage-section" aria-labelledby="manage-files-heading" data-loading={files.isLoading || undefined} hidden={!active}>
-      <Title order={2} size="h3" id="manage-files-heading" ref={heading} tabIndex={-1}>Files</Title>
-      {files.isError ? <SectionError title="The files could not be loaded" error={files.error} onRetry={() => void files.refetch()} />
-        : noFiles ? <Text size="sm" c="dimmed">No file yet. {item.monitored ? "Tantalar is looking for this title." : "This title is unmonitored. Search releases to choose one."}</Text>
-        : <DenseGrid<ManagedFile> testId={`managed-${kind}-files-grid`} ariaLabel="files" data={rows} total={files.data?.total ?? 0}
-          initialQuery={query} onQueryChange={setQuery} loading={files.isFetching} columns={columns}
-          filters={[
-            ...(kind === "series" ? choice("season", "Season", facets.season, value => `Season ${value}`) : []),
-            ...choice("quality", "Quality", facets.quality, value => value),
-            ...codecFilter(facets.videoCodec),
-            ...remuxFilter(facets.bluRayRemux),
-            ...choice("libraryId", "Library", facets.libraryId, libraryName),
-            ...choice("versionId", "Version", facets.versionId, versionLabel),
-          ]} />}
-      {item.fileQualities?.includes("unknown") ? <Text size="sm" c="dimmed">Tantalar could not read the quality of a file from its name. It does not replace a file of unknown quality automatically.</Text> : null}
+  const fileFilters = [
+    ...choice("quality", "Quality", facets.quality, value => value),
+    ...codecFilter(facets.videoCodec),
+    ...remuxFilter(facets.bluRayRemux),
+    ...choice("libraryId", "Library", facets.libraryId, libraryName),
+    ...choice("versionId", "Version", facets.versionId, versionLabel),
+  ];
+  const section = kind === "series" ? "episodes" : "files";
 
-      <Title order={3} size="h5" mt="md">Match a file from the library</Title>
+  const matchForm = (
+    <div id={matchId} className="manage-match-form" data-kind={kind} role="group" aria-labelledby={`${matchId}-title`} hidden={!matchOpen}>
+      <Title order={3} size="h5" id={`${matchId}-title`}>Match a file from the library</Title>
       {/* One column: the selectors share one width, and a long file name gets the full row. */}
       <div className="manage-fields manage-match">
         {kind === "movie" ? <NativeSelect label="File version" value={matchVersionId} onChange={event => { setChosenVersion(event.currentTarget.value); setMatchFileId(""); setMatchError(""); }}
@@ -235,13 +239,33 @@ export function ManagedTitleFiles({ summary, active, destinationLibraryId, worki
           data={matchFiles.data?.items.length
             ? [{ value: "", label: "Choose a file" }, ...matchFiles.data.items.map(file => ({ value: file.fileId, label: `${fileName(file.path)} · ${file.quality}` }))]
             : [{ value: "", label: matchFiles.isLoading ? "Loading files…" : matchFiles.isError ? "Files could not be loaded" : matchQuery ? "No file has this text in its name" : "No catalog files in this library" }]} />
-        {kind === "series" ? <EpisodeChoice seriesId={id} nextSpecial={summary.nextSpecial} active={active} value={matchEpisodeKey} other={otherEpisode}
+        {kind === "series" ? <EpisodeChoice seriesId={id} nextSpecial={summary.nextSpecial} active={active && matchOpen} value={matchEpisodeKey} other={otherEpisode}
           onChange={(value, other) => { setMatchEpisodeKey(value); setOtherEpisode(other); setMatchError(""); }} /> : null}
       </div>
       {kind === "series" ? <Text size="sm" c="dimmed">A number that the series does not list is saved as a local episode.</Text> : null}
       {matchFiles.isError ? <Alert color="red" role="alert">{matchFiles.error.message}</Alert> : null}
       {matchError && !movePending ? <Text role="alert" size="sm" c="var(--tantalar-color-danger)">{matchError}</Text> : null}
       <Group><Button type="button" variant="default" loading={working === "match"} disabled={Boolean(working) || !matchFileId || (kind === "series" && !EPISODE_KEY.test(matchEpisodeKey))} onClick={event => void matchFile(event.currentTarget)}>Match file</Button></Group>
+    </div>
+  );
+
+  return (
+    <section id={`manage-${section}`} className="manage-section" aria-labelledby={`manage-${section}-heading`} data-loading={list.isLoading || undefined} hidden={!active}>
+      <Group justify="space-between" gap="sm">
+        <Title order={2} size="h3" id={`manage-${section}-heading`} ref={heading} tabIndex={-1}>{kind === "series" ? "Episodes and files" : "Files"}</Title>
+        {kind === "series" ? <Button type="button" variant="default" size="sm" className="manage-match-toggle" aria-expanded={matchOpen} aria-controls={matchId} onClick={() => setMatchOpen(open => !open)}>Match a library file</Button> : null}
+      </Group>
+      {kind === "series" ? matchForm : null}
+      {list.isError ? <SectionError title={kind === "series" ? "The episodes could not be loaded" : "The files could not be loaded"} error={list.error} onRetry={() => void list.refetch()} />
+        : kind === "series" ? <ManagedTitleEpisodes id={id} rows={episodes.data?.items ?? []} total={episodes.data?.total ?? 0} facets={facets}
+          query={query} onQueryChange={setQuery} loading={episodes.isFetching} fileFilters={fileFilters}
+          libraryName={file => (facets.libraryId?.length ?? 0) > 1 || file.libraryId !== item.destinationLibraryId ? libraryName(file.libraryId) : undefined} />
+        : noFiles ? <Text size="sm" c="dimmed">No file yet. {item.monitored ? "Tantalar is looking for this title." : "This title is unmonitored. Search releases to choose one."}</Text>
+        : <DenseGrid<ManagedFile> testId="managed-movie-files-grid" ariaLabel="files" data={rows} total={files.data?.total ?? 0}
+          initialQuery={query} onQueryChange={setQuery} loading={files.isFetching} columns={columns} filters={fileFilters} />}
+      {item.fileQualities?.includes("unknown") ? <Text size="sm" c="dimmed">Tantalar could not read the quality of a file from its name. It does not replace a file of unknown quality automatically.</Text> : null}
+
+      {kind === "movie" ? matchForm : null}
 
       <Modal returnFocus={false} onExitTransitionEnd={returnMoveFocus} opened={movePending !== null} onClose={() => { if (!working) setMovePending(null); }} title="Move file to version" centered>
         {movePending ? <Stack gap="sm">

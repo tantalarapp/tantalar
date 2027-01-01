@@ -8,6 +8,7 @@ import {
   type CandidateAssessment,
   type CandidateRelease,
   type ComparisonReason,
+  type IndexedRelease,
   type QualityProfile,
   type VideoCodecName,
 } from "@tantalar/contracts";
@@ -28,6 +29,11 @@ import { parseFileEpisodes } from "../episode-resolution.js";
 /** Local numbers are administrator assignments, never release search targets. */
 export function isLocalEpisode(series: Record<string, unknown>, key: string): boolean {
   return Array.isArray(series.episodes) && series.episodes.some(item => item?.episodeKey === key && item?.local === true);
+}
+
+/** Automatic searches leave out specials (season 0), unless an administrator chose them for the series. */
+export function skipsSpecial(series: { readonly searchSpecials?: unknown }, episodeKey: string): boolean {
+  return series.searchSpecials !== true && /^S0+E/i.test(episodeKey);
 }
 
 export function normalizeQualityProfile(value: unknown): QualityProfile {
@@ -71,7 +77,8 @@ function wantedDate(minimum: unknown, date: unknown): Pick<ManagedWantedItem, "a
   };
 }
 
-export async function listManagedWanted(container: ServiceContainer, versions?: VersionProfiles): Promise<ManagedWantedItem[]> {
+/** Every wanted item, or with `automatic` only those that a search without a person may use. */
+export async function listManagedWanted(container: ServiceContainer, versions?: VersionProfiles, automatic = false): Promise<ManagedWantedItem[]> {
   const items: ManagedWantedItem[] = [];
   const profiles = versions ? new Map((await versions.list()).map(profile => [profile.id, profile])) : null;
   if (container.hasProviders("dev.tantalar.capability.automation.movies")) {
@@ -92,10 +99,11 @@ export async function listManagedWanted(container: ServiceContainer, versions?: 
   }
   if (container.hasProviders("dev.tantalar.capability.automation.series")) {
     const scan = await container.resolve("dev.tantalar.capability.automation.series").invoke("wanted", {}) as {
-      wanted?: Array<{ seriesId?: unknown; episodeKey?: unknown; query?: unknown; airDate?: unknown; minimumAvailability?: unknown }>;
+      wanted?: Array<{ seriesId?: unknown; episodeKey?: unknown; query?: unknown; airDate?: unknown; minimumAvailability?: unknown; searchSpecials?: unknown }>;
     };
     for (const episode of scan.wanted ?? []) {
       if (typeof episode.seriesId !== "string" || typeof episode.episodeKey !== "string") continue;
+      if (automatic && skipsSpecial(episode, episode.episodeKey)) continue;
       const query = typeof episode.query === "string" && episode.query.trim()
         ? episode.query.trim().slice(0, 300)
         : `${episode.seriesId} ${episode.episodeKey}`;
@@ -173,16 +181,16 @@ export async function managedReleaseContext(
   if (requestedEpisodeKey && isLocalEpisode(series, requestedEpisodeKey)) {
     throw Object.assign(new Error("This local episode has no provider number. Choose a listed episode to search for releases."), { statusCode: 409 });
   }
-  const wanted = await provider.invoke("wanted", {}) as { wanted?: Array<{ seriesId?: unknown; episodeKey?: unknown; query?: unknown }> };
-  const episode = wanted.wanted?.find((item) => item.seriesId === id && (!requestedEpisodeKey || item.episodeKey === requestedEpisodeKey))
-    ?? (requestedEpisodeKey && Array.isArray(series.episodes)
-      ? series.episodes.find((item) => item?.episodeKey === requestedEpisodeKey) as { episodeKey?: unknown; query?: unknown } | undefined
-      : undefined);
+  // The series answer already contains the current episode queries. Do not
+  // request the entire library backlog again for each episode and dispatch.
+  const episodes: Record<string, unknown>[] = Array.isArray(series.episodes) ? series.episodes : [];
+  const selected = requestedEpisodeKey && episodes.find(item => item?.episodeKey === requestedEpisodeKey);
+  const episode = selected || (await provider.invoke("wanted", {}) as {
+    wanted?: Array<{ seriesId?: unknown; episodeKey?: unknown; query?: unknown }>;
+  }).wanted?.find(item => item.seriesId === id && (!requestedEpisodeKey || item.episodeKey === requestedEpisodeKey));
   if (!episode) throw new Error("This series has no matching wanted episode.");
   const episodeKey = String(episode.episodeKey ?? "");
-  const episodeRecord = Array.isArray(series.episodes)
-    ? series.episodes.find((value) => value && typeof value === "object" && (value as Record<string, unknown>).episodeKey === episodeKey) as Record<string, unknown> | undefined
-    : undefined;
+  const episodeRecord = selected || episodes.find(item => item?.episodeKey === episodeKey);
   const match = /^S(\d+)E(\d+)$/.exec(episodeKey);
   const query = String(episode.query ?? `${title} ${episodeKey}`).slice(0, 300);
   return {
@@ -193,13 +201,20 @@ export async function managedReleaseContext(
     title: `${title} ${episodeKey}`,
     query,
     categories: [2000],
-    // `providerQuery` keeps the provider's name after an administrator corrects the title. Releases can use either name.
-    seriesNames: [title, String(episodeRecord?.providerQuery ?? query).replace(/\s*S\d+E\d+$/i, "")],
-    ...(typeof series.year === "number" ? { seriesYear: Math.trunc(series.year) } : {}),
-    seriesOrigin: Array.isArray(series.originCountry) ? series.originCountry.flatMap(code => COUNTRIES[String(code).toLowerCase()] ?? []) : [],
+    ...seriesIdentity(series, episodeRecord?.providerQuery ?? query),
     ...(match ? { season: Number(match[1]), episode: Number(match[2]) } : {}),
     profile: normalizeQualityProfile(series.profile),
     availabilityMet: availabilityMet(series.minimumAvailability, episodeRecord?.airDate),
+  };
+}
+
+/** The names, the year and the countries that a release of this series can have. */
+export function seriesIdentity(series: Record<string, unknown>, query: unknown) {
+  return {
+    // `providerQuery` keeps the provider's name after an administrator corrects the title. Releases can use either name.
+    seriesNames: [String(series.name ?? "").slice(0, 300), String(query).replace(/\s*S\d+E\d+$/i, "")],
+    ...(typeof series.year === "number" ? { seriesYear: Math.trunc(series.year) } : {}),
+    seriesOrigin: Array.isArray(series.originCountry) ? series.originCountry.flatMap(code => COUNTRIES[String(code).toLowerCase()] ?? []) : [],
   };
 }
 
@@ -231,10 +246,10 @@ export async function refreshManagedDispatchContext(
 const releaseQuery = (text: string) => foldReleaseText(text)
   .replace(/(?<=\s)&(?=\s)/g, "and").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[‐‑‒–—]/g, "-").replace(/·/g, " ");
 
-const normalize = (text: string) => foldReleaseText(text.normalize("NFKC").toLowerCase())
+export const normalize = (text: string) => foldReleaseText(text.normalize("NFKC").toLowerCase())
   .replace(/&/g, " and ").replace(/['‘’]/g, "").replace(/[^\p{L}\p{M}\p{N}+#]+/gu, " ").trim();
 
-function matchesMovie(release: string, title: string, year: number): boolean {
+export function matchesMovie(release: string, title: string, year: number): boolean {
   const name = normalize(title);
   const label = normalize(release);
   if (!name || !(label + " ").startsWith(name + " ")) return false;
@@ -245,7 +260,18 @@ function matchesMovie(release: string, title: string, year: number): boolean {
 
 const COUNTRIES: Record<string, string> = { us: "us", usa: "us", uk: "uk", gb: "uk", au: "au", aus: "au", nz: "nz", ca: "ca", ie: "ie" };
 /** Words without separators, so "S.W.A.T." equals "SWAT". Releases can also leave out "and". */
-const joined = (words: readonly string[]) => words.filter(word => word !== "and").join("");
+export const joined = (words: readonly string[]) => words.filter(word => word !== "and").join("");
+
+/** The name of a release with spaces for separators, and the episodes that it names. */
+export function episodeLabel(release: string) {
+  // Some releases start with the address of a site.
+  let label = release.replace(/^\s*www\.[^\s-]+\s*-+\s*/i, "").replace(/[._]/g, " ").replace(/\b(S\d{1,3})[\s-]+(E\d)/gi, "$1$2");
+  // Give "Season 1 Episode 5" the marker that the shared parser reads.
+  if (!/\bS\d{1,3}E\d/i.test(label)) {
+    label = label.replace(/\bSeason\s*(\d{1,3})[\s,-]*Episode\s*(\d{1,4})\b/i, "S$1E$2");
+  }
+  return { label, marker: parseFileEpisodes(label) };
+}
 
 /**
  * The text before the episode marker must be the show name, with at most a year and a country after it,
@@ -254,14 +280,8 @@ const joined = (words: readonly string[]) => words.filter(word => word !== "and"
  * `origin` are the countries of the show for an automatic search. A release that names another country, or any
  * country when none is saved, can be another show of the same name. A person sees such a release and can choose it.
  */
-function matchesEpisode(release: string, names: readonly string[], year: number | undefined, season: number, episode: number, origin?: readonly string[]): boolean {
-  // Some releases start with the address of a site.
-  let label = release.replace(/^\s*www\.[^\s-]+\s*-+\s*/i, "").replace(/[._]/g, " ").replace(/\b(S\d{1,3})[\s-]+(E\d)/gi, "$1$2");
-  // Give "Season 1 Episode 5" the marker that the shared parser reads.
-  if (!/\bS\d{1,3}E\d/i.test(label)) {
-    label = label.replace(/\bSeason\s*(\d{1,3})[\s,-]*Episode\s*(\d{1,4})\b/i, "S$1E$2");
-  }
-  const marker = parseFileEpisodes(label);
+export function matchesEpisode(release: string, names: readonly string[], year: number | undefined, season: number, episode: number, origin?: readonly string[]): boolean {
+  const { label, marker } = episodeLabel(release);
   if (!marker || marker.season !== season || !marker.episodes.includes(episode)) return false;
   const prefix = label.slice(0, marker.start);
   const shows = names.map(name => {
@@ -287,7 +307,7 @@ function matchesEpisode(release: string, names: readonly string[], year: number 
 }
 
 /** The indexers sent no request now, because of a limit, a pause, or a recent search for the same item. */
-export const DEFERRED_REASON = "The indexers are paused or at their search limit, or they searched for this title a short time ago. Tantalar searches again later.";
+export const DEFERRED_REASON = "Tantalar will try again later. An indexer asked it to wait, a saved limit applies, or it searched for this title recently.";
 
 export async function searchManagedReleases(
   container: ServiceContainer,
@@ -306,6 +326,8 @@ export async function searchManagedReleases(
   /** A person started this automatic search. */
   manual = false,
   refusedIndexers?: Set<string>,
+  /** Uploads that were read before. Then no indexer is asked. */
+  offered?: readonly IndexedRelease[],
 ) {
   const context = await managedReleaseContext(container, kind, id, episodeKey, versionId, versions);
   if (qualitySettings) {
@@ -319,16 +341,27 @@ export async function searchManagedReleases(
     const installed = await qualitySettings.installed(context.itemKey, versionId);
     if (installed) context.profile = { ...context.profile, installedQuality: installed.quality };
   }
-  const providers = container.providers("dev.tantalar.capability.indexer");
-  if (providers.length === 0) throw new Error("No indexer provider is mounted.");
+  const providers = offered ? [] : container.providers("dev.tantalar.capability.indexer");
+  if (providers.length === 0 && !offered) throw new Error("No indexer provider is mounted.");
   const correlationId = parentRunId ?? uuidv7();
   const repeatKey = versionWorkKey(context.itemKey, versionId);
-  const settled = await Promise.allSettled(providers.map((provider) => provider.invoke("search", {
+  const matchesTitle = (title: string) => {
+    if (context.year !== undefined && !matchesMovie(title, context.title, context.year)) return false;
+    if ("seriesNames" in context && context.season !== undefined && context.episode !== undefined) {
+      return matchesEpisode(title, context.seriesNames, context.seriesYear, context.season, context.episode,
+        mode === "automatic" ? context.seriesOrigin : undefined);
+    }
+    return true;
+  };
+  // An indexer of another plugin that refused one title is not asked for the next titles of this run.
+  const refuses = (provider: { readonly pluginId: string }) => provider.pluginId !== CONFIGURED_INDEXERS && refusedIndexers?.has(provider.pluginId);
+  const settled: PromiseSettledResult<unknown>[] = offered ? [{ status: "fulfilled", value: { releases: offered } }] : await Promise.allSettled(providers.map((provider) => refuses(provider) ? Promise.resolve({ releases: [], deferred: true }) : provider.invoke("search", {
     mode,
     query: query?.trim() || releaseQuery(context.query),
     categories: context.categories,
     limit: 50,
     correlationId,
+    ...(provider.pluginId === CONFIGURED_INDEXERS && mode === "automatic" ? { matchesTitle } : {}),
     ...(provider.pluginId === CONFIGURED_INDEXERS && refusedIndexers ? { refusedIndexers } : {}),
     ...(mode === "automatic" ? { repeatKey, ...(manual ? { manual: true } : {}) } : {}),
     ...("season" in context && context.season !== undefined ? { season: context.season } : {}),
@@ -344,25 +377,32 @@ export async function searchManagedReleases(
   const foreignCountryGuids = new Set<string>();
   const failures: Array<{ indexerId: string; reason: string; message?: string }> = [];
   const deferredBy: string[] = [];
+  let partialAnswer = false;
   const answeredIndexers = new Set<string>();
   for (const [index, result] of settled.entries()) {
-    const provider = providers[index]!;
+    const provider = providers[index];
     if (result.status === "rejected") {
-      failures.push({ indexerId: provider.pluginId, reason: "unavailable" });
+      if (mode === "automatic" && isRateLimited(result.reason)) {
+        refusedIndexers?.add(provider!.pluginId);
+        deferredBy.push(provider!.pluginId);
+        continue;
+      }
+      failures.push({ indexerId: provider!.pluginId, reason: "unavailable" });
       continue;
     }
-    const answer = result.value as { releases?: unknown[]; deferred?: unknown } | null;
-    if (answer?.deferred === true) deferredBy.push(provider.pluginId);
+    const answer = result.value as { releases?: unknown[]; deferred?: unknown; answered?: boolean } | null;
+    if (answer?.deferred === true) {
+      deferredBy.push(provider!.pluginId);
+      if (answer.answered === true) partialAnswer = true;
+    } else if (!offered && Array.isArray(answer?.releases)) partialAnswer = true;
     const releases = answer?.releases;
     if (!Array.isArray(releases)) continue;
     for (const release of releases) {
       try {
         const validated = validateIndexedRelease(release);
-        if (provider.pluginId === CONFIGURED_INDEXERS) answeredIndexers.add(validated.indexerId);
-        if (!manualOverride && context.year !== undefined && !matchesMovie(validated.title, context.title, context.year)) continue;
+        if (provider?.pluginId === CONFIGURED_INDEXERS) answeredIndexers.add(validated.indexerId);
+        if (!manualOverride && !matchesTitle(validated.title)) continue;
         if (!manualOverride && "seriesNames" in context && context.season !== undefined && context.episode !== undefined) {
-          if (!matchesEpisode(validated.title, context.seriesNames, context.seriesYear, context.season, context.episode,
-            mode === "automatic" ? context.seriesOrigin : undefined)) continue;
           if (mode === "interactive"
             && !matchesEpisode(validated.title, context.seriesNames, context.seriesYear, context.season, context.episode, context.seriesOrigin)) {
             foreignCountryGuids.add(validated.guid);
@@ -380,7 +420,7 @@ export async function searchManagedReleases(
   // A deferred search has no answer yet, so it says nothing about the releases of this item.
   const deferred = deferredBy.length > 0 && !candidates.length && !failedBefore;
   if (deferred && mode === "interactive") {
-    failures.push(...deferredBy.map(indexerId => ({ indexerId, reason: "rate_limited", message: "The indexers are paused or at their search limit. Search again later" })));
+    failures.push(...deferredBy.map(indexerId => ({ indexerId, reason: "rate_limited", message: "Tantalar could not finish this search. Check Indexers for the cause of each pause. Search again later" })));
   }
   const blocks = await decisions.activeBlocks(context.itemKey);
   const blacklistedGuids = blocks.map(block => block.guid);
@@ -474,8 +514,14 @@ export async function searchManagedReleases(
       },
     });
   }
-  return { context, candidates, verdict, failures, deferred, failedBefore, blocks, blacklistedGuids, correlationId };
+  return { context, candidates, verdict, failures, deferred, partialAnswer, failedBefore, blocks, blacklistedGuids, correlationId };
 }
+
+/** Only the text of an error crosses the plugin protocol. */
+const isRateLimited = (error: unknown): boolean => {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return code === "rate_limited" || /^rate_limited:/.test(String(message));
+};
 
 type WantedOutcome =
   | "grabbed" | "no-release" | "refused" | "active" | "version-unavailable" | "not-available-yet" | "skipped"
@@ -504,6 +550,14 @@ interface WantedDeps {
   readonly qualitySettings?: QualitySettings;
   readonly parentRunId?: string;
   readonly manual?: boolean;
+  readonly offered?: OfferedUploads;
+}
+
+/** Uploads for one title, from the lists of new uploads. */
+export interface OfferedUploads {
+  readonly releases: readonly IndexedRelease[];
+  /** Called with the release that was sent to the download client. */
+  readonly grabbed: (release: IndexedRelease) => void;
 }
 
 export const FAILED_BEFORE_REASON = "Each suitable release failed before. Retry or remove the failed download in Downloads, or choose a release yourself.";
@@ -521,8 +575,28 @@ export async function activeWorkKeys(jobs: DownloadJobStore): Promise<Map<string
   return keys;
 }
 
-/** One automatic search and dispatch for a wanted item. The scheduled job and the single-title action share it. */
-async function acquireWanted(task: ManagedWantedItem, deps: WantedDeps, activeKeys: Awaited<ReturnType<typeof activeWorkKeys>>, recheckActive = false): Promise<WantedAttempt> {
+// Both entry points search for the same version under the same automatic
+// selection rules. Share the request as well as serialising the final dispatch.
+const pendingWanted = new WeakMap<ServiceContainer, Map<string, { manual: boolean; attempt: Promise<WantedAttempt> }>>();
+async function acquireWanted(task: ManagedWantedItem, deps: WantedDeps, activeKeys: Awaited<ReturnType<typeof activeWorkKeys>>): Promise<WantedAttempt> {
+  const key = versionWorkKey(task.itemKey, task.versionId);
+  let pending = pendingWanted.get(deps.container);
+  if (!pending) pendingWanted.set(deps.container, pending = new Map());
+  const current = pending.get(key);
+  if (current) {
+    const result = await current.attempt;
+    // A local automatic pause does not use a person's request allowance.
+    if (!deps.manual || current.manual || !result.deferred) return result;
+    const retry = pending.get(key);
+    if (retry && retry !== current) return retry.attempt;
+  }
+  const attempt = searchAndDispatch(task, deps, activeKeys);
+  pending.set(key, { manual: Boolean(deps.manual), attempt });
+  try { return await attempt; }
+  finally { if (pending.get(key)?.attempt === attempt) pending.delete(key); }
+}
+
+async function searchAndDispatch(task: ManagedWantedItem, deps: WantedDeps, activeKeys: Awaited<ReturnType<typeof activeWorkKeys>>): Promise<WantedAttempt> {
   const base = { itemKey: task.itemKey, versionId: task.versionId ?? "default", ...(task.episodeKey ? { episodeKey: task.episodeKey } : {}) };
   const key = versionWorkKey(task.itemKey, task.versionId);
   if (task.versionUnavailable) return { ...base, outcome: "version-unavailable", searched: false };
@@ -537,11 +611,11 @@ async function acquireWanted(task: ManagedWantedItem, deps: WantedDeps, activeKe
       return { ...base, outcome: "not-available-yet", searched };
     }
     const result = await searchManagedReleases(container, decisions, task.kind, task.id, "automatic", task.episodeKey, bus, undefined,
-      deps.parentRunId, qualitySettings, task.versionId, qualitySettings?.versions, jobs, deps.manual, deps.refusedIndexers);
+      deps.parentRunId, qualitySettings, task.versionId, qualitySettings?.versions, jobs, deps.manual, deps.refusedIndexers, deps.offered?.releases);
     if (result.failures.length && !result.candidates.length && !result.failedBefore) {
       return { ...base, outcome: "indexers-failed", searched, ...(result.deferred ? { deferred: true as const } : {}) };
     }
-    if (result.deferred) return { ...base, outcome: "skipped", searched, deferred: true, reason: DEFERRED_REASON };
+    if (result.deferred) return { ...base, outcome: "skipped", searched: result.partialAnswer, deferred: true, reason: DEFERRED_REASON };
     searched = true;
     if (!result.context.availabilityMet) {
       const candidate = result.candidates[0];
@@ -568,7 +642,7 @@ async function acquireWanted(task: ManagedWantedItem, deps: WantedDeps, activeKe
       correlationId: result.correlationId,
       refreshContext: async () => {
         // This runs in the pipeline's per-item queue, so a concurrent request sees the job of the first request.
-        if (recheckActive && (await activeWorkKeys(jobs)).has(key)) {
+        if ((await activeWorkKeys(jobs)).has(key)) {
           throw Object.assign(new Error("A download for this item is already active."), { statusCode: 409, activeDownload: true });
         }
         return refreshManagedDispatchContext(container, task.kind, task.id, task.episodeKey,
@@ -604,9 +678,12 @@ async function acquireWanted(task: ManagedWantedItem, deps: WantedDeps, activeKe
     if (dispatch.grabbed) {
       const videoCodec = chosen && detectVideoCodec(chosen.release.title);
       activeKeys.set(versionWorkKey(result.context.itemKey, result.context.versionId), "active");
+      if (chosen) deps.offered?.grabbed(chosen.release);
       return { ...base, outcome: "grabbed", searched, ...(chosen ? { release: { title: chosen.release.title, quality: chosen.quality, ...(videoCodec ? { videoCodec } : {}), ...(isBlurayRemux(chosen.release.title) ? { bluRayRemux: true as const } : {}) } } : {}) };
     }
     const blocked = dispatch.blockedReason ?? "no_qualifying_release";
+    // The release stays available, so this is no answer about the title. A later run searches again.
+    if (blocked === "grab_limit") return { ...base, outcome: "skipped", searched, deferred: true, reason: humanReason(blocked) };
     if (blocked === "dead_release_link") {
       return {
         ...base,
@@ -633,6 +710,23 @@ async function acquireWanted(task: ManagedWantedItem, deps: WantedDeps, activeKe
   }
 }
 
+/**
+ * Compare new uploads with one wanted title under the rules of the scheduled search. It does not share the attempt of a
+ * search that runs now, because that search did not see these uploads. The queue of the title keeps one download.
+ */
+export async function acquireOffered(task: ManagedWantedItem, deps: Omit<WantedDeps, "refusedIndexers"> & { readonly offered: OfferedUploads }): Promise<WantedAttempt> {
+  return searchAndDispatch(task, { ...deps, refusedIndexers: new Set() }, await activeWorkKeys(deps.jobs));
+}
+
+/** A saved wait applies only if every available provider would skip that search. */
+export async function waitingSearches<T>(container: ServiceContainer, entries: readonly T[], key: (entry: T) => string, kind: (entry: T) => string): Promise<Set<string>> {
+  const providers = container.providers("dev.tantalar.capability.indexer");
+  if (!entries.length || providers.length !== 1 || providers[0]!.pluginId !== CONFIGURED_INDEXERS) return new Set();
+  const items = entries.map(entry => ({ repeatKey: key(entry), categories: [kind(entry) === "movie" ? 1000 : 2000] }));
+  const response = await providers[0]!.invoke("waiting", { items }) as { repeatKeys?: string[] };
+  return new Set(response.repeatKeys);
+}
+
 /** False without an indexer, and when each configured indexer has automatic search turned off. */
 export async function hasAutomaticIndexer(container: ServiceContainer): Promise<boolean> {
   const providers = container.providers("dev.tantalar.capability.indexer");
@@ -654,48 +748,82 @@ export async function runAutomaticAcquisition(
   decisions: ReleaseDecisionStore,
   jobs: DownloadJobStore,
   bus: EventBus,
-  limit = 20,
+  limit = 100,
   parentRunId?: string,
   qualitySettings?: QualitySettings,
   progress?: PluginDocumentStore,
 ) {
-  const tasks = await listManagedWanted(container, qualitySettings?.versions);
+  const tasks = await listManagedWanted(container, qualitySettings?.versions, true);
   const key = (task: ManagedWantedItem) => versionWorkKey(task.itemKey, task.versionId);
   tasks.sort((a, b) => key(a).localeCompare(key(b)));
   const activeKeys = await activeWorkKeys(jobs);
-  const ready = tasks.filter(task => !task.waits && !task.versionUnavailable && !activeKeys.has(key(task)));
+  const available = tasks.filter(task => !task.waits && !task.versionUnavailable && !activeKeys.has(key(task)));
+  // Read the saved repeat delays once. Do not let a run of empty answers at
+  // the head of the list hide eligible titles further down the backlog.
+  const waiting = await waitingSearches(container, available, key, task => task.kind);
+  const eligible = available.filter(task => !waiting.has(key(task)));
+  const special = (task: ManagedWantedItem) => /^S0+E/i.test(task.episodeKey ?? "");
+  const ready = eligible.filter(task => !special(task));
+  const group = (task: ManagedWantedItem) => `${task.kind}:${task.id}`;
+  // A newly monitored film can have an old release date. Keep its first turn
+  // through a pause or restart. The initial scan establishes the baseline.
+  const owner = "dev.tantalar.core.jobs";
+  const previous = (await progress?.get(owner, "wanted-ready"))?.doc;
+  const titles = new Set(available.filter(task => !special(task)).map(group));
+  const seen = new Set<string>(Array.isArray(previous) ? previous.filter(id => titles.has(id)) : titles);
+  const arrivals = new Map<string, ManagedWantedItem>();
+  for (const task of ready) {
+    const id = group(task);
+    if (!seen.has(id) && !arrivals.has(id)) arrivals.set(id, task);
+  }
   const isNew = (task: ManagedWantedItem) => {
     const age = Date.now() - Date.parse(task.availableAt ?? "");
     return age >= 0 && age < NEW_TITLE_MS;
   };
   const known = new Set(tasks.map(key));
   const size = Math.max(1, Math.min(100, limit));
-  const others = ready.filter(task => !isNew(task));
+  const continuing = ready.filter(task => arrivals.get(group(task)) !== task);
+  const others = continuing.filter(task => !isNew(task));
   const deps: WantedDeps = { refusedIndexers: new Set(), container, decisions, jobs, bus, pipeline: new GrabPipeline({ bus, container, jobs }), qualitySettings, parentRunId };
   let places = 0;
   let searched = 0;
   let grabbed = 0;
   let failed = 0;
-  let deferred = 0;
+  let deferred = waiting.size;
   let answered = 0;
   const run = async (items: readonly ManagedWantedItem[], end: number, cursor?: string) => {
-    if (places >= end) return;
-    const turns = await SearchTurns.open({ store: progress, name: TURNS, items, key, kind: task => task.kind, known, cursor });
+    if (!items.length || places >= end) return;
+    const turns = await SearchTurns.open({ store: progress, name: TURNS, items, key, group, groupItems: tasks, kind: task => task.kind, known, cursor });
     for (const task of turns.items()) {
       const attempt = await acquireWanted(task, deps, activeKeys);
-      if (attempt.outcome === "indexers-failed" || attempt.outcome === "failed") failed++;
-      if (attempt.deferred) { deferred++; turns.deferred(task); continue; }
+      const broken = attempt.outcome === "indexers-failed" || attempt.outcome === "failed";
+      if (broken) failed++;
+      if (attempt.deferred) {
+        deferred++;
+        // A healthy indexer answered. Advance so its next request can reach
+        // another title, even when a second indexer is still paused.
+        if (!attempt.searched) { turns.deferred(task); continue; }
+      }
+      // Many failures in a row end the run too, so that it does not repeat them for each title.
+      if (broken) turns.deferred(task);
+      if (!special(task)) seen.add(group(task));
       places++;
       if (attempt.searched) searched++;
       if (attempt.outcome === "grabbed") grabbed++;
       else if (attempt.outcome === "no-release" || attempt.outcome === "refused") answered++;
-      turns.done(task, attempt.searched);
+      turns.done(task, attempt.searched && !broken);
       await turns.save();
       if (places >= end) return;
     }
   };
-  await run(ready.filter(isNew), Math.max(Math.floor(size / 2), size - others.length));
+  const priorityPlaces = Math.max(arrivals.size ? 1 : 0, Math.floor(size / 2), size - others.length);
+  await run([...arrivals.values()], priorityPlaces);
+  await run(continuing.filter(isNew), priorityPlaces);
   await run(others, size, "wanted-cursor");
+  await run(eligible.filter(special), size);
+  if (progress && (!Array.isArray(previous) || previous.length !== seen.size || previous.some(id => !seen.has(id)))) {
+    await progress.put(owner, "wanted-ready", [...seen]);
+  }
   return { eligible: tasks.length, searched, grabbed, skipped: tasks.length - grabbed - answered - failed, failed, deferred };
 }
 
@@ -707,7 +835,7 @@ export type AutoSearchRefusal = "unmonitored" | "nothing-wanted" | "no-indexer";
 /**
  * Automatic search for one managed title. It uses the scheduled search rules:
  * only monitored, missing items with a wanted version are searched, so it never replaces an installed file.
- * Indexers that do not allow automatic search are not asked.
+ * Indexers that do not allow automatic search are not asked. A search that a person starts includes specials.
  */
 export async function autoSearchManaged(
   container: ServiceContainer,
@@ -723,7 +851,7 @@ export async function autoSearchManaged(
   const record = await container.resolve(`dev.tantalar.capability.automation.${kind === "movie" ? "movies" : "series"}`)
     .invoke(kind === "movie" ? "get-movie" : "get-series", kind === "movie" ? { movieId: id } : { seriesId: id }) as Record<string, unknown>;
   if (record.monitored !== true) return { refused: "unmonitored", attempts: [], remaining: 0 };
-  const tasks = (await listManagedWanted(container, qualitySettings?.versions))
+  const tasks = (await listManagedWanted(container, qualitySettings?.versions, !options.manual))
     .filter(task => task.kind === kind && task.id === id
       && (!filter.episodeKey || task.episodeKey === filter.episodeKey)
       && (!filter.versionId || (task.versionId ?? "default") === filter.versionId));
@@ -734,7 +862,7 @@ export async function autoSearchManaged(
   const deps: WantedDeps = { refusedIndexers: options.refusedIndexers ?? new Set(), container, decisions, jobs, bus, pipeline: new GrabPipeline({ bus, container, jobs }), qualitySettings, manual: options.manual };
   const attempts: WantedAttempt[] = [];
   for (const task of batch) {
-    const attempt = await acquireWanted(task, deps, activeKeys, true);
+    const attempt = await acquireWanted(task, deps, activeKeys);
     attempts.push(attempt);
     // The scheduled search continues with other titles.
     if (attempt.searched) await markTurn(options.progress, TURNS, versionWorkKey(task.itemKey, task.versionId));

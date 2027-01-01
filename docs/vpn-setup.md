@@ -25,7 +25,7 @@ On Debian/Ubuntu Linux, install the four packages above with the system package 
 3. Choose the file and select **Connect**. Tantalar selects the enabled native clients by default. The controller saves the protection requirement before restarting clients. It verifies a peer handshake and DNS before starting protected processes.
 4. Check each client's VPN switch. **Blocked** means downloads cannot fall back to the direct network. **Retry connection** retries the saved profile. Switching a client off requires explicit confirmation. Switching it on again reuses the saved profile, also after every client is off.
 
-All protected clients share the uploaded profile. Use the VPN switch to add a client without a new upload. **Replace WireGuard file** restarts all protected clients and retains their job checkpoints. If all switches are off, select the clients to connect with the new file. Switching one client to direct access keeps the other client's protection. Host details and **Check host again** are under **Show advanced**.
+All protected clients share the uploaded profile. Use the VPN switch to add a client without a new upload. **Replace WireGuard file** restarts all protected clients and retains their job checkpoints. If all switches are off, select the clients to connect with the new file. Switching one client to direct access keeps the other client's protection. Host details and **Check host again** are under **Advanced**.
 
 ## Recovery
 

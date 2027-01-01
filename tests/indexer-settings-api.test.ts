@@ -19,7 +19,7 @@ import { mkdtempSync, cleanupTempDirectories } from "./support/temp-directory.js
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Kysely } from "kysely";
-import { migrate, openDatabase, type Db } from "@tantalar/db";
+import { migrate, openDatabase, PluginDocumentStore, type Db } from "@tantalar/db";
 import { AuthService } from "../apps/server/src/auth.js";
 import { EventBus } from "../apps/server/src/events.js";
 import { ServiceContainer } from "../apps/server/src/container.js";
@@ -260,7 +260,7 @@ describe("indexer settings API", () => {
     expect(JSON.parse(editedText)).toMatchObject({
       indexer: {
         name: "Edited Newznab",
-        allowance: { remainingHour: 8, remainingDay: null, recoverAt: null, reason: null },
+        allowance: { remainingHour: 8, remainingDay: null, remainingWindow: 12, recoverAt: null, reason: null },
         baseUrl: "https://edited.invalid",
         hasApiKey: true,
         priority: 4,
@@ -299,6 +299,46 @@ describe("indexer settings API", () => {
     });
     expect(removed.status).toBe(204);
     expect((await service.list()).some((indexer) => indexer.id === id)).toBe(false);
+  });
+
+  it("saves a safe guide address for one indexer, and refuses the others", async () => {
+    const send = async (method: string, path: string, body: unknown) => {
+      const response = await fetch(`${address}/api/v1/indexers${path}`, { method, ...authed({ method, body: JSON.stringify(body) }) });
+      return { status: response.status, body: await response.json() as { indexer: { id: string; documentationUrl?: string }; error?: string } };
+    };
+    const base = { protocol: "torznab", baseUrl: "https://feeds.example/proxy", apiKey: "guide-secret-1" };
+    const created = await send("POST", "", { ...base, name: "With guide", documentationUrl: " https://help.example/limits?page=2#daily " });
+    expect(created.status).toBe(201);
+    expect(created.body.indexer.documentationUrl).toBe("https://help.example/limits?page=2#daily");
+    const id = created.body.indexer.id;
+    const plain = await send("POST", "", { ...base, name: "Without guide" });
+    expect(plain.body.indexer).not.toHaveProperty("documentationUrl");
+
+    for (const documentationUrl of [
+      "javascript:alert(1)", "http://help.example/", "//help.example/", "https://user:word@help.example/", "https://help.example/?apikey=abc",
+      "https://help.example/guide-secret-1", "https://help.example/GUIDE%2Dsecret-1", "https://help.example/GUIDE%2Dsecret-1?x=%", "https://help.example/guide%252Dsecret-1",
+      "https://feeds.example/proxy", "https://feeds.example/proxy/api/", "https://feeds.example/proxy/%61pi", "https://feeds.example/proxy//api", "https://feeds.example./proxy/api", `https://help.example/${"a".repeat(500)}`,
+    ]) {
+      const refused = await send("PATCH", `/${id}`, { documentationUrl });
+      expect(refused.status, documentationUrl).toBe(400);
+      expect(refused.body.error).not.toContain("guide-secret-1");
+      expect((await send("POST", "", { ...base, name: "Refused", documentationUrl })).status, documentationUrl).toBe(400);
+    }
+    // A new key or address must not turn the saved guide into a secret or into the API.
+    expect((await send("PATCH", `/${id}`, { apiKey: " limits " })).status).toBe(400);
+    expect((await send("PATCH", `/${id}`, { baseUrl: "https://help.example/limits" })).status).toBe(400);
+    expect((await send("PATCH", `/${id}`, { name: "Renamed" })).body.indexer.documentationUrl).toBe("https://help.example/limits?page=2#daily");
+
+    // A record from a changed backup shows no unsafe address.
+    const store = new PluginDocumentStore(db);
+    const saved = (await store.get("dev.tantalar.core.indexers", id))!.doc as object;
+    await store.put("dev.tantalar.core.indexers", id, { ...saved, documentationUrl: "javascript:alert(1)" });
+    expect(await service.get(id)).not.toHaveProperty("documentationUrl");
+    await store.put("dev.tantalar.core.indexers", id, saved);
+    const cleared = await send("PATCH", `/${id}`, { documentationUrl: "" });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.indexer).not.toHaveProperty("documentationUrl");
+    for (const each of [id, plain.body.indexer.id]) await service.delete(each);
   });
 
   it("tests the connection through the injected seam with truthful codes", async () => {

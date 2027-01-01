@@ -515,6 +515,10 @@ describe("Media and Control shell", () => {
     fireEvent.click(screen.getByRole("button", { name: /Edit profile for/ }));
     fireEvent.click(await screen.findByTestId("open-control"));
     await screen.findByTestId("control-page-overview");
+    // Control keeps one button, after its links, so Overview starts directly below the logo.
+    const expand = screen.getByRole("button", { name: "Expand navigation" });
+    expect(document.querySelectorAll(".tantalar-nav-header")).toHaveLength(1);
+    expect(Boolean(screen.getByTestId("control-nav-system").compareDocumentPosition(expand) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     const railGroup = screen.getByTestId("control-nav-acquisition");
     fireEvent.click(railGroup);
     expect(window.location.hash).toBe("#/admin");

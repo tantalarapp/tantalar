@@ -340,7 +340,7 @@ it.each([false, true])("counts active playback in Control and navigation (collap
   expect(screen.getByRole("button", { name: "Playback, 1 running" })).toBeTruthy();
   expect(await screen.findByText("Daybreak")).toBeTruthy();
   expect(api.activePlayback).not.toHaveBeenCalled();
-  expect(screen.getByText("Ari · Den TV · Playing · 0:30 of 2:00")).toBeTruthy();
+  expect(screen.getByText("Ari · Den TV · 0:30 of 2:00")).toBeTruthy();
   expect(document.querySelector('[aria-label="Daybreak: playback position"]')?.getAttribute("aria-valuenow")).toBe("25");
   act(() => { client.setQueryData(key, { sessions: [{ ...session, state: "transcoding", mode: "hls" }] }); });
   expect(await screen.findByText(/Den TV · Converting/)).toBeTruthy();

@@ -52,7 +52,7 @@ test("shared explorer layouts, labels, continuous Media scrolling, Control pages
     await expect(grid.getByRole("button", { name: "Remove Year: 2001 filter", exact: true })).toBeVisible();
     if (!["list", "details"].includes(mode)) {
       await expect(grid.getByRole("button", { name: "Filter Rating: 7.5", exact: true })).toHaveCount(0);
-      await expect(grid.getByRole("button", { name: "Show more details", exact: true })).toHaveCount(0);
+      await expect(grid.getByRole("button", { name: "More details", exact: true })).toHaveCount(0);
     }
   }
   await expect.poll(() => (preferences["collection:catalog-movie-grid"] as { view?: string })?.view).toBe("large");

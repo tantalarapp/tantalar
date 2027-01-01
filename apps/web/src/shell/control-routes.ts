@@ -145,7 +145,7 @@ export function isControlChild(area: ControlArea, value: string | undefined): va
   return value !== undefined && childrenFor(area).some((item) => item.value === value);
 }
 
-export type ManageSection = "details" | "artwork" | "monitoring" | "files" | "episodes";
+export type ManageSection = "details" | "artwork" | "monitoring" | "files" | "episodes" | "history";
 export interface ManagedTitleTarget {
   readonly kind: ManagedMediaItem["kind"];
   readonly id: string;
@@ -153,7 +153,7 @@ export interface ManagedTitleTarget {
 }
 
 export function isManageSection(value: unknown): value is ManageSection {
-  return value === "details" || value === "artwork" || value === "monitoring" || value === "files" || value === "episodes";
+  return value === "details" || value === "artwork" || value === "monitoring" || value === "files" || value === "episodes" || value === "history";
 }
 
 /** Deep link to the management page of one managed title. */

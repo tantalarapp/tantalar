@@ -151,6 +151,8 @@ test("managed title cards group their files and keep the actions on the same lin
           rows.set(Math.round(box.top), [...rows.get(Math.round(box.top)) ?? [], { search: search!, edit: edit! }]);
           if (item.querySelector(".tantalar-explorer__facts")!.getBoundingClientRect().height > 24) found.push("the year and the status take more than one line");
           for (const part of item.querySelectorAll<HTMLElement>(".tantalar-managed-actions > *, .tantalar-explorer__facts, .tantalar-explorer__basics *")) {
+            // A wrapper without a box of its own has no size. The values in it are checked.
+            if (getComputedStyle(part).display === "contents") continue;
             const inner = part.getBoundingClientRect();
             if (inner.right > box.right + 0.5 || inner.left < box.left - 0.5 || part.scrollWidth > part.clientWidth + 1 && getComputedStyle(part).display !== "inline") found.push(`outside or cut: ${part.textContent}`);
           }

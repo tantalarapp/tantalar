@@ -25,9 +25,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { FULL_CHANGELOG, NOTES_PATH, readSections } from "./release-notes.mjs";
 
 export const LOCK_PATH = "docs-site/docs-lock.json";
-export const RELEASE_NOTES_PATH = "docs/release-notes.md";
+export const RELEASE_NOTES_PATH = NOTES_PATH;
 export const DOCS_REPOSITORY = "tantalarapp/tantalar-docs";
 export const IMAGE_REPOSITORY = "ghcr.io/tantalarapp/tantalar";
 export const TARGETS = ["production", "staging"];
@@ -267,49 +268,22 @@ function renderInlineMarkdown(text) {
 
 /** Parses docs/release-notes.md into structured changelog entries, skipping "Unreleased". */
 export function parseReleaseNotes(markdown) {
-  const sections = [];
-  let list = null;
-  let open = false;
-  for (const line of markdown.split(/\r?\n/)) {
-    if (line.startsWith("## ")) {
-      const heading = /^## (\d\S*) · (\S.*?)\s*$/.exec(line);
-      if (!heading && line.trim() !== "## Unreleased") {
-        fail(`${RELEASE_NOTES_PATH}: write "${line}" as "## <version> · <label>"`);
-      }
-      list = null;
-      open = Boolean(heading);
-      if (heading) {
-        if (sections.some((section) => section.version === heading[1])) {
-          fail(`${RELEASE_NOTES_PATH} has two sections for ${heading[1]}`);
-        }
-        const { isoDate, displayDate } = extractReleaseDate(heading[1]);
-        sections.push({ version: heading[1], label: heading[2], isoDate, displayDate, rawChanges: [] });
-      }
-    } else if (open && line.startsWith("### ")) {
-      if (line.trim() !== "### Changes") {
-        fail(`${RELEASE_NOTES_PATH}: unknown subsection "${line.slice(4).trim()}"; use "Changes"`);
-      }
-      list = sections.at(-1).rawChanges;
-    } else if (list && line.startsWith("- ")) {
-      list.push(line.slice(2).trim());
-    } else if (open && line.trim()) {
-      if (!/^\s/.test(line) || !list?.length) {
-        fail(`${RELEASE_NOTES_PATH}: "${line.slice(0, 60)}" is not a list item`);
-      }
-      list.push(`${list.pop()} ${line.trim()}`);
-    }
-  }
-  return sections
-    .filter((section) => section.rawChanges.length > 0)
-    .map(({ rawChanges, ...section }) => ({
-      ...section,
-      changes: rawChanges.map(splitChangePoint),
-    }));
+  let sections;
+  try { sections = readSections(markdown); } catch (error) { fail(error.message); }
+  return sections.filter((section) => section.changes.length > 0).map(({ version, label, changes, details }) => ({
+    version,
+    label,
+    ...extractReleaseDate(version),
+    changes: changes.map(splitChangePoint),
+    ...(details.length ? { details: details.map(({ group, changes: points }) => ({ group, changes: points.map(splitChangePoint) })) } : {}),
+  }));
 }
 
 function releaseAnchorId(version) {
   return `release-${version.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}`;
 }
+
+const CHEVRON = '<svg class="release-changelog__chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 function renderReleaseEntry(entry, { isLatest }) {
   const anchorId = releaseAnchorId(entry.version);
@@ -321,12 +295,16 @@ function renderReleaseEntry(entry, { isLatest }) {
   const dateHtml = entry.isoDate && entry.displayDate
     ? `<time class="release-entry__date" datetime="${escapeHtml(entry.isoDate)}">${escapeHtml(entry.displayDate)}</time>`
     : "";
-  const items = entry.changes.map((change) => {
+  const list = (changes) => `<ul class="release-entry__list">${changes.map((change) => {
     const topicHtml = change.topic
       ? `<span class="release-entry__topic">${escapeHtml(change.topic)}</span>`
       : "";
     return `<li class="release-entry__item">${topicHtml}<span class="release-entry__text">${renderInlineMarkdown(change.text)}</span></li>`;
-  }).join("");
+  }).join("")}</ul>`;
+  const fullHtml = entry.details?.length
+    ? `<details class="release-entry__full"><summary class="release-entry__full-summary">${CHEVRON}${FULL_CHANGELOG}</summary>${
+      entry.details.map(({ group, changes }) => `<h4 class="release-entry__group">${escapeHtml(group)}</h4>${list(changes)}`).join("")}</details>`
+    : "";
   return [
     `<article id="${anchorId}" class="release-entry${isLatest ? " release-entry--latest" : ""}" aria-labelledby="${headingId}">`,
     `<div class="release-entry__body">`,
@@ -336,7 +314,8 @@ function renderReleaseEntry(entry, { isLatest }) {
     `</div>`,
     dateHtml,
     `</header>`,
-    `<ul class="release-entry__list">${items}</ul>`,
+    list(entry.changes),
+    fullHtml,
     `</div>`,
     `</article>`,
   ].join("");
@@ -354,12 +333,11 @@ export function renderChangelog(entries, currentVersion, { recentCount = RECENT_
   if (older.length) {
     const olderHtml = older.map((entry, index) => renderReleaseEntry(entry, { isLatest: isLatestEntry(entry, index + recent.length) })).join("\n");
     const countLabel = `${older.length} ${older.length === 1 ? "release" : "releases"}`;
-    const chevron = '<svg class="release-changelog__chevron" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     archiveHtml = [
       `<details class="release-changelog__archive">`,
       `<summary class="release-changelog__summary">`,
       `<span class="release-changelog__summary-label">Earlier releases</span>`,
-      `<span class="release-changelog__summary-meta"><span class="release-changelog__count">${countLabel}</span>${chevron}</span>`,
+      `<span class="release-changelog__summary-meta"><span class="release-changelog__count">${countLabel}</span>${CHEVRON}</span>`,
       `</summary>`,
       `<div class="release-changelog__archive-list">`,
       olderHtml,
@@ -570,6 +548,53 @@ const CHANGELOG_CSS = `
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
+/* The full list of one release, closed until the reader opens it. */
+.release-entry__full {
+  margin: 0.5rem 0 0;
+}
+.release-entry__full-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: fit-content;
+  min-height: 2.75rem;
+  margin: 0;
+  list-style: none;
+  color: var(--sl-color-white);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.release-entry__full-summary::-webkit-details-marker {
+  display: none;
+}
+.release-entry__full-summary .release-changelog__chevron {
+  color: var(--sl-color-gray-3);
+  transform: rotate(-90deg);
+}
+.release-entry__full[open] > .release-entry__full-summary .release-changelog__chevron {
+  transform: none;
+}
+.release-entry__full-summary:focus-visible {
+  outline: 2px solid var(--sl-color-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .release-entry__full-summary:hover .release-changelog__chevron {
+    color: var(--sl-color-white);
+  }
+}
+.release-entry__group {
+  margin: 1.25rem 0 0;
+  color: var(--sl-color-white);
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.release-entry__full-summary + .release-entry__group {
+  margin-top: 0.5rem;
+}
 .release-changelog__archive {
   position: relative;
   margin: 0;
@@ -667,6 +692,11 @@ const CHANGELOG_CSS = `
   height: 1.25rem;
   width: 1px;
   background: var(--timeline-rail);
+}
+@media (prefers-reduced-motion: reduce) {
+  .release-changelog__chevron {
+    transition: none;
+  }
 }
 @media (max-width: 40rem) {
   .release-changelog {

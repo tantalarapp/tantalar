@@ -100,7 +100,8 @@ export function readRelease(text: string, keys: Readonly<Record<string, string>>
   if (!isObject(release) || release.format !== 1 || !isVersion(release.version) || !isText(release.label)
     || (release.imageDigest !== undefined && (typeof release.imageDigest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(release.imageDigest)))
     || typeof release.publishedAt !== "string" || Number.isNaN(Date.parse(release.publishedAt))
-    || !Array.isArray(release.notes) || !release.notes.every((notes) => isObject(notes) && isVersion(notes.version) && isText(notes.label) && isTextList(notes.changes))
+    || !Array.isArray(release.notes) || !release.notes.every((notes) => isObject(notes) && isVersion(notes.version) && isText(notes.label) && isTextList(notes.changes)
+      && (notes.details === undefined || (Array.isArray(notes.details) && notes.details.every((group) => isObject(group) && isText(group.group) && isTextList(group.changes)))))
     || !isObject(release.files) || !Object.entries(release.files).every(([name, file]) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && isObject(file)
       && Number.isSafeInteger(file.size) && Number(file.size) > 0 && Number(file.size) <= MAX_FILE_BYTES && typeof file.sha256 === "string" && /^[0-9a-f]{64}$/.test(file.sha256))) throw damaged;
   return release as unknown as Release;

@@ -31,6 +31,7 @@ import { VersionProfiles } from "./version-profiles.js";
 import { WebhookDeliveries } from "./webhook-delivery.js";
 import { QualitySettings } from "./quality-settings.js";
 import { releaseNameParts } from "./release-name.js";
+import { runReleaseFeed } from "./acquisition/release-feed.js";
 import { runUpgradeSearch } from "./acquisition/upgrade-search.js";
 import { Supervisor } from "./supervisor.js";
 import { PluginInstallationManager, installedPluginEntry } from "./plugin-installation.js";
@@ -61,11 +62,13 @@ import { LibraryService } from "./library.js";
 import { LibraryScans } from "./library-scans.js";
 import { catalogIdentificationWarning, catalogIdentity, identifyCatalogFile, prepareFilm, releaseMissingTitles, replaceRemovedDestination, acquireReturnedFiles, SeriesAcquisitions } from "./catalog-identification.js";
 import { movieExtra } from "./movie-evidence.js";
-import { CONFIGURED_INDEXERS, IndexerSettingsService } from "./indexer-settings.js";
+import type { ComparedUploads } from "./indexer-budget.js";
+import { CONFIGURED_INDEXERS, IndexerSettingsService, type GrabRequest } from "./indexer-settings.js";
 import { SecretStore } from "./secret-store.js";
 import { watchSyncCredentials } from "./watch-sync/providers.js";
 import { DownloadVpn, lastSentTunnelHealth, VPN_CONTROL, VPN_PLUGIN } from "./download-vpn.js";
 import { DownloadUsageRecorder } from "./download-usage.js";
+import { GpuMonitor } from "./gpu-monitor.js";
 import { SystemLoadMonitor, parseSystemLoadEvent } from "./system-load.js";
 import { primaryDownloadDisk, readDownloadDisk } from "./ops-routes.js";
 import { FAILED_RECHECK_MS, hasDownloadSyncWork, QueueJobOwners, reportLostDownload, syncDownloadJobs, type ImportHandoff } from "./download-manager.js";
@@ -328,6 +331,15 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
             const { repeatKey, indexerIds } = payload as { repeatKey: string; indexerIds: string[] };
             await indexerSettings.unsuccessful(repeatKey, indexerIds);
             return {};
+          }
+          if (operation === "new-uploads") return indexerSettings.newUploads(payload.correlationId as string | undefined);
+          if (operation === "compared-uploads") {
+            const { indexerId, source, ...result } = payload as unknown as { indexerId: string; source: string } & ComparedUploads;
+            await indexerSettings.comparedUploads(indexerId, source, result);
+            return {};
+          }
+          if (operation === "waiting") {
+            return { repeatKeys: await indexerSettings.waiting((payload as { items: Array<{ repeatKey: string; categories: number[] }> }).items) };
           }
           if (operation === "status") {
             const indexers = (await indexerSettings.list()).filter(indexer => indexer.enabled);
@@ -665,6 +677,18 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     pluginId: "core",
     capability: "dev.tantalar.capability.log",
     invoke: async () => ({ ok: true }),
+  });
+  // Not in the `requires` of a plugin: the supervisor passes on the requests of download clients.
+  container.register({
+    pluginId: "core",
+    capability: CapabilityNames.ReleaseRequests,
+    invoke: async (operation, payload) => {
+      if (operation === "begin") await indexerSettings.beginGrab(payload as unknown as GrabRequest);
+      else if (operation === "answered") await indexerSettings.grabAnswered(payload as unknown as GrabRequest & { status: number });
+      else if (operation === "paused") return { indexerIds: await indexerSettings.pausedGrabs((payload as { indexerIds: string[] }).indexerIds) };
+      else throw new Error(`unknown release request operation ${operation}`);
+      return {};
+    },
   });
   // Auth introspection (mcp-server.md §3). Narrow surface: validity,
   // owning identity, scopes. Raw keys are never returned, logged, or stored.
@@ -1004,6 +1028,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     : undefined;
   const downloadDisk = primaryDownloadDisk(desiredPlugins, storedTorrentRoots);
   const downloadUsage = new DownloadUsageRecorder({ db, container, log: (message) => log.warn(message), disk: () => readDownloadDisk(downloadDisk) });
+  const gpus = new GpuMonitor();
   const lastLoadEvent = (await bus.read({ typePrefix: EventTypes.SystemLoadChanged, limit: 1, newestFirst: true }).catch(() => []))[0];
   const initialLoadState = lastLoadEvent ? parseSystemLoadEvent(lastLoadEvent.payload, lastLoadEvent.occurredAt) : undefined;
   const systemLoad = new SystemLoadMonitor({
@@ -1231,6 +1256,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
           supervisor,
           queueOwners,
           downloadUsage,
+          gpus,
           container,
           ready: () => readiness().ready,
           readiness,
@@ -1556,6 +1582,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
       // Save the last minute of transfer usage while the clients still answer.
       await downloadUsage.stop();
       await systemLoad.stop();
+      await gpus.stop();
       seekPreviews.shutdown();
       await pluginInstallations.close();
       // The positions that arrived after the first request.
@@ -1802,9 +1829,12 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     await syncDownloadJobs(downloadJobs, container, importCompletedDownload, (job) => reportLostDownload(db, bus, job), queueOwners);
   }, { name: "Download and import reconciliation", scope: "All downloads", protected: true, successRetention: 30,
     idle: async () => !queueOwners.hasImportFailure && !queueOwners.mustForgetImported(container) && !await hasDownloadSyncWork(downloadJobs, performance.now() - lastDownloadSync < FAILED_RECHECK_MS) });
+  await scheduler.declareJob("core", "release-feed", "every 15m",
+    ({ runId }) => runReleaseFeed({ db, container, decisions: releaseDecisions, jobs: downloadJobs, bus, quality: qualitySettings, runId }),
+    { name: "New uploads check", scope: "Newest uploads of each indexer", resource: "acquisition-search" });
   await scheduler.declareJob("core", "wanted-search", "every 15m", async ({ runId }) => {
     if (!await hasAutomaticIndexer(container)) return { state: "skipped", outcome: "No indexer allows automatic search." };
-    const { deferred, ...result } = await runAutomaticAcquisition(container, releaseDecisions, downloadJobs, bus, 20, runId, qualitySettings, documents);
+    const { deferred, ...result } = await runAutomaticAcquisition(container, releaseDecisions, downloadJobs, bus, 100, runId, qualitySettings, documents);
     return { state: result.failed ? "partial" : result.eligible ? "succeeded" : "skipped", outcome: `${result.searched} searched, ${result.grabbed} grabbed, ${result.skipped} skipped, ${result.failed} failed.`, counts: result,
       ...(deferred ? { reasons: [DEFERRED_REASON] } : {}) };
   }, { name: "Missing media search", scope: "Monitored movies and episodes", resource: "acquisition-search" });
@@ -1835,6 +1865,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
   scheduler.start((err) => log.error({ err }, "scheduler tick failed"));
   downloadUsage.start();
   systemLoad.start();
+  gpus.start();
   return kernel;
 }
 

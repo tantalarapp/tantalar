@@ -7,6 +7,8 @@ import { isReverseDns } from "@tantalar/contracts";
 export interface CapabilityProvider {
   readonly pluginId: string;
   readonly capability: string;
+  /** A download client that reports each request for a release file itself. Core counts for the others. */
+  readonly reportsReleaseRequests?: boolean;
   invoke(operation: string, payload: Record<string, unknown>): Promise<unknown>;
 }
 

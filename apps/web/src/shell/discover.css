@@ -2,7 +2,7 @@
 
 .tantalar-discover-result {
   display: grid;
-  grid-template-columns: 5.5rem minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: calc(var(--tantalar-space-unit, 4px) * 4);
   align-items: start;
   padding: calc(var(--tantalar-space-unit, 4px) * 3);
@@ -14,12 +14,12 @@
 .tantalar-discover-result:hover,
 .tantalar-discover-result:focus-within { border-color: color-mix(in srgb, var(--tantalar-color-text-dimmed, #a3a8b3) 55%, var(--tantalar-color-border, #2d3039)); }
 
-.tantalar-discover-result__poster { display: block; padding: 0; border: 0; background: none; cursor: pointer; }
+.tantalar-discover-result__poster { display: block; width: 5.5rem; padding: 0; border: 0; background: none; cursor: pointer; }
 /* Inner radius = card radius minus its padding, never below 4px. */
 .tantalar-discover-result .tantalar-movie-artwork { border-radius: 4px; }
 
-.tantalar-discover-result__body { min-width: 0; display: flex; flex-direction: column; gap: calc(var(--tantalar-space-unit, 4px) * 1.5); }
 .tantalar-discover-result__body p { margin: 0; }
+.tantalar-discover-result__body > * + :is(p, div) { margin-top: calc(var(--tantalar-space-unit, 4px) * 1.5); }
 .tantalar-discover-result__title { margin: 0; font-size: 1.0625rem; font-weight: 600; line-height: 1.35; }
 .tantalar-discover-result__title button {
   padding: 0; border: 0; background: none; color: var(--tantalar-color-text, #f2f4ee);
@@ -31,7 +31,7 @@
 .tantalar-discover-result__genres { color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
 .tantalar-discover-result__tags { display: flex; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit, 4px) * 2); padding-block: calc(var(--tantalar-space-unit, 4px) * 0.5); }
 .tantalar-discover-result__overview {
-  max-width: 65ch; font-size: 0.875rem; line-height: 1.5;
+  font-size: 0.875rem; line-height: 1.5;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
 }
 .tantalar-discover-result__actions { display: flex; flex-direction: column; align-items: stretch; gap: calc(var(--tantalar-space-unit, 4px) * 2); min-width: 9.5rem; }
@@ -41,10 +41,15 @@
 .tantalar-discover-pane__plan { margin: 0; color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: 0.875rem; max-width: 65ch; }
 .tantalar-discover-pane__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
 
-@media (max-width: 47.99em) {
-  .tantalar-discover-result { grid-template-columns: 4.5rem minmax(0, 1fr); gap: calc(var(--tantalar-space-unit, 4px) * 3); }
-  .tantalar-discover-result__actions { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; min-width: 0; }
+/* A card without the room for a column of actions: they go below the text. */
+.tantalar-discover-results > li { container-type: inline-size; }
+@container (max-width: 40rem) {
+  .tantalar-discover-result { grid-template-columns: minmax(0, 1fr); gap: calc(var(--tantalar-space-unit, 4px) * 3); }
+  .tantalar-discover-result__poster { width: 4.5rem; }
+  .tantalar-discover-result__actions { flex-direction: row; flex-wrap: wrap; min-width: 0; }
   .tantalar-discover-result__actions > * { flex: 1 1 auto; min-height: 44px; }
+}
+@media (max-width: 47.99em) {
   .tantalar-discover-pane__actions > * { flex: 1 1 100%; min-height: 44px; }
 }
 

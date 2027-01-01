@@ -105,7 +105,11 @@
 }
 .tantalar-activity__list { list-style: none; margin: 0; padding: 0 calc(var(--activity-unit) * 2); }
 /* A row with an action: the link takes the text column, the action sits on the title line. */
-.tantalar-activity__item { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: calc(var(--activity-unit) * 1); }
+.tantalar-activity__item { --activity-tone: var(--tantalar-color-text-dimmed, #a3a8b3); display: grid; grid-template-columns: minmax(0, 1fr); column-gap: calc(var(--activity-unit) * 1); }
+.tantalar-activity__item[data-tone="playback"] { --activity-tone: var(--tantalar-color-playback); }
+.tantalar-activity__item[data-tone="download"] { --activity-tone: var(--tantalar-color-download); }
+.tantalar-activity__item + .tantalar-activity__item,
+.tantalar-activity__list + .tantalar-activity__list { margin-top: calc(var(--activity-unit) * 1); }
 .tantalar-activity__item[data-action] { grid-template-columns: minmax(0, 1fr) auto; }
 .tantalar-activity__item > .tantalar-activity__bar,
 .tantalar-activity__item > .tantalar-activity__error { grid-column: 1 / -1; margin-left: calc(var(--activity-unit) * 2); margin-right: calc(var(--activity-unit) * 2); }
@@ -115,7 +119,8 @@
 .tantalar-activity__cancel {
   align-self: start;
   height: 28px;
-  margin: calc(var(--activity-unit) * 1) calc(var(--activity-unit) * 2) 0 0;
+  /* Centred on the first title line, below the type label. */
+  margin: calc(var(--activity-unit) * 2 + 1.6625rem - 12px) calc(var(--activity-unit) * 2) 0 0;
   padding: 0 calc(var(--activity-unit) * 2.5);
   border: 1px solid var(--tantalar-color-border, #2d3039);
   border-radius: calc(var(--tantalar-radius-md, 8px) - 2px);
@@ -229,11 +234,21 @@ a.tantalar-activity__row:focus-visible { outline-offset: -2px; }
   font-size: 0.875rem;
   font-weight: 600;
   line-height: 1.4;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
-.tantalar-activity__row-detail { overflow-wrap: anywhere; }
+.tantalar-activity__kind {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--activity-unit) * 1.5);
+  color: var(--activity-tone);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.tantalar-activity__kind svg { flex: none; width: 14px; height: 14px; fill: currentColor; }
+/* The symbols are drawn at 85% strength. Full strength and a fine outline match the label's weight. */
+.tantalar-activity__kind svg path { fill-opacity: 1; stroke: currentColor; stroke-width: 0.4px; vector-effect: non-scaling-stroke; }
+.tantalar-activity__row-detail { overflow-wrap: anywhere; text-wrap: pretty; }
 .tantalar-activity__bar { margin-top: calc(var(--activity-unit) * 1); }
 .tantalar-activity__more,
 .tantalar-activity__note,

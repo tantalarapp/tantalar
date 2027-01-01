@@ -85,13 +85,13 @@ describe("VpnSavedProfilePreview", () => {
     apiMock.vpnProfilePreview.mockResolvedValue(saved);
     ui(<VpnSavedProfilePreview profileKey="wg-a" />);
     expect(apiMock.vpnProfilePreview).not.toHaveBeenCalled();
-    const button = screen.getByRole("button", { name: "Preview saved profile" });
+    const button = screen.getByRole("button", { name: "Saved profile" });
     expect(button.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(button);
     expect(await screen.findByText("Protected downloads use this profile.")).toBeTruthy();
     expect(apiMock.vpnProfilePreview).toHaveBeenCalledTimes(1);
     expect(valueOf("vpn.example.net:51820")?.getAttribute("data-concealed")).toBe("true");
-    expect(screen.getByRole("button", { name: "Hide saved profile" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "Saved profile" }).getAttribute("aria-expanded")).toBe("true");
     for (const value of DANGEROUS) expect(document.body.innerHTML).not.toContain(value);
   });
 
@@ -99,27 +99,28 @@ describe("VpnSavedProfilePreview", () => {
     let reply!: (value: typeof saved) => void;
     apiMock.vpnProfilePreview.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
     const view = ui(<VpnSavedProfilePreview profileKey="wg-a" />);
-    fireEvent.click(screen.getByRole("button", { name: "Preview saved profile" }));
+    fireEvent.click(screen.getByRole("button", { name: "Saved profile" }));
     expect(screen.getByText("Loading saved profile…")).toBeTruthy();
     view.rerender(<MantineProvider env="test"><VpnSavedProfilePreview profileKey="wg-b" /></MantineProvider>);
     await act(async () => reply(saved));
-    expect(screen.queryByText("Saved profile")).toBeNull();
-    expect(screen.getByRole("button", { name: "Preview saved profile" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Loading saved profile…")).toBeNull();
+    expect(screen.queryByText("Protected downloads use this profile.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Saved profile" }).getAttribute("aria-expanded")).toBe("false");
 
     apiMock.vpnProfilePreview.mockResolvedValue(saved);
-    fireEvent.click(screen.getByRole("button", { name: "Preview saved profile" }));
+    fireEvent.click(screen.getByRole("button", { name: "Saved profile" }));
     fireEvent.click(await screen.findByRole("switch", { name: "Show values" }));
     expect(valueOf("vpn.example.net:51820")?.hasAttribute("data-concealed")).toBe(false);
     view.rerender(<MantineProvider env="test"><VpnSavedProfilePreview profileKey="wg-c" /></MantineProvider>);
     expect(screen.queryByText("vpn.example.net:51820")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Preview saved profile" }));
+    fireEvent.click(screen.getByRole("button", { name: "Saved profile" }));
     expect(valueOf(await screen.findByText("vpn.example.net:51820").then(node => node.textContent!))?.getAttribute("data-concealed")).toBe("true");
   });
 
   it("shows the server's fixed error message", async () => {
     apiMock.vpnProfilePreview.mockRejectedValue(new Error("No WireGuard profile is saved."));
     ui(<VpnSavedProfilePreview profileKey="wg-a" />);
-    fireEvent.click(screen.getByRole("button", { name: "Preview saved profile" }));
+    fireEvent.click(screen.getByRole("button", { name: "Saved profile" }));
     expect((await screen.findByRole("alert")).textContent).toBe("No WireGuard profile is saved.");
   });
 });

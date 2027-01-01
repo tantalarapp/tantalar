@@ -139,7 +139,7 @@ test("a paused indexer and large backlogs stay after a reload, lead to their set
   await page.route("**/api/v1/indexers", route => route.fulfill({ json: { indexers: ["Sample Index", "Second Index with a Much Longer Name"].map((name, i) => ({
     id: `ix-${i}`, name, protocol: "newznab", baseUrl: "http://indexer.test/api", hasApiKey: true, priority: 1, enabled: true, searchModes: { interactive: true, automatic: true }, categories: [], tags: [],
     limits: { maxSearchesPerWindow: 0, windowMs: 60_000, retentionDays: 0 },
-    allowance: { remainingHour: 0, remainingDay: 120, reason: affected ? ["hour", "provider"][i] : null, recoverAt: affected ? new Date(Date.now() + (i + 1) * 1_500_000).toISOString() : null },
+    allowance: { remainingWindow: null, reason: affected ? ["window", "provider"][i] : null, recoverAt: affected ? new Date(Date.now() + (i + 1) * 1_500_000).toISOString() : null },
   })) } }));
   await page.route("**/api/v1/acquisition/backlog", route => route.fulfill({ json: { series: affected ? [
     ["The Morning Desk", 1840], ["Late Harbour Conversations with an Unusually Long Programme Title", 612], ["Quiz of the Day", 305], ["Village Kitchen", 118],

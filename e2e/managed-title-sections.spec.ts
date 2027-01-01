@@ -108,19 +108,19 @@ test("on a tall screen the last sections cannot reach the top, and a tap still m
   }
 });
 
-test("a direct link and the views of Files and Episodes keep their mark", async ({ page }) => {
+test("a direct link and the view of the episodes keep their mark", async ({ page }) => {
   await open(page, 390, 760, "?section=monitoring");
   // The heading is directly below the links, also after the form fields above it are drawn.
   await expect.poll(() => page.getByRole("heading", { name: "Monitoring and quality", level: 2 }).evaluate(node =>
     node.getBoundingClientRect().top - document.querySelector(".manage-nav")!.getBoundingClientRect().bottom)).toBeLessThan(80);
   await page.waitForTimeout(400);
   await marked(page, "Monitoring and quality");
-  await links(page).getByRole("button", { name: "Episodes" }).click();
+  await links(page).getByRole("button", { name: "Episodes and files" }).click();
   await expect(page.getByTestId("series-episodes-grid")).toBeVisible();
   await page.mouse.move(195, 500);
   await page.mouse.wheel(0, 600);
   await page.waitForTimeout(400);
-  await marked(page, "Episodes");
+  await marked(page, "Episodes and files");
   await links(page).getByRole("button", { name: "Artwork" }).click();
   await expect(page.getByRole("heading", { name: "Artwork", level: 2 })).toBeInViewport();
   await marked(page, "Artwork");

@@ -12,7 +12,7 @@ import { backlogActions, indexerPollMs, pausedIndexerActions, pausedIndexers } f
 const NOW = new Date(2026, 5, 10, 14, 0).getTime();
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
 const indexer = (name: string, reason: string | null, recoverAt: string | null = null, over: object = {}) => ({
-  id: name, name, enabled: true, searchModes: { interactive: true, automatic: true }, allowance: { remainingHour: 0, remainingDay: 40, reason, recoverAt }, ...over,
+  id: name, name, enabled: true, searchModes: { interactive: true, automatic: true }, allowance: { remainingWindow: null, reason, recoverAt }, ...over,
 }) as unknown as IndexerRecord;
 const backlog = (name: string, missing: number, monitorMode: SeriesBacklog["monitorMode"] = "all"): SeriesBacklog => ({ seriesId: `id ${name}`, name, missing, monitorMode });
 
@@ -59,24 +59,26 @@ async function mount(health = false) {
 it("counts only a pause that stops searches now", () => {
   const names = (list: IndexerRecord[]) => pausedIndexers(list, NOW).map(item => item.name);
   expect(names([
-    indexer("Hour", "hour", at(5)), indexer("Provider", "provider"), indexer("Over", "hour", at(-1)), indexer("Ready", null),
+    indexer("Limit", "window", at(5)), indexer("Provider", "provider"), indexer("Over", "window", at(-1)), indexer("Ready", null),
     indexer("Off", "provider", at(5), { enabled: false }), indexer("Old server", null, null, { allowance: undefined }),
-    indexer("Manual only", "day", at(5), { searchModes: { interactive: true, automatic: false } }),
+    // Older servers had quotas of their own. Their pauses do not count.
+    indexer("Old hour", "hour", at(5)), indexer("Old day", "day", at(5)),
     indexer("Manual refused", "provider", at(5), { searchModes: { interactive: true, automatic: false } }),
-  ])).toEqual(["Hour", "Provider", "Manual refused"]);
+  ])).toEqual(["Limit", "Provider", "Manual refused"]);
 });
 
 it("reads again just after the first pause ends", () => {
   expect(indexerPollMs([], NOW)).toBe(30_000);
-  expect(indexerPollMs([indexer("A", "hour", at(5))], NOW)).toBe(30_000);
-  expect(indexerPollMs([indexer("A", "hour", at(5)), indexer("B", "window", at(0.1))], NOW)).toBe(7_000);
+  expect(indexerPollMs([indexer("A", "window", at(5))], NOW)).toBe(30_000);
+  expect(indexerPollMs([indexer("A", "window", at(5)), indexer("B", "window", at(0.1))], NOW)).toBe(7_000);
 });
 
 it("says why an indexer is paused and names the day when the pause ends on another day", () => {
-  const [hour, day, provider] = pausedIndexerActions(pausedIndexers([indexer("A", "hour", at(20)), indexer("B", "day", at(24 * 60)), indexer("C", "provider")], NOW), NOW);
-  expect(hour!.title).toMatch(/^A is paused until 0?2:20|^A is paused until 14:20/);
+  const [limit, day, provider] = pausedIndexerActions(pausedIndexers([indexer("A", "window", at(20)), indexer("B", "window", at(24 * 60)), indexer("C", "provider")], NOW), NOW);
+  expect(limit!.detail).toBe("Tantalar paused searches. Account search limit reached. Searches start again automatically.");
+  expect(limit!.title).toMatch(/^A is paused until 0?2:20|^A is paused until 14:20/);
   expect(day!.title).toMatch(/11/);
-  expect(provider).toMatchObject({ title: "C is paused", detail: "The indexer refused more requests. Searches start again automatically." });
+  expect(provider).toMatchObject({ title: "C is paused", detail: "The indexer accepts no more requests now, so Tantalar waits. Searches start again automatically." });
 });
 
 it("does not recommend a setting that the series already has", () => {
@@ -91,7 +93,7 @@ it("does not recommend a setting that the series already has", () => {
 });
 
 it("shows both causes on Overview and in the navigation, and clears them after recovery without a reload", async () => {
-  indexers.mockReturnValue([indexer("Sample Index", "hour", at(0.5)), indexer("Other Index", null)]);
+  indexers.mockReturnValue([indexer("Sample Index", "window", at(0.5)), indexer("Other Index", null)]);
   backlogs.mockReturnValue([backlog("The Morning Desk", 640)]);
   await mount();
   const tasks = within(screen.getByTestId("overview-attention"));

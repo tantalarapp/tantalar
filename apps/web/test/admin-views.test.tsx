@@ -111,7 +111,7 @@ describe("QueueView", () => {
     expect(screen.getByRole("cell", { name: "Torrent", exact: true })).toBeTruthy();
     // Failure and handoff columns exist even when empty.
     expect(screen.getByRole("columnheader", { name: "Detail" })).toBeTruthy();
-    expect(screen.getByRole("columnheader", { name: "Import handoff" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Import" })).toBeTruthy();
   });
 
   it("shows a space wait as a neutral waiting state with its reason", async () => {

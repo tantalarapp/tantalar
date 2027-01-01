@@ -52,3 +52,26 @@ export async function fillSafely(
     value,
   );
 }
+
+/**
+ * The size of the area that a finger can hit. It probes the page at the edges of a square of 44 px around the
+ * centre, so an area that another control covers does not count.
+ */
+export async function small(controls: import("@playwright/test").Locator): Promise<string[]> {
+  await expect(controls.first()).toBeVisible();
+  const found: string[] = [];
+  for (const control of await controls.all()) {
+    if (!await control.isVisible()) continue;
+    const fault = await control.evaluate((node, target) => {
+      node.scrollIntoView({ block: "center", inline: "center" });
+      const box = node.getBoundingClientRect(), x = box.x + box.width / 2, y = box.y + box.height / 2, reach = target / 2 - 1;
+      const missed = [[0, -reach], [0, reach], [-reach, 0], [reach, 0]].filter(([dx, dy]) => {
+        const hit = document.elementFromPoint(x + dx!, y + dy!);
+        return !hit || !(node === hit || node.contains(hit));
+      });
+      return missed.length ? `${node.getAttribute("aria-label") || node.textContent} (${Math.round(box.width)} x ${Math.round(box.height)}, missed ${missed.join(" / ")})` : null;
+    }, 44);
+    if (fault) found.push(fault);
+  }
+  return found;
+}

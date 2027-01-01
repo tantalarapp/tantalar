@@ -82,7 +82,7 @@ it("acknowledges one issue: the badge drops, the failure stays listed and a new 
   await user.click(await screen.findByRole("button", { name: "Acknowledge: Recycle-bin cleanup, Movies" }));
   expect(api.saveUiPreferences).toHaveBeenCalledWith("u1", { issueAcknowledgements: { ids: ["run:r1"] } });
   expect(await screen.findByRole("button", { name: "Jobs, 1 warning" })).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Show 1 acknowledged, still unresolved" }));
+  await user.click(screen.getByRole("button", { name: "1 acknowledged, still unresolved" }));
   const kept = within(screen.getByRole("list", { name: "Acknowledged issues" })).getByRole("listitem", { name: /Recycle-bin cleanup/ });
   expect(within(kept).getByRole("button", { name: /^Retry/ })).toBeTruthy();
   expect(within(kept).queryByRole("button", { name: /^Acknowledge/ })).toBeNull();

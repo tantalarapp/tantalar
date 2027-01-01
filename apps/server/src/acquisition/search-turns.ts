@@ -34,6 +34,10 @@ interface TurnOptions<T> {
   readonly items: readonly T[];
   readonly key: (item: T) => string;
   readonly kind: (item: T) => string;
+  /** Episodes and versions of a title share its place among the other titles. */
+  readonly group?: (item: T) => string;
+  /** Include temporarily unavailable episodes when looking up the last turn of a title. */
+  readonly groupItems?: readonly T[];
   /** The keys to remember. */
   readonly known: ReadonlySet<string>;
   /** The document with the position that older versions saved. The items up to it had their turn. */
@@ -61,8 +65,26 @@ export class SearchTurns<T> {
     const had = new Set([...turns.now, ...passed]);
     const age = new Map(turns.order.map((key, index) => [key, index]));
     const sorted = [...opts.items].sort((a, b) => (age.get(opts.key(a)) ?? -1) - (age.get(opts.key(b)) ?? -1));
-    this.#waiting = sorted.filter(item => !had.has(opts.key(item)));
-    this.#again = sorted.filter(item => had.has(opts.key(item)));
+    const last = new Map<string, number>();
+    const group = opts.group;
+    if (group) for (const item of opts.groupItems ?? sorted) {
+      const id = group(item);
+      last.set(id, Math.max(last.get(id) ?? -1, age.get(opts.key(item)) ?? -1));
+    }
+    // Take one item per title before taking a second. If capacity ran out halfway
+    // through a pass, start with the titles that have waited longest.
+    const share = (items: T[]) => {
+      if (!group) return items;
+      const counts = new Map<string, number>();
+      return items.map(item => {
+        const id = group(item);
+        const round = counts.get(id) ?? 0;
+        counts.set(id, round + 1);
+        return { item, round, last: last.get(id)! };
+      }).sort((a, b) => a.round - b.round || a.last - b.last).map(row => row.item);
+    };
+    this.#waiting = share(sorted.filter(item => !had.has(opts.key(item))));
+    this.#again = share(sorted.filter(item => had.has(opts.key(item))));
   }
 
   static async open<T>(opts: TurnOptions<T>): Promise<SearchTurns<T>> {

@@ -6,6 +6,7 @@
  */
 import type { FastifyInstance } from "fastify";
 import { Type } from "@sinclair/typebox";
+import { MAX_GRAB_WINDOW_MS } from "./indexer-grabs.js";
 import { IndexerSettingsService } from "./indexer-settings.js";
 
 export interface IndexerDeps {
@@ -23,8 +24,13 @@ const LimitsBody = Type.Object({
   spacingSeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
   repeatHours: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
   recoveryMinutes: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
+  checkNewUploads: Type.Optional(Type.Boolean()),
+  // Only an open page of an older version sends this.
+  feedShare: Type.Optional(Type.Integer({ minimum: 0, maximum: 90 })),
   maxSearchesPerWindow: Type.Optional(Type.Integer({ minimum: 0 })),
   windowMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  maxGrabsPerWindow: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
+  grabWindowMs: Type.Optional(Type.Integer({ minimum: 1_000, maximum: MAX_GRAB_WINDOW_MS })),
   retentionDays: Type.Optional(Type.Integer({ minimum: 0 })),
 });
 const SearchModesBody = Type.Object({
@@ -42,6 +48,7 @@ const AddBody = Type.Object({
   name: Type.String({ minLength: 1, maxLength: 120 }),
   protocol: ProtocolBody,
   baseUrl: Type.String({ minLength: 1 }),
+  documentationUrl: Type.Optional(Type.String({ maxLength: 2_000 })),
   apiKey: Type.Optional(Type.String()),
   siteFile: Type.Optional(SiteFileBody),
   siteValues: Type.Optional(SiteValuesBody),
@@ -56,6 +63,7 @@ const UpdateBody = Type.Object({
   name: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
   protocol: Type.Optional(ProtocolBody),
   baseUrl: Type.Optional(Type.String({ minLength: 1 })),
+  documentationUrl: Type.Optional(Type.String({ maxLength: 2_000 })),
   apiKey: Type.Optional(Type.String()),
   siteFile: Type.Optional(SiteFileBody),
   siteValues: Type.Optional(SiteValuesBody),
@@ -121,6 +129,17 @@ export function registerIndexerRoutes(app: FastifyInstance, deps: IndexerDeps): 
     if (!auth) return;
     try {
       return { indexer: await deps.service.get(idOf(request)) };
+    } catch (err) {
+      return reply.code(statusOf(err)).send({ error: (err as Error).message });
+    }
+  });
+
+  // Requests, outcomes and the next search of recent titles for one indexer.
+  app.get("/api/v1/indexers/:id/activity", async (request: any, reply: any) => {
+    const auth = await deps.requireAdmin(request, reply);
+    if (!auth) return;
+    try {
+      return await deps.service.activity(idOf(request));
     } catch (err) {
       return reply.code(statusOf(err)).send({ error: (err as Error).message });
     }

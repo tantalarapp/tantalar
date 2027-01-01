@@ -67,7 +67,7 @@
   }
 }
 
-/* Open state looks pressed, like the shared Disclosure toggle. */
+/* Open state looks pressed. */
 .tantalar-download-usage__toggle.mantine-Button-root[data-open] {
   border-color: color-mix(in srgb, var(--tantalar-color-text-dimmed, #a3a8b3) 55%, var(--tantalar-color-border, #2d3039));
   background: color-mix(in srgb, var(--tantalar-color-text, #f2f4ee) 9%, var(--tantalar-color-surface-raised, #1f222b));

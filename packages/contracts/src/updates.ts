@@ -11,6 +11,14 @@ export type InstallKind = (typeof INSTALL_KINDS)[number];
 export interface ReleaseNotes {
   readonly version: string;
   readonly label: string;
+  /** The short list: what a person notices first. */
+  readonly changes: readonly string[];
+  /** The full changelog, in groups. A version before this list existed has none. */
+  readonly details?: readonly ReleaseNotesGroup[];
+}
+
+export interface ReleaseNotesGroup {
+  readonly group: string;
   readonly changes: readonly string[];
 }
 

@@ -76,7 +76,7 @@ describe("saved API keys", () => {
     expect(active).toHaveLength(2);
     expect(active.find((row) => row.startsWith("Dashboard"))).toMatch(/Active.*Expires.*Read: Downloads · Write: Downloads queue\.read, queue\.write/);
     expect(active.find((row) => row.startsWith("Phone"))).toMatch(/Expires soon.*Read: Activity events\.read/);
-    click("Show 2 revoked or expired keys");
+    click("2 revoked or expired keys");
     const past = screen.getByRole("list", { name: "Revoked or expired API keys" });
     expect(past.textContent).toMatch(/Old scriptExpired/);
     expect(past.textContent).toMatch(/Lost laptopRevoked/);
@@ -96,7 +96,7 @@ describe("saved API keys", () => {
 
     click("Revoke Phone");
     fireEvent.click(await screen.findByRole("button", { name: "Revoke key" }));
-    expect(await screen.findByRole("button", { name: "Show 1 revoked or expired key" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "1 revoked or expired key" })).toBeTruthy();
     expect(sent("DELETE").map((call) => call.path)).toEqual(["/api/v1/api-keys/Phone"]);
     await waitFor(() => expect(document.activeElement?.className).toBe("tantalar-keys"));
   });
@@ -121,7 +121,7 @@ describe("saved API keys", () => {
     await show();
     click("Revoke Phone");
     fireEvent.click(await screen.findByRole("button", { name: "Revoke key" }));
-    expect(await screen.findByRole("button", { name: "Show 1 revoked or expired key" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "1 revoked or expired key" })).toBeTruthy();
   });
 });
 
@@ -181,7 +181,7 @@ describe("rotation of an API key", () => {
     revokeOnServer("Phone");
     click("Create replacement");
     await waitFor(() => expect(sent("GET").length).toBeGreaterThan(1));
-    await screen.findByRole("button", { name: "Show 1 revoked or expired key" });
+    await screen.findByRole("button", { name: "1 revoked or expired key" });
     expect(sent("POST")).toHaveLength(0);
   });
 
@@ -204,7 +204,7 @@ describe("rotation of an API key", () => {
     revokeOnServer("Phone");
     click("Revoke Tablet");
     fireEvent.click(await screen.findByRole("button", { name: "Revoke key" }));
-    await screen.findByRole("button", { name: "Show 1 revoked or expired key" });
+    await screen.findByRole("button", { name: "1 revoked or expired key" });
     expect(screen.getByTestId("replacement-secret")).toBeTruthy();
 
     intercept = (method) => method === "GET" ? json({ error: "list unavailable" }, 500) : undefined;

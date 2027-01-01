@@ -1,13 +1,13 @@
 {
   "docs": {
     "repository": "tantalarapp/tantalar-docs",
-    "commit": "0153d1c293e22db4b5cb613047707563081cfd46"
+    "commit": "05920ec020d9762b5e492af0783b4d01c85893b9"
   },
   "review": {
-    "version": "0.1.1-alpha.20261231.1693",
-    "docsCommit": "0153d1c293e22db4b5cb613047707563081cfd46",
-    "appSurface": "sha256:94f5d864457f32d3edc195be88e0220933ea92cde355c647b3b3c64058ef515f",
-    "reason": "The guides still describe testing saved connections and choosing episodes correctly. Test results now appear beside each action and the season menu uses less space.",
-    "features": "unchanged: The catalogue already covers season selection, connection tests and flow runs. This release improves their layout and feedback."
+    "version": "0.1.1-alpha.20270101.1850",
+    "docsCommit": "05920ec020d9762b5e492af0783b4d01c85893b9",
+    "appSurface": "sha256:98f82ee1c8a39ea3506980f021d1659d41cdb417a1d47fc419e64265ae810379",
+    "reason": "Updated guides for queue moves, upload checks, account limits, missing titles, and search scheduling.",
+    "features": "updated: Queue reordering, new upload checks and optional indexer account limits."
   }
 }

@@ -244,7 +244,7 @@ const plugin: PluginDefinition = definePlugin({
               throw error;
             }
           }
-          await emitFn?.(EventTypes.MovieAdded, { movieId: id, title, monitored });
+          await emitFn?.(EventTypes.MovieAdded, { movieId: id, title, monitored, ...(payload.source === "library-scan" ? { source: payload.source } : {}) });
           if (payload.createOnly !== true) await persist(false, changed);
           return { movieId: id, created: true, ...(again ? { returned: true } : {}) };
         }

@@ -181,7 +181,7 @@ describe("API keys", () => {
     expect(row.textContent).toContain("events.read, queue.read, queue.write, future.scope");
     expect(screen.queryByRole("button", { name: "Revoke Gone" })).toBeNull();
     expect(screen.queryByRole("list", { name: "Revoked or expired API keys" })).toBeNull();
-    fireEvent.click(button("Show 2 revoked or expired keys"));
+    fireEvent.click(button("2 revoked or expired keys"));
     expect(screen.getByText("Old").closest("li")!.textContent).toContain("Expired");
     expect(screen.getByRole("list", { name: "Revoked or expired API keys" }).textContent).toContain("Gone");
   });

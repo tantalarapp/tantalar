@@ -9,6 +9,7 @@ import { serverNow } from "../server-clock";
 import { formatBytes } from "../format-bytes";
 import { STORAGE_STATUS_LABEL, StorageIssues, storageSummary, useStorageCheck, type StorageCheckView } from "../components/DatabaseStorage";
 import { SupportBundle } from "../components/SupportBundle";
+import { Disclosure } from "../components/Disclosure";
 import { StatusIndicator, StatusMark, type StatusTone } from "../components/StatusIndicator";
 import type { ControlArea, ControlChild } from "./ControlSurface";
 import { issueHref } from "./control-routes";
@@ -1086,42 +1087,28 @@ function DatabaseStorageRow({ view, check }: { view: StorageCheckView; check: ()
   );
 }
 
-/** Technical identity of a plugin, shown on request with a labelled button. */
+/** Technical identity of a plugin, shown on request. */
 function ExtensionDetail({ plugin }: { plugin: DiagnosticsReport["plugins"][number] }) {
-  const [open, setOpen] = useState(false);
-  const regionId = useId();
   const name = humanize(plugin.id);
   return (
     <div className="health-extension-detail">
       <span>{plugin.restarts} restart{plugin.restarts === 1 ? "" : "s"}</span>
-      <button type="button" className="health-reveal" aria-expanded={open} aria-controls={regionId}
-        aria-label={`${open ? "Hide" : "Show"} technical details for ${name}`} onClick={() => setOpen((value) => !value)}>
-        {open ? "Hide technical details" : "Show technical details"}
-      </button>
-      {open ? (
-        <dl className="health-extension-detail__facts" id={regionId}>
+      <Disclosure label="Technical details" ariaLabel={`Technical details for ${name}`}>
+        <dl className="health-extension-detail__facts">
           <div><dt>ID</dt><dd><code>{plugin.id}</code></dd></div>
           <div><dt>Version</dt><dd>{plugin.version}</dd></div>
           <div><dt>Provides</dt><dd>{plugin.provides.join(", ") || "No declared capabilities"}</dd></div>
         </dl>
-      ) : null}
+      </Disclosure>
     </div>
   );
 }
 
 function AdvancedDiagnostics({ report }: { report: DiagnosticsReport }) {
-  const [open, setOpen] = useState(false);
-  const regionId = useId();
   return (
-    <section className="health-advanced" aria-labelledby="health-advanced-heading">
-      <header className="health-table-section__heading">
-        <Title order={3} id="health-advanced-heading">Advanced diagnostics</Title>
-        <button type="button" className="health-reveal" aria-expanded={open} aria-controls={regionId} onClick={() => setOpen((value) => !value)}>
-          {open ? "Hide advanced diagnostics" : "Show advanced diagnostics"}
-        </button>
-      </header>
-      {open ? (
-        <div className="health-table" role="table" aria-label="Advanced diagnostics" id={regionId}>
+    <section className="health-advanced" aria-label="Advanced diagnostics">
+      <Disclosure label="Advanced diagnostics" headingLevel={3}>
+        <div className="health-table" role="table" aria-label="Advanced diagnostics">
           <HealthTableHeader />
           <div role="rowgroup">
             <HealthRow label="Tantalar" value={report.versions.tantalar.label} />
@@ -1130,7 +1117,7 @@ function AdvancedDiagnostics({ report }: { report: DiagnosticsReport }) {
             <HealthRow label="Missing capabilities" value={report.missingCapabilities.length === 0 ? "None" : String(report.missingCapabilities.length)} detail={report.missingCapabilities.join(", ") || undefined} tone={report.missingCapabilities.length === 0 ? "healthy" : "blocked"} />
           </div>
         </div>
-      ) : null}
+      </Disclosure>
     </section>
   );
 }

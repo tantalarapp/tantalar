@@ -133,12 +133,12 @@ describe("Control MCP setup", () => {
     expect(screen.getByText("dev.tantalar.tool.health")).toBeTruthy();
     expect(screen.getByText("http://127.0.0.1:8642/")).toBeTruthy();
     expect(screen.queryByText(/stdio/i)).toBeNull();
-    expect(screen.getByRole("button", { name: "Show server settings" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("button", { name: "Server settings" }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByText(/Loopback addresses work only/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Show server settings" }));
-    fireEvent.click(screen.getByRole("button", { name: "Show advanced settings" }));
-    expect(screen.getByRole("button", { name: "Hide server settings" }).getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Server settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Advanced settings" }));
+    expect(screen.getByRole("button", { name: "Server settings" }).getAttribute("aria-expanded")).toBe("true");
 
     fireEvent.change(screen.getByLabelText("Bind address"), { target: { value: "127.0.0.1" } });
     fireEvent.change(screen.getByLabelText("Port"), { target: { value: "8650" } });
@@ -272,7 +272,7 @@ describe("Control MCP setup", () => {
     }));
 
     renderControl();
-    fireEvent.click(await screen.findByRole("button", { name: "Show connection permissions" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Connection permissions" }));
     fireEvent.click(screen.getByLabelText("library.read"));
     fireEvent.click(screen.getByLabelText("library.write"));
     expect(screen.getByText(/MCP write tools stay disabled until you enable the global mutation gate/)).toBeTruthy();

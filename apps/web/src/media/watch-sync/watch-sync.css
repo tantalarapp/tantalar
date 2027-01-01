@@ -70,25 +70,16 @@
 /* ---- What is shared ---------------------------------------------------------- */
 
 .tantalar-watch-sync__shared {
-  padding-top: calc(var(--tantalar-space-unit, 4px) * 4);
+  padding-top: calc(var(--tantalar-space-unit, 4px) * 2);
   border-top: 1px solid var(--tantalar-media-hairline);
   color: var(--tantalar-color-text-dimmed, #a3a8b3);
   font-size: calc(var(--tantalar-font-size-base, 15px) * 13 / 15);
 }
-.tantalar-watch-sync__shared summary {
-  width: fit-content;
-  color: var(--tantalar-color-text, #f2f4ee);
-  font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15);
-  font-weight: 500;
-  cursor: pointer;
-  border-radius: calc(var(--tantalar-radius-md, 8px) * 0.5);
-}
-.tantalar-watch-sync__shared summary:focus-visible { outline: 2px solid var(--tantalar-color-primary, #7c8cff); outline-offset: 2px; }
 .tantalar-watch-sync__shared ul {
   display: flex;
   flex-direction: column;
   gap: calc(var(--tantalar-space-unit, 4px) * 1.5);
-  margin: calc(var(--tantalar-space-unit, 4px) * 3) 0 0;
+  margin: 0;
   padding-left: calc(var(--tantalar-space-unit, 4px) * 4);
   line-height: 1.45;
 }

@@ -49,10 +49,11 @@ export function DiscoverResult({
   const headingId = `discover-${candidate.kind}-${candidate.provider}-${candidate.externalId}`.replace(/[^\w-]/g, "-");
   return (
     <article className="tantalar-discover-result" aria-labelledby={headingId}>
+      <div className="tantalar-artwork-flow">
       <button type="button" className="tantalar-discover-result__poster" onClick={onDetails} tabIndex={-1} aria-hidden="true">
         <MediaArtwork src={candidate.artworkUrl} title={candidate.title} />
       </button>
-      <div className="tantalar-discover-result__body">
+      <div className="tantalar-artwork-flow__copy tantalar-discover-result__body">
         <h3 id={headingId} className="tantalar-discover-result__title">
           <button type="button" onClick={onDetails} aria-label={`${candidate.title}: view details`}>{candidate.title}</button>
         </h3>
@@ -64,7 +65,8 @@ export function DiscoverResult({
             {managed?.qualityProfile ? <QualityTag value={managed.qualityProfile} role="target" /> : null}
           </div>
         ) : null}
-        {candidate.overview ? <p className="tantalar-discover-result__overview">{candidate.overview}</p> : null}
+        {candidate.overview ? <p className="tantalar-discover-result__overview" data-below>{candidate.overview}</p> : null}
+      </div>
       </div>
       {identitiesKnown ? (
         <div className="tantalar-discover-result__actions">

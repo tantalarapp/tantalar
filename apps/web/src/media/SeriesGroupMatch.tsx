@@ -16,6 +16,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Anchor, Button, Group, Loader, Stack, Text } from "@mantine/core";
 import { api, type LibraryItem, type SeriesGroupFile, type SeriesGroupOutcome, type SeriesGroupResult } from "../api";
+import { Disclosure } from "../components/Disclosure";
 import { matchingHref } from "../shell/control-routes";
 import { IdentifyFileForm } from "../shell/IdentifyFile";
 import { failureMessage, latestFor, matchingLabel, outcomeSummary, useSeriesMatches, useStartSeriesMatch, type SeriesMatchState } from "./series-match";
@@ -103,15 +104,14 @@ export function SeriesGroupScope({ fileId, query, onDone, unmatchedOnly = false,
       {numbered < list.length ? <div><dt>Not changed</dt><dd>{files(list.length - numbered)} with no single episode number</dd></div> : null}
       <div><dt>Folder</dt><dd translate="no">{scopeLocation(list)}</dd></div>
     </dl>
-    <details className="tantalar-series-scope__files">
-      <summary>Show the {files(list.length)}</summary>
+    <Disclosure label="File list" className="tantalar-series-scope__files">
       <ul>
         {list.map(file => <li key={file.fileId}>
           <span className="tantalar-series-scope__name" translate="no">{file.fileName}</span>
           <span className="tantalar-series-scope__episode">{file.episodeKey ?? (file.multiEpisode ? "Several episodes" : "No episode number")}</span>
         </li>)}
       </ul>
-    </details>
+    </Disclosure>
     {blocked ? <Text size="sm" role="alert" c="var(--tantalar-color-warning)">{blocked}</Text> : <IdentifyFileForm key={fileId}
       target={{ fileId, kind: "series", query, episode: "" }}
       onError={setError}

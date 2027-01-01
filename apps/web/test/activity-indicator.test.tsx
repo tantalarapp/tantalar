@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ActivityIndicator, MediaActivityIndicator, ageLabel, elapsedLabel, playbackDetail, quickCancelPrompted, scanDetail, summarizeActivity } from "../src/shell/ActivityIndicator";
+import { ActivityIndicator, MediaActivityIndicator, ageLabel, downloadKind, elapsedLabel, jobRow, playbackDetail, playbackKind, quickCancelPrompted, scanDetail, summarizeActivity } from "../src/shell/ActivityIndicator";
 import { CollectionUserContext } from "../src/admin/DenseGrid";
 import { NotificationProvider, show } from "../src/notifications";
 import { api, type DownloadJob, type JobRun, type ViewerPlaybackSession } from "../src/api";
@@ -124,12 +124,12 @@ it("opens live details with links, and hides links and file paths in Setup", asy
   await user.click(trigger);
   const panel = await findPanel();
   expect(panel.textContent).toContain("Running now");
-  expect(panel.textContent).toContain("Scanning Films");
+  expect(panel.textContent).toContain("Scanning library Films");
   expect(panel.textContent).toContain("Running for");
   expect(panel.textContent).toContain("Arrival");
   expect(panel.textContent).toContain("42% · 3.4 GB of 8.0 GB");
   expect(panel.textContent).not.toContain("/downloads");
-  expect((await screen.findByRole("link", { name: /Scanning Films/, hidden: true })).getAttribute("href")).toBe("#/admin/media/libraries");
+  expect((await screen.findByRole("link", { name: /Scanning library Films/, hidden: true })).getAttribute("href")).toBe("#/admin/media/libraries");
   expect((await screen.findByRole("link", { name: /Arrival/, hidden: true })).getAttribute("href")).toBe("#/admin/acquisition/downloads");
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog", { hidden: true })).toBeNull());
@@ -286,15 +286,86 @@ it("remembers the first quick cancel per account and writes message ages", () =>
   expect(ageLabel("2026-12-13T09:00:00Z", NOW)).toBe("3 h ago");
 });
 
+it("gives each kind of work an accurate label, and unknown work a general one", () => {
+  const job = (jobKey: string, name = "Job name", scope = "Films") => { const row = jobRow({ jobKey, name, scope }); return [row.kind.label, row.title, row.scope]; };
+  expect(job("core.library.lib1::scan")).toEqual(["Scanning library", "Films", null]);
+  expect(job("core.library.lib1::rename")).toEqual(["Renaming files", "Films", null]);
+  expect(job("core.library.lib1::auto-rename")).toEqual(["Renaming files", "Films", null]);
+  expect(job("core.library.lib1::recycle-cleanup")).toEqual(["Cleaning recycle bin", "Films", null]);
+  expect(job("core.library.lib1::metadata-refresh")).toEqual(["Refreshing metadata", "Films", null]);
+  expect(job("core::wanted-search")).toEqual(["Searching", "Missing media", "Films"]);
+  expect(job("core::release-feed")).toEqual(["Checking", "New uploads", "Films"]);
+  expect(job("core::upgrade-search")).toEqual(["Searching", "Quality upgrades", "Films"]);
+  expect(job("core::film-lists-sync")).toEqual(["Syncing", "Film lists", "Films"]);
+  expect(job("core::update-check")).toEqual(["Checking for updates", "Tantalar", "Films"]);
+  expect(job("core::backup")).toEqual(["Backing up", "Configuration", "Films"]);
+  expect(job("dev.tantalar.plugin.flows::flow-1", "Flow: Tidy up")).toEqual(["Running flow", "Tidy up", null]);
+  expect(job("core.library.lib1::new-work")).toEqual(["Running job", "Job name", "Films"]);
+  expect(job("dev.example.plugin::sweep")).toEqual(["Running job", "Job name", "Films"]);
+
+  expect(["playing", "transcoding", "waiting", "paused", "buffering"].map(state => playbackKind(state).label))
+    .toEqual(["Playing", "Playing", "Starting playback", "Paused", "Playback"]);
+  const phase = (value: string) => downloadKind({ activity: { phase: value as "verifying", elapsedMs: 0 } }).label;
+  expect(["verifying", "repairing", "extracting", "waiting", "joining"].map(phase)).toEqual(["Verifying", "Repairing", "Extracting", "Waiting", "Processing download"]);
+  expect(downloadKind({}).label).toBe("Downloading");
+});
+
+it("labels mixed work once per row, colours playback and downloads, and shows a bar only for known progress", async () => {
+  vi.mocked(api.activePlayback).mockResolvedValue({ sessions: [{ sessionId: "s1", fileId: "f1", title: "Heat", viewer: "Ari", client: "Den TV",
+    state: "playing", mode: "direct", positionMs: 30_000, durationMs: 120_000 }] } as unknown as Awaited<ReturnType<typeof api.activePlayback>>);
+  vi.mocked(api.catalogRematch).mockResolvedValue({ state: "running", total: 20, checked: 5, matched: 1, errors: 0 });
+  vi.spyOn(api, "libraryScans").mockResolvedValue({ scans: [] });
+  vi.spyOn(api, "jobRuns").mockResolvedValue({ runs: [run({}),
+    run({ id: "r2", jobKey: "core.library.lib1::rename", name: "Rename files", progress: { done: 3, total: 12 } }),
+    run({ id: "r3", jobKey: "core::wanted-search", name: "Missing media search", scope: "Monitored movies and episodes" })], total: 3 });
+  vi.spyOn(api, "activeDownloads").mockResolvedValue({ total: 3, jobs: [download({}),
+    download({ jobId: "d2", title: "Repair.One", activity: { phase: "repairing", elapsedMs: 5_000, percent: 12 } }),
+    download({ jobId: "d3", title: "Extract.One", activity: { phase: "extracting", elapsedMs: 5_000 } })],
+    imports: { total: 2, failed: 0, jobs: [
+      { jobId: "i1", title: "Import.One", status: "importing", importProgress: { phase: "verifying", bytes: 1, totalBytes: 2, bytesPerSecond: 0 } },
+      { jobId: "i2", title: "Import.Two", status: "awaiting_import" }] } });
+  preferences();
+  mount(true, "u1", true);
+  await waitFor(() => expect(api.uiPreferences).toHaveBeenCalled());
+  vi.spyOn(api, "saveNotification").mockResolvedValue({ saved: true });
+  await act(async () => { await Promise.resolve(); });
+  act(() => { show({ key: "bad", severity: "error", title: "Plugin failed" }); });
+  await userEvent.setup().click(await screen.findByRole("button", { name: /Activity: 10 running/ }));
+  const panel = await findPanel();
+  const rows = [...panel.querySelectorAll<HTMLElement>(".tantalar-activity__item")].map(row => [
+    row.querySelector(".tantalar-activity__kind")!.textContent, row.querySelector(".tantalar-activity__row-title")!.textContent,
+    row.dataset.tone ?? null, row.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow") ?? null,
+  ]);
+  expect(rows).toEqual([
+    ["Playing", "Heat", "playback", "25"],
+    ["Automatic matching", "Unmatched files", null, "25"],
+    ["Scanning library", "Films", null, null],
+    ["Renaming files", "Films", null, "25"],
+    ["Searching", "Missing media", null, null],
+    ["Importing", "Import.One", null, "50"],
+    ["Waiting to import", "Import.Two", null, null],
+    ["Downloading", "Arrival.2160p", "download", "42"],
+    ["Repairing", "Repair.One", "download", "12"],
+    ["Extracting", "Extract.One", "download", null],
+  ]);
+  expect(panel.querySelectorAll(".tantalar-activity__kind svg[aria-hidden='true']")).toHaveLength(10);
+  expect(panel.textContent!.match(/Playing/g)).toHaveLength(1);
+  expect(panel.textContent).toContain("3 of 12");
+  expect(screen.getAllByRole("button", { name: /^Cancel download/, hidden: true })).toHaveLength(3);
+  // A message keeps its own severity and takes no activity colour.
+  const message = panel.querySelector<HTMLElement>(".tantalar-activity__message")!;
+  expect([message.dataset.severity, message.dataset.tone]).toEqual(["error", undefined]);
+});
+
 const session = (over: Partial<ViewerPlaybackSession>): ViewerPlaybackSession => ({
   sessionId: "s1", fileId: "f/1", title: "Arrival", mode: "direct", state: "playing",
   positionMs: 754_000, durationMs: 6_960_000, startedAt: "2026-12-13T11:40:00Z", ...over,
 });
 
 it("words playback from the player's reported position", () => {
-  expect(playbackDetail(session({}))).toEqual({ text: "Playing · 12:34 of 1:56:00", percent: expect.closeTo(10.83, 1) });
+  expect(playbackDetail(session({}))).toEqual({ text: "12:34 of 1:56:00", percent: expect.closeTo(10.83, 1) });
   expect(playbackDetail(session({ state: "transcoding", mode: "hls" })).text).toBe("Converting · 12:34 of 1:56:00");
-  expect(playbackDetail(session({ state: "waiting", durationMs: 0 }))).toEqual({ text: "Starting", percent: null });
+  expect(playbackDetail(session({ state: "waiting", durationMs: 0 }))).toEqual({ text: "", percent: null });
 });
 
 it("shows the viewer's playback sessions as Media jobs and never asks for Control activity", async () => {
@@ -309,7 +380,7 @@ it("shows the viewer's playback sessions as Media jobs and never asks for Contro
   const trigger = await screen.findByRole("button", { name: "Activity: 2 running. Show details" });
   await user.click(trigger);
   const panel = await findPanel();
-  expect(panel.textContent).toContain("Playing · 12:34 of 1:56:00");
+  expect(panel.textContent).toContain("Playing Arrival 12:34 of 1:56:00");
   expect(panel.textContent).toContain("Converting");
   expect((await screen.findByRole("link", { name: /Arrival/, hidden: true })).getAttribute("href")).toBe("#/title/f%2F1");
   expect((await screen.findByRole("link", { name: "View all notifications", hidden: true })).getAttribute("href")).toBe("#/preferences");
@@ -337,8 +408,8 @@ it("says nothing is playing when the viewer has no session", async () => {
 it("names the engine phase of a download instead of bytes and an estimate", async () => {
   const { downloadDetail } = await import("../src/shell/ActivityIndicator");
   const job = { jobId: "elf", title: "Elf Me", progressPercent: 96, receivedBytes: 960, sizeBytes: 1000, etaAt: null };
-  expect(downloadDetail({ ...job, activity: { phase: "repairing", step: "scanning", elapsedMs: 125_000, percent: 12.9 } })).toBe("Repairing · 12% · 2 min elapsed");
-  expect(downloadDetail({ ...job, activity: { phase: "verifying", elapsedMs: 5_000 } })).toBe("Verifying · 5 s elapsed");
+  expect(downloadDetail({ ...job, activity: { phase: "repairing", step: "scanning", elapsedMs: 125_000, percent: 12.9 } })).toBe("12% · 2 min elapsed");
+  expect(downloadDetail({ ...job, activity: { phase: "verifying", elapsedMs: 5_000 } })).toBe("5 s elapsed");
   expect(downloadDetail({ ...job, progressPercent: 0, receivedBytes: 0, articles: { checked: 4900, total: 5200, missing: 4900 } }))
     .toBe("0% · 0 B of 1000 B · 4,900 / 5,200 checked, 4,900 missing");
 });
@@ -355,7 +426,7 @@ it("lists a running series match in Media and counts it as running work", async 
     <MediaActivityIndicator />
   </CollectionUserContext.Provider></QueryClientProvider></MantineProvider>);
   await user.click(await screen.findByRole("button", { name: "Activity: 1 running. Show details" }));
-  const row = await screen.findByRole("link", { name: /Matching 150 files to House/ });
+  const row = await screen.findByRole("link", { name: /^Matching House 150 files/ });
   expect(row.getAttribute("href")).toBe("#/title/house-1");
   expect(row.textContent).toContain("Started just now");
   await act(async () => { finish({}); });
@@ -405,10 +476,10 @@ it("shows a running system update as active work in Control Activity with percen
   expect(trigger.hasAttribute("data-idle")).toBe(false);
   await user.click(trigger);
   const panel = await findPanel();
-  expect(panel.textContent).toContain("Updating to 0.1.1 Alpha");
+  expect(panel.textContent).toContain("Updating Tantalar 0.1.1 Alpha");
   expect(panel.textContent).toContain("Downloading image · 45%");
   expect(panel.textContent).toContain("4 of 8 layers");
-  const link = await screen.findByRole("link", { name: /Updating to 0\.1\.1 Alpha/, hidden: true });
+  const link = await screen.findByRole("link", { name: /Updating Tantalar 0\.1\.1 Alpha/, hidden: true });
   expect(link.getAttribute("href")).toBe("#/admin/system/updates");
 });
 

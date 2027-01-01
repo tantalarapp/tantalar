@@ -334,7 +334,7 @@ describe("FileManagementPanel rename", () => {
       return { path: `/media/movies/${relativePath}`, relativePath, scheme: "default", kind: String(input.kind) };
     });
     mount({ tab: "rename", initialLibraryId: "tv" });
-    fireEvent.click(await screen.findByRole("button", { name: "Show naming schemes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Naming schemes" }));
     const list = await screen.findByRole("list", { name: "Saved schemes" });
     await waitFor(() => expect(list.textContent).toContain("The Long Way/Season 01/The Long Way S01E02.mkv"));
     expect(list.textContent).not.toContain("/media/movies");
@@ -344,7 +344,7 @@ describe("FileManagementPanel rename", () => {
     mock.previewNaming.mockRejectedValue(new Error("Service offline"));
     mock.saveNamingScheme.mockResolvedValue({ set: "custom" });
     mount({ tab: "rename", initialLibraryId: "movies" });
-    fireEvent.click(await screen.findByRole("button", { name: "Show naming schemes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Naming schemes" }));
     fireEvent.change(screen.getByLabelText("Scheme name"), { target: { value: "custom" } });
     fireEvent.change(screen.getByLabelText("Episode template"), { target: { value: "{series} S{season}E{episode}" } });
     fireEvent.change(screen.getByLabelText("Movie template"), { target: { value: "{title}" } });
@@ -356,7 +356,7 @@ describe("FileManagementPanel rename", () => {
   it("blocks an invalid scheme and saves a valid one", async () => {
     mock.saveNamingScheme.mockResolvedValue({ set: "plex" });
     mount({ tab: "rename", initialLibraryId: "movies" });
-    fireEvent.click(await screen.findByRole("button", { name: "Show naming schemes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Naming schemes" }));
     fireEvent.change(screen.getByLabelText("Scheme name"), { target: { value: "plex" } });
     fireEvent.change(screen.getByLabelText("Episode template"), { target: { value: "{show}/x" } });
     fireEvent.change(screen.getByLabelText("Movie template"), { target: { value: "{title} ({year})" } });

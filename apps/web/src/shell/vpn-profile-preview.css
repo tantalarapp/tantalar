@@ -64,16 +64,6 @@
   font-size: 0.875rem;
 }
 
-.tantalar-vpn-preview__saved {
-  display: grid;
-  justify-items: start;
-  gap: calc(var(--tantalar-space-unit, 4px) * 3);
-}
-
-.tantalar-vpn-preview__saved-body {
-  justify-self: stretch;
-}
-
 @media (max-width: 30rem) {
   .tantalar-vpn-preview {
     padding: calc(var(--tantalar-space-unit, 4px) * 3);

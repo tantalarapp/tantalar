@@ -187,6 +187,10 @@
 .mantine-Button-root.tantalar-confirm__danger:not(:disabled) {
   --button-color: var(--mantine-color-white) !important;
 }
+/* The answer to a question is as easy to tap as the action that asked it. */
+@media (max-width: 47.99em), (pointer: coarse) {
+  .mantine-Modal-content:has(.tantalar-confirm__title) .mantine-Button-root:not(.tantalar-explorer__layout) { min-height: 2.75rem; }
+}
 
 /* Provider lists with nothing added: one line and the add action, centred
    in the space the list will use. Inside a settings panel it drops its own

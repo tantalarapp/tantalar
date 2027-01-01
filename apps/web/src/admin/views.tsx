@@ -1,5 +1,5 @@
 import { ffmpegAdvice } from "../ffmpeg-status";
-import { CodecTag, codecFilter, releaseCodec } from "../components/CodecTag";
+import { codecColumn, codecFilter, releaseCodec } from "../components/CodecTag";
 import { RemuxTag, remuxFilter } from "../components/RemuxTag";
 import { QualityTag } from "../components/QualityTag";
 import { VersionBadge } from "../components/VersionBadge";
@@ -31,6 +31,7 @@ import {
   TextInput,
   Title,
   Tooltip,
+  VisuallyHidden,
 } from "@mantine/core";
 import { IconChevronDown, IconPauseFill, IconPlayFill } from "symbols-react";
 import { api, type ApiError, type DownloadJob, type ClientDevice, type ClientListenerStatus, type ClientProtocol, type ClientRemoteStatus, type TrajectoryEvent, type WantedLedgerItem } from "../api";
@@ -58,6 +59,7 @@ import { PageActions } from "../components/PageActions";
 import { RecordBar } from "../components/RecordBar";
 import { bulkSummary, nameRows, plural, runBulk } from "./bulk-actions";
 import { autoSearchMiss, deleteAndSearchAgain, replaceScope, type ReplaceSearchTarget } from "./queue-replace";
+import { QUEUE_HELP_ID, QUEUE_SORT, QueueOrderContext, QueuePlaceCell, queueValue, useQueueOrder } from "./QueueOrder";
 import "./queue-actions.css";
 
 // ---- Shared state wrappers -------------------------------------------------
@@ -103,14 +105,12 @@ function useAdminQuery<T>(key: readonly unknown[], fn: () => Promise<T>) {
 function DownloadTitle({ item }: { item: DownloadJob | WantedLedgerItem }) {
   const { media } = item;
   const facts = media ? [media.year, stateLabel(media.kind), media.episode] : "kind" in item ? [stateLabel(item.kind)] : [];
-  // A wanted title has no release yet, so only a download can name a codec.
-  const codec = "jobId" in item ? releaseCodec(item) : undefined;
   const remux = "jobId" in item && item.bluRayRemux === true;
   return <div className="tantalar-download-title">
     <Text size="sm" fw={600}>{media?.title ?? item.title}</Text>
     <VersionBadge {...item} />
     {media?.quality && <QualityTag value={media.quality} />}
-    {facts.length > 0 || codec || remux ? <Text size="xs" c="dimmed">{facts.filter(Boolean).join(" · ")}{codec ? <> <CodecTag value={codec} /></> : null}{remux ? <> <RemuxTag value /></> : null}</Text> : null}
+    {facts.length > 0 || remux ? <Text size="xs" c="dimmed">{facts.filter(Boolean).join(" · ")}{remux ? <> <RemuxTag value /></> : null}</Text> : null}
   </div>;
 }
 
@@ -237,6 +237,8 @@ function QueueActionsCell({ row }: CellContext<DownloadJob, unknown>) {
   );
 }
 
+const NO_JOBS: readonly DownloadJob[] = [];
+
 export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearchReleases }: {
   adminId: string | null;
   /** Show only this download, also when it is in the history. */
@@ -353,10 +355,21 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
     }
   };
 
+  // Rows of another sort can stay on the screen until the new ones arrive.
+  const queueSorted = queueQuery.sort !== QUEUE_SORT || q.isPlaceholderData ? null : queueQuery.desc ? "desc" : "asc";
+  const queueOrder = useQueueOrder({
+    jobs: q.data?.jobs ?? NO_JOBS,
+    sorted: queueSorted,
+    root: queueRef,
+    send: api.moveQueued,
+    refresh: () => qc.invalidateQueries({ queryKey: ["admin", "queue"] }),
+    report: error => setNote(error, "error"),
+  });
+  const { jobs } = queueOrder;
+
   if (q.isPending) return <LoadState />;
   if (q.isError) return <ErrorState message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
 
-  const jobs = q.data.jobs;
   const selectedJobs = jobs.filter(job => selected.has(job.jobId) && queueSelectable(job));
   const runQueueBulk = async (action: QueueBulkAction, targets: readonly DownloadJob[]) => {
     const spec = QUEUE_ACTIONS.find(item => item.action === action)!;
@@ -376,27 +389,28 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
     void qc.invalidateQueries({ queryKey: ["admin", "queue"] });
   };
   const columns: ReadonlyArray<ColumnDef<DownloadJob, unknown>> = [
-    // With the selection and leading pause columns the defaults sum to 1229 px, inside the 1236 px table width
+    // With the selection and leading pause columns the defaults sum to 1235 px with comfortable spacing, inside the 1236 px table width
     // at 1540 px with the sidebar open, so all row actions fit on one line. Widths keep each header and the "Downloading" badge whole.
-    { id: "title", header: "Title", size: 188, accessorFn: r => r.media?.title ?? r.title, cell: ({ row }) => <DownloadTitle item={row.original} /> },
+    { id: QUEUE_SORT, size: 82, header: "Queue", accessorFn: queueValue, cell: QueuePlaceCell, meta: { compact: true, compactLabel: "Queue", sortLabel: "Queue order", sortNames: { asc: "First to start", desc: "Last to start" } } },
+    { id: "title", header: "Title", size: 172, meta: { lead: true }, accessorFn: r => r.media?.title ?? r.title, cell: ({ row }) => <DownloadTitle item={row.original} /> },
+    { ...codecColumn<DownloadJob>(releaseCodec), size: 72 },
     // An active stage replaces "Downloading" in the label only; state and row actions stay the provider's.
     { id: "state", size: 103, header: "Status", accessorFn: r => r.spaceWait ? "waiting" : activityStatus(r) ?? r.status ?? r.state, meta: { compact: true }, cell: ({ row }) => stateLabel(row.original.spaceWait ? "waiting" : activityStatus(row.original) ?? row.original.status ?? row.original.state) },
-    { id: "source", header: "Engine", size: 72, accessorFn: r => r.source, cell: ({ row }) => stateLabel(row.original.source), meta: { secondary: true } },
-    { id: "progressPercent", header: "Progress", size: 126, accessorKey: "progressPercent", meta: { dataType: "number", compact: true }, cell: ({ row }) => <DownloadProgress job={row.original} bytesPerSecond={q.data.rates[row.original.jobId] ?? null} /> },
-    { id: "release", header: "Release", size: 84, accessorFn: r => r.media && r.media.title !== r.title ? r.title : "", meta: { secondary: true } },
-    { id: "priority", size: 68, header: "Priority", accessorKey: "priority", meta: { dataType: "number", secondary: true } },
-    { id: "retryCount", size: 66, header: "Retries", accessorKey: "retryCount", meta: { dataType: "number", secondary: true } },
+    { id: "source", header: "Engine", size: 68, accessorFn: r => r.source, cell: ({ row }) => stateLabel(row.original.source), meta: { secondary: true } },
+    { id: "progressPercent", header: "Progress", size: 110, accessorKey: "progressPercent", meta: { dataType: "number", compact: true }, cell: ({ row }) => <DownloadProgress job={row.original} bytesPerSecond={q.data.rates[row.original.jobId] ?? null} /> },
+    { id: "release", header: "Release", size: 74, accessorFn: r => r.media && r.media.title !== r.title ? r.title : "", meta: { secondary: true } },
+    { id: "retryCount", size: 70, header: "Retries", accessorKey: "retryCount", meta: { dataType: "number", secondary: true } },
     {
       id: "failure",
       header: "Detail",
       meta: { compact: true },
       accessorFn: (r) => r.failureReason ?? r.spaceWait ?? r.notImported ?? availabilityNote(r) ?? "",
-      size: 92,
+      size: 86,
       cell: ({ row }) => <DownloadFailure reason={row.original.failureReason} spaceWait={row.original.spaceWait ?? row.original.notImported ?? availabilityNote(row.original)} />,
     },
     {
-      id: "handoff", size: 118,
-      header: "Import handoff",
+      id: "handoff", size: 70,
+      header: "Import",
       meta: { secondary: true },
       accessorFn: (r) => r.importHandoffPath ?? "",
       cell: ({ row }) =>
@@ -409,7 +423,7 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
       header: "Actions",
       // Fits the fixed Search, Remove split button, and Retry slots on one line.
       // Touch layouts keep a wider gap between targets.
-      size: (onSearchReleases ? 224 : 160) + (narrow ? 12 : 0),
+      size: (onSearchReleases ? 232 : 168) + (narrow ? 12 : 0),
       enableSorting: false,
       cell: QueueActionsCell,
     },
@@ -488,11 +502,15 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
         </Stack>
       </ConfirmDialog>
       <QueueRowActionsContext.Provider value={{ act: (job, action) => void act(job, action), openReplace, onSearchReleases, narrow: Boolean(narrow) }}>
-      <div ref={queueRef}>
+      <QueueOrderContext.Provider value={{ sorted: queueSorted, step: queueOrder.step }}>
+      <VisuallyHidden id={QUEUE_HELP_ID}>Use the arrow keys to move this download. Press Enter for all moves.</VisuallyHidden>
+      <VisuallyHidden role="status">{queueOrder.announcement}</VisuallyHidden>
+      <div ref={queueRef} tabIndex={-1} className="tantalar-queue" onPointerDown={queueOrder.onPointerDown}>
       <DenseGrid
         key={show?.revision ?? 0}
         initialQuery={show ? { ...initialExplorerQuery, search: show.title } : undefined}
         testId="queue-grid"
+        rowKey={job => job.jobId}
         defaultView={narrow ? "list" : "details"}
         ariaLabel="Downloads"
         selection={{
@@ -521,6 +539,7 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
         emptyMessage={downloadId ? "This download is no longer on record." : showHistory ? "No downloads yet." : "The download queue is empty."}
       />
       </div>
+      </QueueOrderContext.Provider>
       </QueueRowActionsContext.Provider>
     </Stack>
   );
@@ -1277,7 +1296,6 @@ function remoteHttpsAddress(remote: ClientRemoteStatus): string | null {
 
 function ClientRemotePanel({ protocol, status, remote }: { protocol: ClientProtocol; status: ClientListenerStatus; remote: ClientRemoteStatus }) {
   const { name, article } = CLIENT_APPS[protocol];
-  const [helpOpen, setHelpOpen] = useState(false);
   const state = clientRemoteState(status, remote);
   const address = remoteHttpsAddress(remote);
   return (
@@ -1356,29 +1374,26 @@ function ClientRemotePanel({ protocol, status, remote }: { protocol: ClientProto
           </div>
         ) : null}
       </dl>
-      <div className="tantalar-settings-panel__foot">
-        <Button variant="default" size="compact-sm" aria-expanded={helpOpen} aria-controls={`${protocol}-remote-help`} onClick={() => setHelpOpen((open) => !open)}>
-          {helpOpen ? "Hide troubleshooting" : "Show troubleshooting"}
-        </Button>
-      </div>
-      <dl className="tantalar-settings-rows" id={`${protocol}-remote-help`} hidden={!helpOpen} aria-label="Remote playback troubleshooting">
-        <div className="tantalar-settings-row">
-          <dt>Listener off</dt>
-          <dd><p className="tantalar-settings-help">Set <code>{`${protocol}.enabled`}</code> in <code>tantalar.yaml</code> and restart Tantalar. The proxy forwards to port {status.port}.</p></dd>
-        </div>
-        <div className="tantalar-settings-row">
-          <dt>No proxy requests</dt>
-          <dd><p className="tantalar-settings-help">Check that the IP address in <code>remote.proxies</code> is the address that the proxy uses to reach Tantalar, and that the proxy sends the host name of the HTTPS address. Tantalar refuses other peers and host names.</p></dd>
-        </div>
-        <div className="tantalar-settings-row">
-          <dt>Certificate error</dt>
-          <dd><p className="tantalar-settings-help">The proxy owns the certificate. Check that it matches the host name of the HTTPS address and has not expired. With Tailscale, turn on HTTPS certificates for your tailnet. Do not change the app to HTTP.</p></dd>
-        </div>
-        <div className="tantalar-settings-row">
-          <dt>Network access denied</dt>
-          <dd><p className="tantalar-settings-help">Check that the device joined the private network and that its access rules allow the playback address. Change Tailscale grants in the Tailscale admin console. Tantalar never asks for a Tailscale key.</p></dd>
-        </div>
-      </dl>
+      <Disclosure label="Troubleshooting" className="tantalar-settings-panel__more">
+        <dl className="tantalar-settings-rows" aria-label="Remote playback troubleshooting">
+          <div className="tantalar-settings-row">
+            <dt>Listener off</dt>
+            <dd><p className="tantalar-settings-help">Set <code>{`${protocol}.enabled`}</code> in <code>tantalar.yaml</code> and restart Tantalar. The proxy forwards to port {status.port}.</p></dd>
+          </div>
+          <div className="tantalar-settings-row">
+            <dt>No proxy requests</dt>
+            <dd><p className="tantalar-settings-help">Check that the IP address in <code>remote.proxies</code> is the address that the proxy uses to reach Tantalar, and that the proxy sends the host name of the HTTPS address. Tantalar refuses other peers and host names.</p></dd>
+          </div>
+          <div className="tantalar-settings-row">
+            <dt>Certificate error</dt>
+            <dd><p className="tantalar-settings-help">The proxy owns the certificate. Check that it matches the host name of the HTTPS address and has not expired. With Tailscale, turn on HTTPS certificates for your tailnet. Do not change the app to HTTP.</p></dd>
+          </div>
+          <div className="tantalar-settings-row">
+            <dt>Network access denied</dt>
+            <dd><p className="tantalar-settings-help">Check that the device joined the private network and that its access rules allow the playback address. Change Tailscale grants in the Tailscale admin console. Tantalar never asks for a Tailscale key.</p></dd>
+          </div>
+        </dl>
+      </Disclosure>
     </section>
   );
 }
@@ -1476,7 +1491,6 @@ export function ClientAppsView({ protocol }: { readonly protocol: ClientProtocol
   const qc = useQueryClient();
   const q = useAdminQuery(["admin", protocol], () => api.clientListener(protocol));
   const [revoking, setRevoking] = useState<string | null>(null);
-  const [technicalOpen, setTechnicalOpen] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ClientDevice | null>(null);
   const [note, setNote, noteSeverity, noteRevision] = useActionFeedback();
 
@@ -1554,20 +1568,17 @@ export function ClientAppsView({ protocol }: { readonly protocol: ClientProtocol
             </div>
           ) : null}
         </dl>
-        <div className="tantalar-settings-panel__foot">
-          <Button variant="default" size="compact-sm" aria-expanded={technicalOpen} aria-controls={`${protocol}-technical-details`} onClick={() => setTechnicalOpen((open) => !open)}>
-            {technicalOpen ? "Hide technical details" : "View technical details"}
-          </Button>
-        </div>
-        <dl className="tantalar-settings-rows" id={`${protocol}-technical-details`} hidden={!technicalOpen}>
-          <div className="tantalar-settings-row"><dt>Server name</dt><dd>{status.serverName}</dd></div>
-          <div className="tantalar-settings-row"><dt>Reported version</dt><dd className="tantalar-settings-mono">{status.reportedVersion || "Not reported"}</dd></div>
-          <div className="tantalar-settings-row"><dt>Server ID</dt><dd className="tantalar-settings-mono">{status.serverId ?? "Created on first start"}</dd></div>
-          <div className="tantalar-settings-row"><dt>Listener</dt><dd>
-            <span className="tantalar-settings-mono">{urlHost(status.host || "0.0.0.0")}:{status.port}</span>
-            <p className="tantalar-settings-help">The <code>{protocol}</code> section in <code>tantalar.yaml</code> turns the listener on or off. Restart Tantalar after a change.</p>
-          </dd></div>
-        </dl>
+        <Disclosure label="Technical details" className="tantalar-settings-panel__more">
+          <dl className="tantalar-settings-rows">
+            <div className="tantalar-settings-row"><dt>Server name</dt><dd>{status.serverName}</dd></div>
+            <div className="tantalar-settings-row"><dt>Reported version</dt><dd className="tantalar-settings-mono">{status.reportedVersion || "Not reported"}</dd></div>
+            <div className="tantalar-settings-row"><dt>Server ID</dt><dd className="tantalar-settings-mono">{status.serverId ?? "Created on first start"}</dd></div>
+            <div className="tantalar-settings-row"><dt>Listener</dt><dd>
+              <span className="tantalar-settings-mono">{urlHost(status.host || "0.0.0.0")}:{status.port}</span>
+              <p className="tantalar-settings-help">The <code>{protocol}</code> section in <code>tantalar.yaml</code> turns the listener on or off. Restart Tantalar after a change.</p>
+            </dd></div>
+          </dl>
+        </Disclosure>
       </section>
 
       {status.remote ? <ClientRemotePanel protocol={protocol} status={status} remote={status.remote} /> : null}

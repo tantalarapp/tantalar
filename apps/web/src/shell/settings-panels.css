@@ -51,7 +51,16 @@
   gap: 4px 24px;
   margin: 0;
   padding: 12px 20px;
-  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+}
+
+/* A quiet fill on every second row, the same as in tables. No lines. */
+.tantalar-settings-row:nth-child(odd) {
+  background: var(--tantalar-row-stripe);
+}
+
+/* The fill follows the round corners inside the panel border. */
+.tantalar-settings-panel > .tantalar-settings-rows:last-child > .tantalar-settings-row:last-child {
+  border-radius: 0 0 calc(var(--tantalar-radius-md, 8px) - 1px) calc(var(--tantalar-radius-md, 8px) - 1px);
 }
 
 .tantalar-settings-row > dt {
@@ -86,6 +95,18 @@
   gap: 12px;
   padding: 16px 20px;
   border-top: 1px solid var(--tantalar-color-border, #2d3039);
+}
+
+/* An expandable row at the foot of a panel. The row and the facts under it reach both edges. */
+.tantalar-settings-panel__more {
+  gap: 0;
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+}
+
+.tantalar-settings-panel__more > .tantalar-disclosure__toggle {
+  min-height: 48px;
+  padding-inline: 20px;
+  outline-offset: -2px;
 }
 
 .tantalar-settings-panel__foot {
@@ -182,6 +203,7 @@
   .tantalar-settings-panel__head,
   .tantalar-settings-panel__body,
   .tantalar-settings-panel__foot,
+  .tantalar-settings-panel__more > .tantalar-disclosure__toggle,
   .tantalar-settings-toggle,
   .tantalar-settings-panel__lead {
     padding-inline: 16px;

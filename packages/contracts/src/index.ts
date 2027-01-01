@@ -81,6 +81,12 @@ export const CapabilityNames = {
    */
   Indexer: "dev.tantalar.capability.indexer",
   DownloadClient: "dev.tantalar.capability.download-client",
+  /**
+   * Core counts each request for a release file at its indexer (operations:
+   * begin, answered, paused). A download client reaches it through
+   * `ctx.releaseRequest` of the SDK, directly before it asks for the file.
+   */
+  ReleaseRequests: "dev.tantalar.capability.release-requests",
   ReleaseComparer: "dev.tantalar.capability.release-comparer",
   TrackerRules: "dev.tantalar.capability.tracker.rules",
   VpnBinding: "dev.tantalar.capability.vpn-binding",
@@ -767,6 +773,17 @@ export function isDownloadClientError(error: unknown, code: DownloadClientError[
   if (!error || typeof error !== "object") return false;
   const value = error as { code?: unknown; message?: unknown };
   return value.code === code || typeof value.message === "string" && value.message.startsWith(`${code}:`);
+}
+
+const GRAB_PAUSE = /^(?:blocked: )*(.*) No grabs before ((?:\+\d{2})?\d{4}-\d{2}-\d{2}T[\d:.]+Z)\.$/s;
+
+/** The text of an error for a release file that an indexer cannot give before `until` (ISO). Only the text crosses the plugin protocol. */
+export const grabPauseMessage = (cause: string, until: string): string => `${cause} No grabs before ${until}.`;
+
+/** The cause and the end of such a pause, or null for another error. */
+export function grabPauseOf(error: unknown): { cause: string; until: string } | null {
+  const found = GRAB_PAUSE.exec(String((error as { message?: unknown } | null | undefined)?.message ?? ""));
+  return found ? { cause: found[1]!, until: found[2]! } : null;
 }
 
 export function validateDownloadRequest(input: unknown): DownloadRequest {
@@ -1992,6 +2009,9 @@ export function renderMediaName(segment: string, values: Readonly<Record<string,
     .trim() || "unknown";
 }
 export * from "./activity.js";
+export * from "./title-history.js";
 export * from "./film-lists.js";
 export * from "./media-segments.js";
+export * from "./queue-order.js";
 export * from "./seek-previews.js";
+export * from "./documentation-link.js";

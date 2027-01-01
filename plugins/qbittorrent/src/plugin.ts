@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cacheReleaseSource, runPlugin, definePlugin, type PluginDefinition } from "@tantalar/plugin-sdk";
+import { cacheReleaseSource, runPlugin, definePlugin, type PluginContext, type PluginDefinition } from "@tantalar/plugin-sdk";
 import {
   PROTOCOL_VERSION,
   validateManifest,
@@ -197,6 +197,7 @@ interface TorrentRow {
 }
 
 let transport: QbitTransport | null = null;
+let releaseRequest: PluginContext["releaseRequest"];
 let emitFn: ((type: string, payload: Record<string, unknown>, opts?: { correlationId?: string }) => Promise<void>) | null =
   null;
 /** Tracks already-reported failure states per downloadId to avoid duplicate DownloadFailed events. */
@@ -304,7 +305,7 @@ async function retry(payload: Record<string, unknown>): Promise<DownloadStatus> 
 }
 
 /** Read the torrent file here: qBittorrent may not reach the indexer, and it gives no reason when a link fails. */
-async function torrentSource({ sourceUrl, publicOnly }: DownloadRequest): Promise<{ magnet: string } | { file: Uint8Array }> {
+async function torrentSource({ sourceUrl, publicOnly, trackerId }: DownloadRequest): Promise<{ magnet: string } | { file: Uint8Array }> {
   if (!/^https?:\/\//i.test(sourceUrl)) {
     // qBittorrent adds a torrent for each line, and gets each address itself.
     if (!/^magnet:\?/i.test(sourceUrl) || /[\r\n]/.test(sourceUrl)) throw new DownloadClientError("invalid_request", "This release has no magnet link or web address.");
@@ -313,7 +314,7 @@ async function torrentSource({ sourceUrl, publicOnly }: DownloadRequest): Promis
   }
   const directory = mkdtempSync(join(tmpdir(), "tantalar-qbittorrent-"));
   try {
-    const source = await cacheReleaseSource(sourceUrl, directory, ".torrent", MAX_TORRENT_FILE_BYTES, publicOnly);
+    const source = await cacheReleaseSource(sourceUrl, directory, ".torrent", MAX_TORRENT_FILE_BYTES, publicOnly, releaseRequest?.({ indexerId: trackerId, url: sourceUrl }));
     return source.startsWith("magnet:") ? { magnet: source } : { file: readFileSync(source) };
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -364,7 +365,9 @@ async function remove(payload: Record<string, unknown>): Promise<void> {
 
 const plugin: PluginDefinition = definePlugin({
   manifest,
+  reportsReleaseRequests: true,
   mount(ctx) {
+    releaseRequest = ctx.releaseRequest;
     const cfg = ctx.config;
     transport = defaultTransport(cfg);
     emitFn = async (type, payload, opts) => {
@@ -374,6 +377,7 @@ const plugin: PluginDefinition = definePlugin({
     ctx.log("warn", "qBittorrent is experimental. It imports a finished download only when Tantalar sees the files at the same path as qBittorrent and that folder is in sourceRoots of the library plugin. Use Native Torrent if you are not sure.");
   },
   unmount(ctx) {
+    releaseRequest = undefined;
     transport = null;
     emitFn = null;
     reportedFailures.clear();

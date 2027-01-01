@@ -124,10 +124,10 @@ test("guides remote playback without claiming that remote devices can connect", 
   await expect(page.getByText("Local address", { exact: true })).toBeVisible();
 
   // Troubleshooting opens from the keyboard.
-  const help = panel.getByRole("button", { name: "Show troubleshooting" });
+  const help = panel.getByRole("button", { name: "Troubleshooting" });
   await help.focus();
   await page.keyboard.press("Enter");
-  await expect(panel.getByRole("button", { name: "Hide troubleshooting" })).toHaveAttribute("aria-expanded", "true");
+  await expect(panel.getByRole("button", { name: "Troubleshooting" })).toHaveAttribute("aria-expanded", "true");
   for (const problem of ["Listener off", "No proxy requests", "Certificate error", "Network access denied"]) {
     await expect(panel.getByRole("term").filter({ hasText: problem })).toBeVisible();
   }
@@ -172,8 +172,8 @@ test("never shows fields that the page does not need", async ({ page }) => {
   await page.route("**/api/v1/system/jellyfin", (route) => route.fulfill({ json }));
   await signIn(page);
   await openJellyfin(page);
-  await page.getByRole("button", { name: "Show troubleshooting" }).click();
-  await page.getByRole("button", { name: "View technical details" }).click();
+  await page.getByRole("button", { name: "Troubleshooting" }).click();
+  await page.getByRole("button", { name: "Technical details" }).click();
   const text = await page.locator("body").innerText();
   expect(text).not.toContain(secret);
   expect(text).not.toContain("172.30.9.41");
@@ -214,7 +214,7 @@ test("fits desktop and mobile in dark theme", async ({ page }) => {
   await page.route("**/api/v1/system/jellyfin", (route) => route.fulfill({ json: state({ remote: remote({ lastRequestAt: "2026-12-20T18:00:00.000Z" }) }) }));
   await signIn(page);
   await openJellyfin(page);
-  await page.getByRole("button", { name: "Show troubleshooting" }).click();
+  await page.getByRole("button", { name: "Troubleshooting" }).click();
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);

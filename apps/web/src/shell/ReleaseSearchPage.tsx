@@ -16,6 +16,7 @@ import { QualityTag, qualityText, qualityTier } from "../components/QualityTag";
 import { mediaSource, RemuxTag } from "../components/RemuxTag";
 import type { ManagedReleaseTarget } from "./OperationsViews";
 import { useAutoSearch } from "./auto-search";
+import { BackToList } from "./BackToList";
 import { formatShortDate } from "../date";
 import "./media-management.css";
 
@@ -226,13 +227,13 @@ export function ReleaseSearchPage({ target, onGrabbed, embedded = false }: { tar
   const blocked = grabbing !== null || allowing !== null || releases.isFetching || query !== input.trim();
   const facts = item ? [target.kind === "movie" ? "Movie" : "Series", movieSummary(item), item.metadataSnapshot?.certification].filter(Boolean).join(" · ") : "";
   return <Stack className="release-page" gap="lg">
-    {!embedded ? <a href="#/admin/media/managed" className="media-back">Managed titles</a> : null}
-    <header className="release-heading">
+    {!embedded ? <BackToList /> : null}
+    <header className="release-heading tantalar-artwork-flow">
       {item ? <MediaArtwork src={item.artworkUrl} title={item.title} /> : null}
-      <div className="release-heading__copy"><Title order={embedded ? 2 : 1}>{item?.title ?? "Release search"}</Title>
+      <div className="tantalar-artwork-flow__copy"><Title order={embedded ? 2 : 1}>{item?.title ?? "Release search"}</Title>
         {facts ? <Text c="dimmed" size="sm" className="release-heading__facts">{facts}</Text> : null}
         {destination ? <Text size="sm">Import destination · {destination}</Text> : null}
-        {item?.overview ? <Text size="sm" lineClamp={3} mt="sm" maw="65ch">{item.overview}</Text> : null}
+        {item?.overview ? <Text size="sm" lineClamp={3} mt="sm" data-below>{item.overview}</Text> : null}
         {item ? <div className="release-heading__tags" aria-label="Tags">
           {item.tags?.map(tag => <span key={tag} className="tantalar-metadata-tag">{tag}</span>)}
         </div> : null}

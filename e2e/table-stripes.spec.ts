@@ -66,7 +66,8 @@ for (const [scheme, width] of VIEWS) {
     await prepare(page, scheme, width);
 
     await page.goto("/#/admin/media/managed/series/series-harbour?section=files");
-    const files = page.getByTestId("managed-series-files-grid");
+    const files = page.getByTestId("series-episodes-grid");
+    await files.getByRole("button", { name: "Details layout" }).click();
     await expectStripes(page, files.locator("tbody > tr:not(.tantalar-grid-detail)"));
     await picture(page, "files");
 
@@ -106,7 +107,7 @@ for (const [scheme, width] of VIEWS) {
 
     await page.goto("/#/admin/system/health");
     const health = page.getByTestId("system-health-dashboard");
-    await health.getByRole("button", { name: "Show advanced diagnostics", exact: true }).click();
+    await health.getByRole("button", { name: "Advanced diagnostics", exact: true }).click();
     await expectStripes(page, health.getByRole("table", { name: "Advanced diagnostics" }).locator(".health-table__row"), false);
     await picture(page, "health");
 

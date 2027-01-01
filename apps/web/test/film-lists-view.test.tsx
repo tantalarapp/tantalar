@@ -209,9 +209,11 @@ describe("Control Acquisition Film lists routing and UI", () => {
 
   it("shows empty guidance and lets an admin preview an IMDb list before creating an auto-add list", async () => {
     mountView();
-    await screen.findByText(/Follow IMDb lists, Trakt charts/);
+    await screen.findByText("Follow IMDb or Trakt lists and RSS feeds. Preview films before adding them automatically.");
+    expect(screen.queryByRole("heading", { name: "Followed lists" })).toBeNull();
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Add film list" })[0]!);
+    // getByRole fails if the page has a second button with this name.
+    fireEvent.click(screen.getByRole("button", { name: "Add film list" }));
     const pane = await screen.findByTestId("film-list-pane");
 
     fireEvent.change(within(pane).getByLabelText(/List name/i), { target: { value: "IMDb Top Picks" } });
@@ -250,6 +252,8 @@ describe("Control Acquisition Film lists routing and UI", () => {
     expect(screen.getByText("Winter Signal")).toBeTruthy();
     expect(screen.getByText("7.8/10")).toBeTruthy();
     expect(screen.getByText("112 min")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add film list" })).toBeTruthy();
+    expect(screen.queryByText(/Follow IMDb or Trakt lists/)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Add to managed films" }));
     await waitFor(() => expect(mock.approveFilmListReview).toHaveBeenCalledWith("rev-1"));

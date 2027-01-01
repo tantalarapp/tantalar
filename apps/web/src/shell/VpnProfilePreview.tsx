@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Button, Group, Switch, Text, VisuallyHidden } from "@mantine/core";
+import { Group, Switch, Text, VisuallyHidden } from "@mantine/core";
 import {
   previewWireguardProfile,
   WIREGUARD_PREVIEW_MAX_BYTES,
@@ -8,6 +8,7 @@ import {
   type WireguardProfilePreview,
 } from "@tantalar/contracts";
 import { api } from "../api";
+import { Disclosure } from "../components/Disclosure";
 import "./vpn-profile-preview.css";
 
 const FIELD_LABEL: Readonly<Record<WireguardPreviewField, string>> = {
@@ -56,8 +57,9 @@ function Entries({ values }: { readonly values: readonly string[] }) {
 }
 
 interface FactsProps {
-  readonly title: string;
-  readonly detail?: string;
+  /** Leave it out when the control above already names the preview. */
+  readonly title?: string;
+  readonly detail: string;
   readonly preview: WireguardProfilePreview;
   readonly revealed: boolean;
   readonly onRevealedChange: (revealed: boolean) => void;
@@ -68,11 +70,11 @@ function PreviewFacts({ title, detail, preview, revealed, onRevealedChange }: Fa
   const headingId = useId();
   const none = <Text span size="sm" c="dimmed">Not set</Text>;
   return (
-    <section className="tantalar-vpn-preview" aria-labelledby={headingId}>
+    <section className="tantalar-vpn-preview" aria-labelledby={title ? headingId : undefined} aria-label={title ? undefined : "Saved profile"}>
       <Group justify="space-between" align="center" wrap="wrap" gap="xs">
         <div>
-          <Text size="sm" fw={600} id={headingId}>{title}</Text>
-          {detail ? <Text size="xs" c="dimmed">{detail}</Text> : null}
+          {title ? <Text size="sm" fw={600} id={headingId}>{title}</Text> : null}
+          <Text size="xs" c="dimmed">{detail}</Text>
         </div>
         <Switch
           size="sm"
@@ -185,7 +187,6 @@ export function VpnSavedProfilePreview({ profileKey }: { readonly profileKey: st
   const [state, setState] = useState<SavedState | null>(null);
   const [revealed, setRevealed] = useState(false);
   const request = useRef<AbortController | null>(null);
-  const regionId = useId();
 
   useEffect(() => {
     request.current?.abort();
@@ -215,33 +216,18 @@ export function VpnSavedProfilePreview({ profileKey }: { readonly profileKey: st
     setRevealed(false);
   };
 
-  const open = state !== null;
   return (
-    <div className="tantalar-vpn-preview__saved">
-      <Button
-        variant="default"
-        size="compact-sm"
-        aria-expanded={open}
-        aria-controls={open ? regionId : undefined}
-        onClick={() => (open ? hide() : void show())}
-      >
-        {open ? "Hide saved profile" : "Preview saved profile"}
-      </Button>
-      {open ? (
-        <div id={regionId} className="tantalar-vpn-preview__saved-body">
-          {state.kind === "loading" ? <Text size="sm" c="dimmed" role="status">Loading saved profile…</Text> : null}
-          {state.kind === "error" ? <Text size="sm" c="var(--tantalar-color-danger)" role="alert">{state.message}</Text> : null}
-          {state.kind === "ready" ? (
-            <PreviewFacts
-              title="Saved profile"
-              detail={state.source === "active" ? "Protected downloads use this profile." : "The saved profile for the next connection. No download client uses it now."}
-              preview={state.preview}
-              revealed={revealed}
-              onRevealedChange={setRevealed}
-            />
-          ) : null}
-        </div>
+    <Disclosure label="Saved profile" open={state !== null} onOpenChange={(next) => (next ? void show() : hide())}>
+      {state?.kind === "loading" ? <Text size="sm" c="dimmed" role="status">Loading saved profile…</Text> : null}
+      {state?.kind === "error" ? <Text size="sm" c="var(--tantalar-color-danger)" role="alert">{state.message}</Text> : null}
+      {state?.kind === "ready" ? (
+        <PreviewFacts
+          detail={state.source === "active" ? "Protected downloads use this profile." : "The saved profile for the next connection. No download client uses it now."}
+          preview={state.preview}
+          revealed={revealed}
+          onRevealedChange={setRevealed}
+        />
       ) : null}
-    </div>
+    </Disclosure>
   );
 }

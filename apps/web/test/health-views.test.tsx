@@ -718,14 +718,14 @@ describe("System Health", () => {
     expect(screen.getByText("Review network protection")).toBeTruthy();
     expect(screen.getByText("Some diagnostics are unavailable")).toBeTruthy();
 
-    expect(screen.queryByText("dev.tantalar.plugin.usenet-native")).toBeNull();
-    const reveal = screen.getByRole("button", { name: "Show technical details for Usenet Native" });
+    expect(screen.getByText("dev.tantalar.plugin.usenet-native").closest("[hidden]")).toBeTruthy();
+    const reveal = screen.getByRole("button", { name: "Technical details for Usenet Native" });
     expect(reveal.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(reveal);
-    expect(screen.getByRole("button", { name: "Hide technical details for Usenet Native" }).getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("dev.tantalar.plugin.usenet-native")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Technical details for Usenet Native" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("dev.tantalar.plugin.usenet-native").closest("[hidden]")).toBeNull();
     expect(screen.queryByRole("table", { name: "Advanced diagnostics" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show advanced diagnostics" }));
+    fireEvent.click(screen.getByRole("button", { name: "Advanced diagnostics" }));
     expect(within(screen.getByRole("table", { name: "Advanced diagnostics" })).getByText("v22.0.0")).toBeTruthy();
     // A readiness fault points at this page, so it has no self-link.
     const readiness = screen.getAllByTestId("health-problem-row").find((row) => row.textContent?.includes("Required services are not ready"))!;

@@ -29,7 +29,7 @@ test("system diagnostics and authenticated backup remain available", async ({ pa
   await expect(health).toContainText("FFmpeg transcoding");
   await health.getByRole("button", { name: "Check database storage" }).click();
   await expect(health).toContainText(/SQLite\. .+ free\./);
-  await health.getByRole("button", { name: "Show advanced diagnostics", exact: true }).click();
+  await health.getByRole("button", { name: "Advanced diagnostics", exact: true }).click();
   await expect(health.getByRole("table", { name: "Advanced diagnostics", exact: true })).toContainText(/v\d+\./);
   const csrf = (await page.context().cookies()).find(cookie => cookie.name === "tantalar_csrf")!.value;
   const backup = await page.request.post("/api/v1/system/backup", { headers: { "x-csrf-token": csrf }, data: {} });

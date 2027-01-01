@@ -100,7 +100,7 @@
 }
 .tantalar-explorer__item[data-selected] { border-color: var(--tantalar-color-primary); background: color-mix(in srgb, var(--tantalar-color-primary) 10%, var(--tantalar-color-surface)); }
 .tantalar-explorer__fields { min-width: 0; display: flex; flex-direction: column; gap: calc(var(--tantalar-space-unit) * 2); }
-.tantalar-explorer__basics > div { min-width: 0; max-width: 100%; }
+.tantalar-explorer__basics > div { min-width: 0; max-width: 100%; overflow-wrap: break-word; }
 .tantalar-explorer__field { min-width: 0; overflow-wrap: anywhere; }
 .tantalar-explorer__field[data-primary] { font-weight: 600; }
 /* A tag beside its neighbours starts on their line, whatever the line height of the text. */
@@ -111,7 +111,11 @@
 .tantalar-explorer[data-view="list"] .tantalar-explorer__detail { flex: 1 0 100%; }
 .tantalar-explorer__more { grid-column: 1 / -1; flex-basis: 100%; font-size: 0.9em; }
 .tantalar-explorer__more > .tantalar-disclosure__content:not([hidden]) { display: grid; gap: calc(var(--tantalar-space-unit) * 3); }
-.tantalar-explorer__more-labels { display: inline-grid; gap: var(--tantalar-space-unit); }
+/* Its own line under the first tags, so an open section does not stretch them. */
+.tantalar-explorer__more-labels { flex: 1 0 100%; gap: calc(var(--tantalar-space-unit) * 2); }
+.tantalar-explorer__more-labels > .tantalar-disclosure__content:not([hidden]) { display: flex; flex-wrap: wrap; gap: inherit; }
+/* This row is part of a value in a list. A finger still gets 44px, from the rule for touch below. */
+.tantalar-explorer__more-labels > .tantalar-disclosure__toggle { min-height: 28px; font-size: inherit; }
 .tantalar-explorer__basics { display: flex; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit) * 3); color: var(--tantalar-color-text-dimmed); font-size: 0.875rem; }
 .tantalar-explorer__basics:empty { display: none; }
 /* A labelled value takes its own line, with the values of one card in one column. */
@@ -124,15 +128,16 @@
 @container (max-width: 12rem) {
   .tantalar-explorer__basics > [data-labelled] { grid-template-columns: minmax(0, 1fr); gap: var(--tantalar-space-unit); }
 }
-.tantalar-explorer__facts { display: flex; flex-wrap: wrap; color: var(--tantalar-color-text-dimmed); font-size: 0.875rem; line-height: 1.4; font-variant-numeric: tabular-nums; }
+:is(.tantalar-explorer__facts, .tantalar-explorer__status) { display: flex; flex-wrap: wrap; font-size: 0.875rem; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.tantalar-explorer__facts { color: var(--tantalar-color-text-dimmed); }
 .tantalar-explorer__facts > span { display: inline-flex; }
-.tantalar-explorer__facts > :not(:last-child)::after { content: "·"; content: "·" / ""; margin-inline: calc(var(--tantalar-space-unit) * 1.5); }
+:is(.tantalar-explorer__facts, .tantalar-explorer__status) > :not(:last-child)::after { content: "·"; content: "·" / ""; margin-inline: calc(var(--tantalar-space-unit) * 1.5); }
 .tantalar-explorer__facts .tantalar-explorer__label-button { padding: 0; background: none; color: inherit; font-size: inherit; font-weight: inherit; line-height: inherit; }
 .tantalar-explorer__facts .tantalar-explorer__label-button:hover { background: none; color: var(--tantalar-color-text); text-decoration: underline; }
 .tantalar-explorer:is([data-view="columns"], [data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__fields { flex: 1; }
 .tantalar-explorer:is([data-view="columns"], [data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__field[data-primary] { font-size: 1.0625rem; line-height: 1.4; }
 /* Two title lines in every tile keep the tags and actions of one row on the same lines. */
-.tantalar-explorer:is([data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__field[data-primary] {
+.tantalar-explorer:is([data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__field[data-primary]:not(:has(> .tantalar-download-title)) {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-height: calc(2em * 1.4);
 }
 .tantalar-explorer:is([data-view="columns"], [data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-explorer__field[data-action] { padding-top: calc(var(--tantalar-space-unit) * 2); }
@@ -148,46 +153,101 @@
 /* In tile views with a leading control, every card keeps the same title+subtitle height so status lines align across a row. */
 .tantalar-explorer__primary-row { display: flex; align-items: flex-start; gap: calc(var(--tantalar-space-unit) * 2); min-width: 0; min-height: 3.75rem; }
 .tantalar-explorer__primary-row > .tantalar-explorer__field[data-primary] { flex: 1 1 auto; min-width: 0; display: block; -webkit-line-clamp: unset; overflow: visible; min-height: 0; }
-.tantalar-explorer__primary-row .tantalar-download-title > .mantine-Text-root:first-child { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.tantalar-explorer__primary-row .tantalar-download-title > .mantine-Text-root:last-child:not(:first-child) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tantalar-explorer:is([data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-download-title > .mantine-Text-root:first-child { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.tantalar-explorer:is([data-view="small"], [data-view="medium"], [data-view="large"]) .tantalar-download-title > .mantine-Text-root:last-child:not(:first-child) { white-space: normal; overflow-wrap: normal; }
 .tantalar-explorer__table-title { display: flex; align-items: center; gap: calc(var(--tantalar-space-unit) * 3); min-width: 0; }
 .tantalar-explorer__table-title > div { flex: 0 0 2.5rem; }
 .tantalar-explorer__table-title > span { overflow: hidden; text-overflow: ellipsis; }
 .tantalar-explorer__table-title .tantalar-movie-artwork { width: 100%; max-width: 100%; }
 .tantalar-explorer[data-view="list"] .tantalar-explorer__item { flex-direction: row; align-items: flex-start; }
-.tantalar-explorer[data-view="list"] .tantalar-explorer__artwork { flex: 0 0 4rem; width: 4rem; }
 .tantalar-explorer[data-view="columns"] .tantalar-explorer__item { flex-direction: row; align-items: stretch; }
-.tantalar-explorer[data-view="columns"] .tantalar-explorer__media { align-self: flex-start; }
-.tantalar-explorer[data-view="columns"] .tantalar-explorer__artwork { flex: 0 0 clamp(4.5rem, 9vw, 7rem); width: clamp(4.5rem, 9vw, 7rem); align-self: flex-start; }
 .tantalar-explorer[data-view="list"] .tantalar-explorer__fields { flex: 1; flex-direction: row; flex-wrap: wrap; gap: calc(var(--tantalar-space-unit) * 3) calc(var(--tantalar-space-unit) * 5); align-items: flex-start; }
 .tantalar-explorer[data-view="list"] .tantalar-explorer__field[data-primary] { flex-basis: 100%; }
 .tantalar-explorer[data-view="list"] .tantalar-explorer__field[data-action] { margin-inline-start: auto; align-self: center; }
-.tantalar-explorer[data-density="comfortable"] .tantalar-explorer__item { padding: calc(var(--tantalar-space-unit) * 4); }
+/* Artwork beside the title. Values that start below it, the actions and the details use the full width of the card. */
+.tantalar-explorer[data-beside-artwork] .tantalar-explorer__items { container-type: inline-size; }
+.tantalar-explorer[data-beside-artwork] .tantalar-explorer__item { --card-padding: calc(var(--tantalar-space-unit) * 3); position: relative; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr; align-items: start; }
+.tantalar-explorer[data-beside-artwork] .tantalar-explorer__artwork { width: 4rem; }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__artwork { width: clamp(4.5rem, 9vw, 7rem); }
+.tantalar-explorer[data-beside-artwork] .tantalar-explorer__body { --artwork-gap: calc(var(--tantalar-space-unit) * 3); }
+.tantalar-explorer[data-beside-artwork][data-view] .tantalar-explorer__fields { display: block; }
+.tantalar-explorer[data-beside-artwork] .tantalar-explorer__fields > * + * { margin-top: calc(var(--tantalar-space-unit) * 2); }
+.tantalar-explorer[data-beside-artwork] .tantalar-explorer__field[data-action] { margin: 0; padding: 0; }
+.tantalar-explorer__below { grid-column: 1 / -1; display: grid; gap: calc(var(--tantalar-space-unit) * 2); min-width: 0; }
+.tantalar-explorer__below:empty { display: none; }
+/* Short values share a line. A long text, and in a narrow card a progress bar, has a line of its own below the artwork. */
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__basics { display: block; container-type: normal; }
+/* Columns: a label is above its tags, and each line of tags is as wide as the space at its height. */
+.tantalar-explorer[data-beside-artwork][data-view="columns"] { --tag-gap: 4px; --tag-line: 4px; --tag-height: 22px; }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__basics > [data-labelled] { display: block; justify-items: normal; }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__basics > [data-labelled] > .tantalar-explorer__label { display: block; margin-block-end: var(--tantalar-space-unit); }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__basics .tantalar-explorer__group { display: block; }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__tags { display: block; }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__fields .tantalar-file-tags { display: contents; }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] :is(.tantalar-explorer__tags, .tantalar-explorer__group) :is(.tantalar-metadata-tag, .tantalar-explorer__label-button) { margin: 0 var(--tag-gap) var(--tag-line) 0; vertical-align: top; }
+.tantalar-explorer[data-beside-artwork][data-view="list"]:not([data-list]) :where(.tantalar-explorer__fields) > .tantalar-explorer__field:not([data-primary], [data-action]),
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__basics > div:not([data-labelled]) {
+  display: inline-block; max-width: 100%; margin-inline-end: calc(var(--tantalar-space-unit) * 5); vertical-align: top;
+}
+/* The space is after each row: a space before it counts as beside the artwork. */
+.tantalar-explorer[data-beside-artwork][data-view="list"]:not([data-list]) { --row-space: calc(var(--tantalar-space-unit) * 2); }
+.tantalar-explorer[data-beside-artwork][data-view="list"]:not([data-list]) .tantalar-explorer__fields { margin-block-end: calc(var(--row-space) * -1); }
+.tantalar-explorer[data-beside-artwork][data-view="list"]:not([data-list]) .tantalar-explorer__fields > .tantalar-explorer__field { margin-block: 0 var(--row-space); }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__basics > div { margin-block-end: calc(var(--tantalar-space-unit) * 2); }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__basics > div:not([data-labelled]) { margin-inline-end: calc(var(--tantalar-space-unit) * 3); vertical-align: middle; }
+.tantalar-explorer[data-beside-artwork][data-view][data-density] :is(.tantalar-explorer__field, .tantalar-explorer__basics > div):has(.tantalar-download-failure, .tantalar-explorer__more-labels) { display: flow-root; clear: inline-start; margin-inline-end: 0; }
+/* One tag stays with its label, on one side of the lower edge of the artwork. */
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__basics > [data-labelled]:has(.tantalar-metadata-tag):not(:has(.tantalar-metadata-tag ~ .tantalar-metadata-tag, .tantalar-explorer__label-button)) { display: flow-root; }
+/* One value without tags has its label on the same line. Allow a taller button to reserve its full touch area. */
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__basics > [data-labelled]:not(:has(.tantalar-metadata-tag, .tantalar-explorer__label-button)) { display: inline-flex; align-items: center; min-height: var(--tag-height); gap: var(--tantalar-space-unit); max-width: 100%; margin-inline-end: calc(var(--tantalar-space-unit) * 3); vertical-align: middle; }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__basics > [data-labelled]:not(:has(.tantalar-metadata-tag, .tantalar-explorer__label-button)) > .tantalar-explorer__label { margin: 0; }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__basics > div:has([role="progressbar"]) { display: flow-root; clear: inline-start; margin-inline-end: 0; }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__basics > div:has([role="progressbar"]) > div { max-width: none !important; }
+/* A list with the room keeps the actions beside the values. */
+@container (min-width: 44.01rem) {
+  .tantalar-explorer[data-beside-artwork][data-view="list"] .tantalar-explorer__item { grid-template-columns: minmax(0, 1fr) auto; }
+  .tantalar-explorer[data-beside-artwork][data-view="list"] .tantalar-explorer__field[data-action] { align-self: center; }
+}
+/* In a narrow card the control of a row goes to the corner, so the artwork starts on the edge of the rows below it. */
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__leading { position: absolute; z-index: 1; top: var(--card-padding); inset-inline-end: var(--card-padding); }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__leading[aria-hidden] { display: none; }
+.tantalar-explorer[data-beside-artwork][data-view="columns"] .tantalar-explorer__body:has(.tantalar-explorer__leading:not([aria-hidden])) .tantalar-explorer__field[data-primary] { min-height: 40px; padding-inline-end: calc(40px + var(--tantalar-space-unit) * 2); }
+@container (max-width: 44rem) {
+  .tantalar-explorer[data-beside-artwork][data-view="list"]:not([data-list]) .tantalar-explorer__field:has([role="progressbar"]) { display: flow-root; clear: inline-start; margin-inline-end: 0; }
+  .tantalar-explorer[data-beside-artwork][data-view="list"]:not([data-list]) .tantalar-explorer__field:has([role="progressbar"]) > div > div { max-width: none !important; }
+  .tantalar-explorer[data-beside-artwork][data-view="list"] .tantalar-explorer__leading { position: absolute; z-index: 1; top: var(--card-padding); inset-inline-end: var(--card-padding); }
+  .tantalar-explorer[data-beside-artwork][data-view="list"] .tantalar-explorer__leading[aria-hidden] { display: none; }
+  .tantalar-explorer[data-beside-artwork][data-view="list"] .tantalar-explorer__body:has(.tantalar-explorer__leading:not([aria-hidden])) .tantalar-explorer__field[data-primary] { min-height: 40px; padding-inline-end: calc(40px + var(--tantalar-space-unit) * 2); }
+}
+@container (max-width: 30rem) {
+  .tantalar-explorer[data-beside-artwork] .tantalar-explorer__field[data-action] > .mantine-Button-root:only-child { width: 100%; }
+  .tantalar-explorer[data-beside-artwork] .tantalar-queue-actions > * { flex: 1 1 auto; }
+  .tantalar-explorer[data-beside-artwork] .tantalar-queue-remove__main { flex: 1 1 auto; }
+}
+
+.tantalar-explorer[data-density="comfortable"] .tantalar-explorer__item { --card-padding: calc(var(--tantalar-space-unit) * 4); padding: var(--card-padding); }
 @media (max-width: 48em) {
   .tantalar-explorer[data-view="columns"] .tantalar-explorer__items { grid-template-columns: minmax(0, 1fr); }
   .tantalar-explorer[data-view="list"] .tantalar-explorer__fields { display: flex; align-items: stretch; }
 }
 
 /* Summary list: the title and one line of values beside a preview of the same height. */
-.tantalar-explorer[data-list="summary"] .tantalar-explorer__items { container-type: inline-size; gap: calc(var(--tantalar-space-unit, 4px) * 2); }
-.tantalar-explorer[data-list="summary"] .tantalar-explorer__item { flex-wrap: wrap; align-items: center; }
-.tantalar-explorer[data-list="summary"] .tantalar-explorer__artwork { flex: 0 0 6rem; width: 6rem; }
-.tantalar-explorer[data-list="summary"] .tantalar-explorer__fields { display: contents; }
-.tantalar-explorer__summary { flex: 1 1 0; min-width: 0; display: grid; gap: var(--tantalar-space-unit, 4px); }
-.tantalar-explorer__summary-line { color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: 0.875rem; line-height: 1.4; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.tantalar-explorer[data-list="summary"] .tantalar-explorer__field[data-action] { flex: 0 0 auto; margin-block: 0; }
-/* Narrow lists: the action takes its own row, so the title keeps the width. */
-@container (max-width: 30rem) {
-  .tantalar-explorer[data-list="summary"] .tantalar-explorer__field[data-action] { flex-basis: 100%; }
-  .tantalar-explorer[data-list="summary"] .tantalar-explorer__field[data-action] .mantine-Button-root { width: 100%; min-height: 2.5rem; }
+.tantalar-explorer[data-list="summary"] .tantalar-explorer__items { gap: calc(var(--tantalar-space-unit, 4px) * 2); }
+.tantalar-explorer[data-list="summary"] .tantalar-explorer__artwork { width: 6rem; }
+.tantalar-explorer__summary { display: block; }
+.tantalar-explorer__summary > * { display: flow-root; }
+.tantalar-explorer__summary-line { margin-top: var(--tantalar-space-unit, 4px); color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: 0.875rem; line-height: 1.4; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* Narrow lists: the action fills its own row. */
+@container (max-width: 44rem) {
+  .tantalar-explorer[data-list="summary"] .tantalar-explorer__field[data-action] .mantine-Button-root { width: 100%; min-height: 2.75rem; }
 }
 @container (max-width: 20rem) {
   .tantalar-explorer[data-list="summary"] .tantalar-explorer__item { padding-inline: 0.5rem; column-gap: 0.5rem; }
-  .tantalar-explorer[data-list="summary"] .tantalar-explorer__artwork { flex-basis: 5rem; width: 5rem; }
+  .tantalar-explorer[data-list="summary"] .tantalar-explorer__artwork { width: 5rem; }
   .tantalar-explorer[data-list="summary"] .tantalar-explorer__summary-line { font-size: 0.75rem; }
 }
 @media (pointer: coarse) {
-  .tantalar-explorer[data-list="summary"] .tantalar-explorer__field[data-action] .mantine-Button-root { min-height: 2.5rem; }
+  .tantalar-explorer[data-list="summary"] .tantalar-explorer__field[data-action] .mantine-Button-root { min-height: 2.75rem; }
 }
 
 .tantalar-grid-table th,
@@ -321,4 +381,39 @@
   .tantalar-explorer__item:hover .tantalar-explorer__select,
   .tantalar-explorer__item:is(:focus-visible, :has(:focus-visible)) .tantalar-explorer__select,
   .tantalar-explorer[data-selecting] .tantalar-explorer__select { opacity: 1; }
+}
+
+/* The button that opens or closes a long list of tags reads as an action, not as one more tag. */
+.tantalar-explorer .tantalar-explorer__label-button[data-more] { justify-content: flex-start; padding-inline: 0; background: none; color: var(--tantalar-color-text, #f2f4ee); font-weight: 600; white-space: nowrap; }
+@media (hover: hover) { .tantalar-explorer .tantalar-explorer__label-button[data-more]:hover { background: none; color: var(--tag-primary); } }
+
+/*
+ * A finger needs 44px. A tag that filters keeps its quiet look at 28px. Its target reaches 8px over and under it,
+ * and the lines are 16px apart, so no target covers another one.
+ */
+@media (max-width: 47.99em), (pointer: coarse) {
+  .tantalar-explorer :is(.tantalar-metadata-tag, .tantalar-explorer__label-button) { padding-block: 3px; }
+  .tantalar-explorer .tantalar-explorer__label-button { position: relative; min-width: 2.75rem; }
+  .tantalar-explorer .tantalar-explorer__label-button:not([data-more]) { justify-content: center; }
+  .tantalar-explorer .tantalar-explorer__label-button::before { content: ""; position: absolute; inset: -8px 0; }
+  .tantalar-explorer__active-filters { row-gap: 16px; margin-block: 8px 20px; }
+  .tantalar-explorer__item .tantalar-file-tags { gap: 6px; }
+  .tantalar-explorer__item .tantalar-file-tags:has(> .tantalar-explorer__label-button:not([data-more])) { row-gap: 16px; }
+  .tantalar-explorer__group { gap: 16px; }
+  .tantalar-explorer[data-beside-artwork][data-view="columns"] { --tag-gap: 6px; --tag-line: 16px; --tag-height: 28px; }
+  .tantalar-explorer[data-beside-artwork][data-view="list"]:not([data-list]) { --row-space: 16px; }
+  /* Also over the closer lines of Media. The filters over the genres need the same distance. */
+  .tantalar-explorer .tantalar-explorer__item .tantalar-explorer__basics { row-gap: 16px; }
+  .tantalar-explorer__item .tantalar-explorer__tags { margin-top: 8px; }
+  .tantalar-explorer__more-labels > .tantalar-disclosure__toggle { min-height: 44px; }
+  .tantalar-explorer__labels, .tantalar-explorer__more-labels, .tantalar-explorer[data-view="list"] .tantalar-explorer__fields { row-gap: 16px; }
+  /* Cells and folded lines of a table cut what is outside them, so the target stays inside. */
+  .tantalar-grid-table .tantalar-explorer__labels { padding-block: 8px; }
+  .tantalar-explorer__facts .tantalar-explorer__label-button { min-width: 0; padding: 0; }
+  .tantalar-explorer__facts .tantalar-explorer__label-button::before { inset: -13px -7px; }
+
+  .tantalar-explorer__filter-panel .mantine-Button-root, .tantalar-explorer__active-filters .mantine-Button-root { min-height: 2.75rem; }
+  .tantalar-explorer__filter-panel .mantine-Input-input { height: 2.75rem; }
+  .tantalar-explorer__filter-panel .mantine-Select-wrapper button { position: relative; }
+  .tantalar-explorer__filter-panel .mantine-Select-wrapper button::before { content: ""; position: absolute; inset: -11px; }
 }

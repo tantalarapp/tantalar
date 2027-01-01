@@ -810,6 +810,21 @@ function Points({ points, compact = false }: { points: readonly string[]; compac
   );
 }
 
+/** Every change of one version, below its short list. Closed until the person opens it. */
+function FullChangelog({ label, details, compact = false }: { label: string; details: ReleaseNotes["details"]; compact?: boolean }) {
+  if (!details?.length) return null;
+  return (
+    <Disclosure label="Full changelog" ariaLabel={`Full changelog for ${label}`} className="updates-full">
+      {details.map(({ group, changes }) => (
+        <section key={group} className="updates-full__group">
+          <h4>{group}</h4>
+          <Points points={changes} compact={compact} />
+        </section>
+      ))}
+    </Disclosure>
+  );
+}
+
 function Changes({
   notes,
   heading,
@@ -829,6 +844,7 @@ function Changes({
       </div>
       {older.length > 0 ? <h3 className="updates-version">{newest.label}</h3> : null}
       <Points points={newest.changes} compact={compact} />
+      <FullChangelog label={newest.label} details={newest.details} compact={compact} />
       {older.length > 0 ? (
         <div className="updates-older">
           <Disclosure label={older.length === 1 ? `Changes of ${older[0]!.label}` : `Changes of ${older.length} older versions`}>
@@ -836,6 +852,7 @@ function Changes({
               <div key={version.version}>
                 <h3 className="updates-version">{version.label}</h3>
                 <Points points={version.changes} compact={compact} />
+                <FullChangelog label={version.label} details={version.details} compact={compact} />
               </div>
             ))}
           </Disclosure>
@@ -853,6 +870,7 @@ interface TimelineReleaseEntry {
   readonly version: string;
   readonly label: string;
   readonly changes: readonly string[];
+  readonly details: ReleaseNotes["details"];
   readonly day: string | null;
   readonly url: string | null;
   readonly isAvailable: boolean;
@@ -882,6 +900,7 @@ function buildReleaseTimeline(
         version: note.version,
         label: note.label,
         changes: note.changes,
+        details: note.details,
         day: historyMatch?.day ?? (note.version === available.version ? isoDay(available.publishedAt) : null),
         url: historyMatch?.url ?? (note.version === available.version ? available.notesUrl : null),
         isAvailable: note.version !== installed,
@@ -896,6 +915,7 @@ function buildReleaseTimeline(
       version: entry.version,
       label: entry.label,
       changes: entry.changes,
+      details: entry.details,
       day: entry.day,
       url: entry.url,
       isAvailable: false,
@@ -979,6 +999,7 @@ function ReleaseHistory({
                     ) : null}
                   </div>
                   {release.changes.length > 0 ? <Points points={release.changes} /> : null}
+                  <FullChangelog label={release.label} details={release.details} />
                 </div>
               </li>
             );
