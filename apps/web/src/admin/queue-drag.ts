@@ -246,6 +246,16 @@ export function startRowDrag({ event, grip, onStart, onIdle, onDrop, onSettled, 
     if (next.key !== "Escape" || phase !== "drag") return;
     next.preventDefault();
     next.stopPropagation();
+    // Escape can precede mouse-up by any length of time. Ignore the click from
+    // this press only, even if the row has already returned to its place.
+    const pending = new AbortController();
+    grip.addEventListener("pointerdown", () => pending.abort(), { signal: pending.signal });
+    grip.addEventListener("click", click => {
+      if (!click.detail) return; // Keyboard activation.
+      pending.abort();
+      click.preventDefault();
+      click.stopPropagation();
+    }, { capture: true, signal: pending.signal });
     cancel();
   }
 

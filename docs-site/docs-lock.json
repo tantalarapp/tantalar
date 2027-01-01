@@ -4,9 +4,9 @@
     "commit": "05920ec020d9762b5e492af0783b4d01c85893b9"
   },
   "review": {
-    "version": "0.1.1-alpha.20270101.1850",
+    "version": "0.1.1-alpha.20270101.1853",
     "docsCommit": "05920ec020d9762b5e492af0783b4d01c85893b9",
-    "appSurface": "sha256:98f82ee1c8a39ea3506980f021d1659d41cdb417a1d47fc419e64265ae810379",
+    "appSurface": "sha256:f4c910d22c311a2e4c989ab37b8418041fc3bd295b5063319f4c7b67d3396616",
     "reason": "Updated guides for queue moves, upload checks, account limits, missing titles, and search scheduling.",
     "features": "updated: Queue reordering, new upload checks and optional indexer account limits."
   }

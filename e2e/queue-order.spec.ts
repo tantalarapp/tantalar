@@ -270,6 +270,25 @@ for (const input of ["mouse", "touch"] as const) {
   });
 }
 
+test("releasing over the grip after Escape does not open its menu or block the next click", async ({ page }) => {
+  await page.setViewportSize({ width: 1540, height: 900 });
+  const state = await openQueue(page);
+  const handle = grip(page, "w1");
+  const start = await centre(handle);
+  const pointer = mouse(page);
+  await pointer.down(start.x, start.y);
+  await pointer.move(start.x, start.y + 110);
+  await expect(rowOf(page, "w1")).toHaveAttribute("data-queue-drag", "held");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-queue-drag]")).toHaveCount(0);
+  await pointer.move(start.x, start.y);
+  await pointer.up();
+  await expect(handle).toHaveAttribute("aria-expanded", "false");
+  expect(state.moves).toEqual([]);
+  await handle.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+});
+
 test("a refused move returns the row and says why", async ({ page }) => {
   await page.setViewportSize({ width: 1540, height: 900 });
   await openQueue(page, { failures: [{ status: 409, error: "The queue order changed before this move. Nothing was moved. Check the order, then try again." }] });
@@ -475,6 +494,9 @@ for (const scheme of ["light", "dark"] as const) test(`the Queue label is centre
     for (const layout of ["List", "Small tiles", "Medium tiles", "Large tiles", "Two columns"]) {
       await grid.getByRole("button", { name: `${layout} layout` }).click();
       const card = rowOf(page, "w2");
+      // Finish the sidebar transition after a resize before comparing positions
+      // from separate browser calls. Measure the same layout as the screenshot.
+      await card.screenshot({ path: test.info().outputPath(`${layout}-${width}.png`), animations: "disabled" });
       const label = await box(card.getByText("Queue", { exact: true }));
       const handle = grip(page, "w2");
       const icon = await box(handle.locator("svg"));
@@ -497,7 +519,6 @@ for (const scheme of ["light", "dark"] as const) test(`the Queue label is centre
       } else {
         expect(label.x + label.width).toBeLessThanOrEqual(icon.x);
       }
-      await card.screenshot({ path: test.info().outputPath(`${layout}-${width}.png`), animations: "disabled" });
     }
   }
 });
