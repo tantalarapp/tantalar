@@ -154,3 +154,60 @@ test("a chosen tab stays marked when the entire page fits", async ({ page }) => 
   await page.waitForTimeout(400);
   await marked(page, "Artwork");
 });
+
+for (const [scheme, width, height] of [["dark", 390, 760], ["light", 390, 760], ["dark", 844, 390], ["dark", 768, 900], ["dark", 1440, 800], ["light", 1440, 800]] as const) {
+  test(`the way back stays on screen, clear of the links and the headings: ${scheme} ${width}`, async ({ page }) => {
+    await open(page, width, height, "", scheme);
+    const back = page.getByRole("link", { name: "Back to list", exact: true });
+    /** The one way back is whole, and nothing covers it. */
+    const reachable = async () => {
+      await expect(back).toHaveCount(1);
+      expect(await back.evaluate(link => {
+        const box = link.getBoundingClientRect();
+        return [[box.left + 4, box.top + 4], [box.right - 4, box.bottom - 4]].every(([x, y]) => link.contains(document.elementFromPoint(x!, y!)));
+      })).toBe(true);
+      expect((await back.boundingBox())!.height).toBeGreaterThanOrEqual(width < 768 ? 44 : 36);
+    };
+    const top = (await back.boundingBox())!;
+    await reachable();
+    await picture(page, `back-top-${scheme}-${width}`);
+    await page.mouse.move(width / 2, height / 2);
+    await page.mouse.wheel(0, 180);
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(100);
+    await reachable();
+    // The title card scrolls away under the row, and does not show around the button.
+    expect(await back.evaluate(link => {
+      const box = link.getBoundingClientRect();
+      return Boolean(document.elementFromPoint(box.right + 40, box.top + box.height / 2)?.closest(".manage-hero"));
+    })).toBe(false);
+    await picture(page, `back-hero-${scheme}-${width}`);
+    for (const name of ["Artwork", "Monitoring and quality", "Details", "Episodes and files", "History"]) {
+      await links(page).getByRole("button", { name }).click();
+      await page.waitForTimeout(800);
+      await marked(page, name);
+      await reachable();
+      const box = (await back.boundingBox())!, row = (await links(page).boundingBox())!;
+      expect(box.x).toBeCloseTo(top.x, 0);
+      expect(row.y, `links below the way back at ${name}`).toBeGreaterThanOrEqual(box.y + box.height);
+      if (width <= 1024) expect(row.y).toBeGreaterThanOrEqual(await back.evaluate(button => button.closest(".manage-back")!.getBoundingClientRect().bottom));
+      if (name === "Artwork") {
+        const heading = (await page.getByRole("heading", { name, exact: true, level: 2 }).boundingBox())!;
+        const covered = width > 1024 ? 64 : row.y + row.height;
+        expect(heading.y).toBeGreaterThanOrEqual(covered);
+        expect(heading.y - covered).toBeLessThan(80);
+      }
+      await picture(page, `back-${name.split(" ")[0]!.toLowerCase()}-${scheme}-${width}`);
+    }
+    await links(page).getByRole("button", { name: "Details" }).click();
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Harbour Lights, restored");
+    await page.mouse.move(width / 2, height / 2);
+    await page.mouse.wheel(0, 4000);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY)).toBeLessThanOrEqual(1);
+    await reachable();
+    await picture(page, `back-unsaved-${scheme}-${width}`);
+    await back.click();
+    const question = page.getByRole("dialog", { name: "Discard unsaved changes?" });
+    await question.getByRole("button", { name: "Keep editing" }).click();
+    await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("Harbour Lights, restored");
+  });
+}

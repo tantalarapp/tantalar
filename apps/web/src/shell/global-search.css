@@ -293,6 +293,7 @@ p.tantalar-global-search__privacy {
   .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand .tantalar-surface-name { display: none; }
   .tantalar-shell-header:has(.tantalar-global-search:not(.tantalar-library-search)) .tantalar-brand__mark {
     display: block;
+    margin: auto;
     width: 24px;
     height: 23px;
     fill: #c4f000;

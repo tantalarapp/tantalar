@@ -6,6 +6,54 @@ Control → System → Updates shows these notes to people who have an older ver
 - "Changes" comes first. At most 6 points, only what a person notices first. Each point is one short line of plain text and starts with its topic and a colon.
 - "Full changelog" comes below it, with every change that a person can notice, also the small ones. Each group is a heading such as "#### Downloads". Each point has the same form as above, and its topic is there one time in its group. Write it for a person who uses Tantalar: no links, names of people, addresses, file paths or commit IDs. Each place shows it closed. A version without it is older than this list.
 
+## 0.1.1-alpha.20270102.1883 · 0.1.1 alpha.20270102.1883
+
+### Changes
+
+- Downloads: Open History beside Queue to see the latest activity first, with the date and time in your time zone.
+- Connections: Test indexers, news servers and public webhooks before saving.
+- Download apps: Choose an app for Usenet and another for torrents. You can keep the built-in downloaders.
+
+### Full changelog
+
+#### Media
+
+- Continue watching: Select the title or episode text to open details. Select the picture to play or resume.
+- Episode dates: See the original air date beside the duration in episode lists.
+- Playback errors: The player shows one explanation and one retry button. If the server is converting too many videos, it tells you when to try again.
+
+#### Navigation
+
+- Headers: Phone headers leave more room for controls. Activity has no border, and Media settings has a transparent background.
+- Updates: Check the installed version, install method and update settings in one panel. Open Install history there to see previous installations.
+
+#### Indexers
+
+- Account limits: Shorter notes explain that zero means no limit for searches and grabs.
+- Connection tests: Test settings before saving, including during setup. Searches and feeds accept the site address or the API address. A 404 now shows that the address was not found.
+
+#### Downloads
+
+- Queue order: Use Move up or Move down to move a waiting download one place. These buttons replace dragging.
+- Removal messages: See whether the download was removed, the release was blocked and a replacement was found.
+- History: History lists finished, failed, cancelled and removed downloads. Search and sort it separately from the live queue.
+- Manual jobs: Check the format of a Usenet or torrent source without opening a file or starting a download.
+- Download apps: Connect and test SABnzbd, NZBGet, qBittorrent, Transmission or Deluge. These experimental plugins need the same folder path on both sides. The built-in VPN does not cover them.
+
+#### Managed titles
+
+- Release search: Blocked results show the reason and any previous download attempt. Allow again removes the block without starting a download.
+- Episode progress: Episodes and files shows queue, download and import progress for a matched episode. The file appears when the library lists it.
+- Back to list: The button stays visible as you scroll through a film or series.
+
+#### Usenet
+
+- News servers: Search, filter and sort servers without changing their download order. Test each server from the list or editor.
+
+#### Integrations
+
+- Webhooks: Send a signed test to a public address before you save a webhook.
+
 ## 0.1.1-alpha.20270101.1853 · 0.1.1 alpha.20270101.1853
 
 ### Changes

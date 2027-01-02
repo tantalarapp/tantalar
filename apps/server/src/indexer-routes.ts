@@ -74,6 +74,14 @@ const UpdateBody = Type.Object({
   tags: Type.Optional(TagsBody),
   limits: Type.Optional(LimitsBody),
 });
+const DraftBody = Type.Object({
+  id: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
+  protocol: ProtocolBody,
+  baseUrl: Type.String({ minLength: 1 }),
+  apiKey: Type.Optional(Type.String()),
+  siteFile: Type.Optional(SiteFileBody),
+  siteValues: Type.Optional(SiteValuesBody),
+});
 const InspectBody = Type.Object({ siteFile: SiteFileBody });
 const EnabledBody = Type.Object({ enabled: Type.Boolean() });
 
@@ -119,6 +127,18 @@ export function registerIndexerRoutes(app: FastifyInstance, deps: IndexerDeps): 
     if (!deps.csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
     try {
       return { site: await deps.service.inspectSiteFile((request.body as { siteFile: string }).siteFile) };
+    } catch (err) {
+      return reply.code(statusOf(err)).send({ error: (err as Error).message });
+    }
+  });
+
+  // Test the settings of an open form. Nothing of the form is saved.
+  app.post("/api/v1/indexers/test", { schema: { body: DraftBody } }, async (request: any, reply: any) => {
+    const auth = await deps.requireAdmin(request, reply);
+    if (!auth) return;
+    if (!deps.csrfOk(request)) return reply.code(403).send({ error: "csrf required" });
+    try {
+      return await deps.service.testDraft(request.body as never);
     } catch (err) {
       return reply.code(statusOf(err)).send({ error: (err as Error).message });
     }

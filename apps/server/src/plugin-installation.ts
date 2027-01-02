@@ -196,10 +196,10 @@ export class PluginInstallationManager {
       if (this.#opts.supervisor.get(id)) await this.#opts.supervisor.unmount(id);
     });
   }
-  async enableModule(id: string) {
+  async enableModule(id: string, connection?: PluginSet[string]) {
     return this.#exclusive(async () => {
-      const entry = this.#opts.desired[id];
-      if (!entry || !this.isDisabled(id)) throw error("This module is not disabled", 409);
+      const entry = connection ?? this.#opts.desired[id];
+      if (!entry || (!connection && !this.isDisabled(id))) throw error("This module is not disabled", 409);
       const enabled = { ...entry, enabled: true };
       const result = await this.#opts.lifecycle.apply({ ...this.#opts.desired, [id]: enabled });
       const failed = result.failed.find(f => f.pluginId === id);

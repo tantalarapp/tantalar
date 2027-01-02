@@ -23,10 +23,14 @@ export function openTitle(client: QueryClient, item: LibraryItem, trigger: strin
   if (event && (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
   event?.preventDefault();
   client.setQueryData(titleQueryKey(item.fileId), item);
-  opened = { fileId: item.fileId, trigger, entry: ++sequence };
+  visitTitle(item.fileId, titleHref(item.fileId), trigger);
+}
+
+export function visitTitle(fileId: string, href: string, trigger: string) {
+  opened = { fileId, trigger, entry: ++sequence };
   // History length includes forward entries, so it cannot identify this visit.
   const oldURL = window.location.href;
-  window.history.pushState({ mediaTitleEntry: opened.entry }, "", titleHref(item.fileId));
+  window.history.pushState({ mediaTitleEntry: opened.entry }, "", href);
   window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL, newURL: window.location.href }));
 }
 

@@ -54,7 +54,7 @@ export const CONTROL_CHILDREN = {
   ],
 } as const;
 
-export type ControlTab = "wanted" | "settings" | "runs" | "recycle" | "issues" | "rename";
+export type ControlTab = "history" | "wanted" | "settings" | "runs" | "recycle" | "issues" | "rename";
 
 /** Tabs of the Matching page. Files is the default and has no `tab` in the address. */
 export type MatchingTab = "files" | "issues" | "rename";

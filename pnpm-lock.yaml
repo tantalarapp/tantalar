@@ -124,9 +124,24 @@ importers:
       better-sqlite3:
         specifier: ^12.11.1
         version: 12.11.1
+      dev.tantalar.plugin.deluge:
+        specifier: workspace:*
+        version: link:../../plugins/deluge
       dev.tantalar.plugin.indexer-torznab-newznab:
         specifier: workspace:*
         version: link:../../plugins/indexer-torznab-newznab
+      dev.tantalar.plugin.nzbget:
+        specifier: workspace:*
+        version: link:../../plugins/nzbget
+      dev.tantalar.plugin.qbittorrent:
+        specifier: workspace:*
+        version: link:../../plugins/qbittorrent
+      dev.tantalar.plugin.sabnzbd:
+        specifier: workspace:*
+        version: link:../../plugins/sabnzbd
+      dev.tantalar.plugin.transmission:
+        specifier: workspace:*
+        version: link:../../plugins/transmission
       dev.tantalar.plugin.vpn-manager:
         specifier: workspace:*
         version: link:../../plugins/vpn-manager
@@ -235,6 +250,15 @@ importers:
         specifier: ^0.28.0
         version: 0.28.17
 
+  plugins/deluge:
+    dependencies:
+      '@tantalar/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@tantalar/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+
   plugins/fixture-download-client:
     dependencies:
       '@tantalar/contracts':
@@ -325,6 +349,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
 
+  plugins/nzbget:
+    dependencies:
+      '@tantalar/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@tantalar/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+
   plugins/qbittorrent:
     dependencies:
       '@tantalar/contracts':
@@ -382,6 +415,15 @@ importers:
       bittorrent-tracker:
         specifier: 11.2.3
         version: 11.2.3(supports-color@10.2.2)
+
+  plugins/transmission:
+    dependencies:
+      '@tantalar/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@tantalar/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
 
   plugins/usenet-native:
     dependencies:

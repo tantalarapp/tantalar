@@ -42,8 +42,12 @@ test("each issue badge opens its issue, and an acknowledgement keeps the failure
 
   await page.getByRole("link", { name: /^Open the issue on Downloads/ }).click();
   await expect(page.getByTestId("issues-downloads").getByRole("listitem")).toBeFocused();
-  await page.getByRole("button", { name: /^Show in queue/ }).click();
-  await expect(page.getByRole("tab", { name: "Queue", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: /^Show in history/ }).click();
+  await expect(page.getByRole("tab", { name: "History", exact: true })).toHaveAttribute("aria-selected", "true");
+
+  await expect(page.getByTestId("download-history-grid").locator("input[type=search], .tantalar-explorer__search input").first()).toHaveValue(/^The.Last.Observatory/);
+  await page.goBack();
+  await expect(page.getByTestId("queue-grid").locator(".tantalar-explorer__search input")).toHaveValue("");
 
   await page.getByRole("button", { name: /^Jobs ?, 1 failed, 1 warning$/ }).click();
   const panel = page.getByTestId("issues-jobs");

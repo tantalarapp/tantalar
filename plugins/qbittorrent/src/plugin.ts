@@ -25,11 +25,11 @@ import {
   type DownloadStatus,
   EventTypes,
 } from "@tantalar/contracts";
+import { httpTransport, qbitConnection, type QbitTransport } from "./connection.js";
 
 const CLIENT_CAPABILITY = "dev.tantalar.capability.download-client";
 const PLUGIN_ID = "dev.tantalar.plugin.qbittorrent";
 const MAX_TORRENT_FILE_BYTES = 10 * 1024 * 1024;
-const REQUEST_TIMEOUT_MS = 15_000;
 /** qBittorrent applies an add, a start or a removal a moment after its answer. */
 const APPLY_TIMEOUT_MS = 5_000;
 
@@ -42,75 +42,6 @@ const manifest = validateManifest({
   subscriptions: [],
   entry: { command: "node dist/plugin.js" },
 });
-
-/** One WebUI call. The status stays visible, because it is a part of several answers. */
-export interface QbitTransport {
-  call(method: "GET" | "POST", path: string, fields?: Record<string, string>, torrentFile?: Uint8Array): Promise<{ status: number; text: string }>;
-}
-
-function defaultTransport(cfg: Record<string, unknown>): QbitTransport {
-  if (cfg.transport === "memory") return memoryTransport(cfg.memoryState as Record<string, unknown> | undefined);
-  const baseUrl = String(cfg.baseUrl ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
-  const username = String(cfg.username ?? "");
-  const password = String(cfg.password ?? "");
-  // The WebUI refuses a request whose Referer or Origin is another site.
-  const headers = { referer: baseUrl };
-  const send = async (path: string, init: RequestInit): Promise<Response> => {
-    try { return await fetch(`${baseUrl}${path}`, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }); }
-    catch { throw new DownloadClientError("unavailable", "qBittorrent did not answer. Check its address."); }
-  };
-
-  let session: Promise<string> | null = null;
-  const signIn = async (): Promise<string> => {
-    // Without a name, qBittorrent must trust the address of Tantalar.
-    if (!username) return "";
-    const res = await send("/api/v2/auth/login", { method: "POST", headers, body: new URLSearchParams({ username, password }) });
-    // Up to 5.1 a wrong password gives 200 with "Fails.". Later versions give 401. The cookie name also differs.
-    if (res.status === 401 || res.status === 403 || (await res.text()).startsWith("Fails")) {
-      throw new DownloadClientError("blocked", "qBittorrent refused the sign-in. Check the address, user name and password, then restart this plugin.");
-    }
-    // A reverse proxy can answer while qBittorrent does not run.
-    if (!res.ok) throw new DownloadClientError("unavailable", `qBittorrent is not available at its address (HTTP ${res.status}).`);
-    return res.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ");
-  };
-  // qBittorrent bans an address after a few wrong passwords, so a refused sign-in is not sent again.
-  // An answer without a cookie is no session, for example the page of a reverse proxy.
-  const cookie = (): Promise<string> => session ??= signIn().then((sid) => {
-    if (!sid) session = null;
-    return sid;
-  }, (error: unknown) => {
-    if ((error as DownloadClientError).code !== "blocked") session = null;
-    throw error;
-  });
-
-  return {
-    async call(method, path, fields = {}, torrentFile) {
-      const request = async (sid: string): Promise<Response> => {
-        const auth = sid ? { ...headers, cookie: sid } : headers;
-        if (method === "GET") return send(`${path}?${new URLSearchParams(fields)}`, { headers: auth });
-        let body: URLSearchParams | FormData = new URLSearchParams(fields);
-        if (torrentFile) {
-          body = new FormData();
-          for (const [key, value] of Object.entries(fields)) body.set(key, value);
-          body.set("torrents", new Blob([new Uint8Array(torrentFile)], { type: "application/x-bittorrent" }), "release.torrent");
-        }
-        return send(path, { method, headers: auth, body });
-      };
-      let sid = await cookie();
-      let res = await request(sid);
-      // The session ended, or qBittorrent restarted.
-      if (res.status === 403 && sid) {
-        if (await session === sid) session = null;
-        sid = await cookie();
-        res = await request(sid);
-      }
-      if (res.status === 401 || res.status === 403) {
-        throw new DownloadClientError("unavailable", "qBittorrent refused access. Check the address, user name and password.");
-      }
-      return { status: res.status, text: await res.text() };
-    },
-  };
-}
 
 /**
  * In-memory transport (config `transport: "memory"`): gives the answers of
@@ -369,12 +300,12 @@ const plugin: PluginDefinition = definePlugin({
   mount(ctx) {
     releaseRequest = ctx.releaseRequest;
     const cfg = ctx.config;
-    transport = defaultTransport(cfg);
+    transport = cfg.transport === "memory" ? memoryTransport(cfg.memoryState as Record<string, unknown> | undefined) : httpTransport(cfg);
     emitFn = async (type, payload, opts) => {
       await ctx.emit(type, payload, opts);
     };
     ctx.log("info", "qbittorrent plugin mounted");
-    ctx.log("warn", "qBittorrent is experimental. It imports a finished download only when Tantalar sees the files at the same path as qBittorrent and that folder is in sourceRoots of the library plugin. Use Native Torrent if you are not sure.");
+    ctx.log("warn", "qBittorrent is experimental. It imports a finished download only when Tantalar sees the files at the same path as qBittorrent and that folder is the finished downloads folder in Acquisition, or is in sourceRoots of the library plugin. Use Native Torrent if you are not sure.");
   },
   unmount(ctx) {
     releaseRequest = undefined;
@@ -424,6 +355,9 @@ const plugin: PluginDefinition = definePlugin({
         case "remove":
           await remove(payload);
           return { removed: true };
+        // The session of this plugin answers. A refused sign-in is not sent again, because qBittorrent bans an address.
+        case "connection-status":
+          return qbitConnection(transport);
         case "conformance-probe":
           return { ok: true };
         default:

@@ -111,7 +111,7 @@ it("retries or shows the exact download", async () => {
   const action = vi.spyOn(api, "queueAction").mockResolvedValue({});
   const onShowDownload = vi.fn();
   mount("downloads", { onShowDownload });
-  await userEvent.click(await screen.findByRole("button", { name: "Show in queue: Avengers.1080p" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Show in history: Avengers.1080p" }));
   expect(onShowDownload).toHaveBeenCalledWith(downloadIssue);
   await userEvent.click(screen.getByRole("button", { name: "Retry: Avengers.1080p" }));
   expect(action).toHaveBeenCalledWith("d1", "retry", { expectedState: "failed" });

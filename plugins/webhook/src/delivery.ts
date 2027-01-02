@@ -2,6 +2,9 @@
  * Signed webhook delivery. The webhook plugin, the core deliveries and the
  * Test delivery button all send with this code, so a receiver sees one signature.
  */
+import http from "node:http";
+import https from "node:https";
+import { PublicAgent } from "@tantalar/plugin-sdk/public-agent";
 import { createHmac } from "node:crypto";
 
 export interface WebhookRequest {
@@ -28,6 +31,34 @@ export interface WebhookResult {
 function sign(secret: string, body: string, timestamp: number): string {
   const mac = createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex");
   return `t=${timestamp},v1=${mac}`;
+}
+
+/** A draft may point anywhere. Check DNS at connect time and never follow a redirect. */
+export async function testPublicWebhook(url: URL, secret: string): Promise<WebhookResult> {
+  const agent = new PublicAgent();
+  const body = JSON.stringify({ test: true, sentAt: new Date().toISOString() });
+  const transport = url.protocol === "https:" ? https : http;
+  try {
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = transport.request(url, {
+        method: "POST", agent, signal: AbortSignal.timeout(8000),
+        headers: {
+          "content-type": "application/json",
+          "x-tantalar-signature": sign(secret, body, Math.floor(Date.now() / 1000)),
+        },
+      }, response => {
+        resolve(response.statusCode ?? 0);
+        response.destroy();
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+    return { ok: status >= 200 && status < 300, status };
+  } catch {
+    return { ok: false, status: 0 };
+  } finally {
+    agent.destroy();
+  }
 }
 
 export async function deliverWebhook(request: WebhookRequest): Promise<WebhookResult> {

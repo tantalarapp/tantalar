@@ -43,6 +43,10 @@
   margin: 0;
 }
 
+.tantalar-settings-panel__body + .tantalar-settings-rows {
+  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+}
+
 /* One fact or setting per row: title on the left, value and help on the right. */
 .tantalar-settings-row {
   display: grid;

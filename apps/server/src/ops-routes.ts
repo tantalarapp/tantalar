@@ -32,7 +32,7 @@ import { fuzzyMatcher } from "./fuzzy-search.js";
 import { libraryNames, nameRanker, titleNamesOf } from "./name-rank.js";
 import { Type, type Static } from "@sinclair/typebox";
 import { createHash, randomUUID } from "node:crypto";
-import { deliverWebhook } from "dev.tantalar.plugin.webhook/delivery";
+import { deliverWebhook, testPublicWebhook } from "dev.tantalar.plugin.webhook/delivery";
 import { createMovieMetadataService } from "./movie-metadata.js";
 import { KeptLists, MEDIA_TAGS_OWNER } from "./kept-lists.js";
 import { titleAddedDates, titleCoverage, type MissingEpisodes } from "./title-coverage.js";
@@ -46,7 +46,7 @@ import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { sql, type Kysely } from "kysely";
 import { DownloadJobStore, LibraryRepository, currentSpaceWait, importFailure, isReplaceable, ReleaseDecisionStore, PluginDocumentStore, humanReason, jsonText, type Db } from "@tantalar/db";
-import { API_KEY_SCOPES, detectVideoCodec, isBlurayRemux, type ApiKeyScope, type FileVideoCodecName, uuidv7, EventTypes, SPACE_WAIT_WARNING_PREFIX, parseEpisodeItemKey, countEpisodeBacklog, nextFreeSpecial, isDownloadClientError, grabPauseOf, validateDownloadRequest, type BrowserCapabilities, type MediaMetadataSnapshot, type DownloadJobRecord, type DownloadStatus, type PlaybackPolicy, type QualityProfile } from "@tantalar/contracts";
+import { API_KEY_SCOPES, detectVideoCodec, isBlurayRemux, type ApiKeyScope, type FileVideoCodecName, uuidv7, EventTypes, SPACE_WAIT_WARNING_PREFIX, parseEpisodeItemKey, countEpisodeBacklog, nextFreeSpecial, isDownloadClientError, grabPauseOf, validateDownloadRequest, type BrowserCapabilities, type MediaMetadataSnapshot, type DownloadJobRecord, type DownloadStatus, type PlaybackPolicy, type QualityProfile, type ReleaseKind } from "@tantalar/contracts";
 import { API_KEY_PREFIX, AuthService, type Role } from "./auth.js";
 import { getInternalApiKey } from "./internal-api-key.js";
 import type { Supervisor } from "./supervisor.js";
@@ -82,9 +82,11 @@ import { Backups, CONFIGURATION_LIMIT } from "./backups.js";
 import { describePluginDisableImpact, type PluginInstallationManager } from "./plugin-installation.js";
 import { DEFAULT_PLUGIN_PACKAGE_LIMITS } from "./plugin-package.js";
 import { DEFAULT_CONFIG } from "@tantalar/config";
-import { AMBIGUOUS_DOWNLOAD_REASON, isUnknownDownload, LOST_DOWNLOAD_REASON, notImportedNote, QueueJobOwners } from "./download-manager.js";
+import { AMBIGUOUS_DOWNLOAD_REASON, isUnknownDownload, LOST_COMPLETED_WARNING, LOST_DOWNLOAD_REASON, notImportedNote, QueueJobOwners } from "./download-manager.js";
 import { usageDay, type DiskReading, type DownloadUsageRecorder } from "./download-usage.js";
 import type { SystemLoadMonitor } from "./system-load.js";
+import { registerDownloadAppRoutes, type DownloadApps } from "./download-apps.js";
+import { appInUse, clientsOf, downloadAppMessage, downloadClientFor } from "./download-route.js";
 import { registerDownloadSettingsRoutes } from "./download-settings-routes.js";
 import { fileBluRayRemux, remuxField, type FileSource } from "./file-sources.js";
 import { fileVideoCodec, videoCodecsOf, videoQuality, type MediaProbeDetail } from "./media-probe.js";
@@ -93,7 +95,7 @@ import { INCIDENT_DISMISSALS_KEY, readIncidentDismissals, type IncidentDismissal
 import { preferencesText } from "./ui-preferences.js";
 import { duplicateGroups } from "./duplicate-evidence.js";
 import { SEEDS_PER_SOURCE, suggestionGroups, titleIds, watchedTitleIds, type SeedSource } from "./discover-suggestions.js";
-import { FilmListNotFoundError, FilmListValidationError, type FilmListService } from "./film-lists.js";
+import { validatePublicUrl, FilmListNotFoundError, FilmListValidationError, type FilmListService } from "./film-lists.js";
 
 /** Scanned files keep this key prefix until they are identified. */
 const UNMATCHED_PREFIX = "existing:";
@@ -141,6 +143,8 @@ export interface OpsDeps {
   /** Names the state of every input of the list of managed titles. Null: unknown, so no list is kept. */
   managedRevision?: () => Promise<string | null>;
   pluginInstallations?: PluginInstallationManager;
+  /** The connections to the download apps. */
+  downloadApps?: DownloadApps;
   backups?: Backups;
   library?: import("./library.js").LibraryService;
   indexerSettings?: IndexerSettingsService;
@@ -387,6 +391,21 @@ function queueJobJson(j: DownloadJobRecord) {
     createdAt: j.createdAt,
     updatedAt: j.updatedAt,
   };
+}
+/** Why a download failed, without the advice to search for another release. */
+const failureCause = (j: DownloadJobRecord) => queueJobJson(j).failureReason?.replace(/\s*Search for (?:another|an unencrypted) release\.$/, "");
+
+/** The newest download of each link of an item that ended or left the queue. A download that still runs is no earlier attempt. */
+function previousAttempts(downloads: readonly DownloadJobRecord[]) {
+  return new Map(downloads.flatMap(j => {
+    const { state, failureReason } = queueJobJson(j);
+    // Removal ends the queue action but keeps the import warning on the completed transfer.
+    const failed = state === "failed" || (state === "completed" && !j.importHandoffPath && failureReason);
+    const outcome = failed ? "failed" as const : j.importHandoffPath ? "imported" as const : undefined;
+    if (!outcome && !j.removed && state !== "cancelled") return [];
+    const reason = outcome === "failed" ? failureCause(j) : undefined;
+    return [[j.sourceRef, { at: j.createdAt, ...(outcome ? { outcome } : {}), ...(reason ? { reason } : {}) }] as const];
+  }));
 }
 const DOWNLOAD_ISSUE = { failed: "Download failed", import: "Import failed", space: "Waiting for space" } as const;
 
@@ -1894,6 +1913,28 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     },
   );
 
+  // Only the admin session sees queue activity. Never infer an episode from a release title.
+  const episodeTransfers = async (id: string) => {
+    const transfers = new Map<string, { stage: string; percent?: number; rank: number }>();
+    for (const job of await jobs.seriesTransfers(id)) {
+      const match = parseEpisodeItemKey(job.itemKey);
+      if (match?.seriesId !== id) continue;
+      const progress = job.state === "completed" ? deps.supervisor.getImportProgress(job.jobId) : undefined;
+      if (job.state === "completed" && !progress && (importFailure(job) || notImportedNote(job.warnings) || job.warnings.includes(LOST_COMPLETED_WARNING))) continue;
+      const activity = job.state === "downloading" || job.state === "queued" ? queueOwners.activities.get(job.jobId).activity : undefined;
+      const stage = progress?.phase ?? (job.state === "completed" ? "awaiting_import" : currentSpaceWait(job) ? "space" :
+        activity?.phase === "waiting" && activity.step === "processing" ? "processing" : activity?.phase ?? job.state);
+      const percent = progress ? (progress.totalBytes > 0 ? 100 * progress.bytes / progress.totalBytes : undefined)
+        : activity ? activity.percent : job.state === "downloading" || job.state === "paused" ? job.progressPercent : undefined;
+      const rank = progress ? 5 : job.state === "completed" ? 4 : job.state === "downloading" ? 3 : job.state === "queued" ? 2 : 1;
+      for (const key of match.episodeKeys) {
+        if ((transfers.get(key)?.rank ?? 0) >= rank) continue;
+        transfers.set(key, { stage, rank, ...(percent === undefined ? {} : { percent: Math.min(100, Math.max(0, Math.floor(percent))) }) });
+      }
+    }
+    return transfers;
+  };
+
   // `view=files` adds the files and the file status of each episode, and a row for each file whose episode is not listed.
   app.get("/api/v1/acquisition/managed/series/:id/episodes", async (request: Req, reply: any) => {
     const actor = await requireScopedAccess(request, reply, "acquisition.read");
@@ -1919,8 +1960,13 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         // An API key does not see names, so its search must not tell them either.
         ...(actor.isApiKey ? {} : { name: (row: Row) => row.files.map(fileNameOf) }),
       }, { filterOnly: ["season", "fileStatus"] });
+      const transfers = actor.isApiKey ? undefined : await episodeTransfers(id);
       return {
-        items: page.items.map(row => ({ ...row, files: row.files.map(file => publicFile(file, actor.isApiKey)) })),
+        items: page.items.map(row => {
+          const live = transfers?.get(row.episodeKey);
+          return { ...row, files: row.files.map(file => publicFile(file, actor.isApiKey)),
+            ...(live ? { transfer: { stage: live.stage, percent: live.percent } } : {}) };
+        }),
         total: page.total,
         facets: { ...collectionFacets(rows, { season: fields.season, fileStatus: status }), ...collectionFacets(files, fileFilters) },
       };
@@ -2383,7 +2429,8 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     "/api/v1/acquisition/managed/:kind/:id/releases",
     { schema: { params: ManagedMediaParams, querystring: ManagedReleaseQuery } },
     async (request: Req, reply: any) => {
-      if (!(await requireScopedAccess(request, reply, "acquisition.read"))) return;
+      const actor = await requireScopedAccess(request, reply, "acquisition.read");
+      if (!actor) return;
       const params = request.params as { kind: "movie" | "series"; id: string };
       const query = request.query as { episodeKey?: string; query?: string; versionId?: string };
       // One provider serves all configured indexers, so the search result cannot name a single one that failed.
@@ -2396,6 +2443,11 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         const named = failed.filter((failure) => failure.correlationId === result.correlationId).map(({ correlationId: _, ...failure }) => failure);
         const assessments = new Map((result.verdict.assessments ?? []).map((assessment) => [assessment.guid, assessment]));
         const rank = new Map(result.verdict.rankedGuids.map((guid, index) => [guid, index]));
+        const attempts = actor.isApiKey ? undefined : previousAttempts(await jobs.listForItem(result.context.itemKey));
+        const attemptOf = ({ release }: (typeof result.candidates)[number]) => {
+          const previousAttempt = attempts?.get(releaseSourceRef(release.downloadUrl));
+          return previousAttempt ? { previousAttempt } : {};
+        };
         const blockOf = ({ release }: (typeof result.candidates)[number]) => {
           const block = result.blocks.find(({ guid }) => guid === release.guid || guid === queueBlockKey(result.context.itemKey, releaseSourceRef(release.downloadUrl)));
           return block ? { blocked: { id: blockId(block.guid), reason: block.reason, since: block.createdAt } } : {};
@@ -2422,6 +2474,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
                 message: humanReason(code, { quality: candidate.quality }),
               })),
               ...blockOf(candidate),
+              ...attemptOf(candidate),
               rank: rank.get(candidate.release.guid) ?? null,
             }))
             .sort((a, b) => (a.rank ?? Number.MAX_SAFE_INTEGER) - (b.rank ?? Number.MAX_SAFE_INTEGER)),
@@ -2593,7 +2646,8 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         const statusCode = (error as { statusCode?: number }).statusCode;
         if (statusCode && statusCode < 500) return reply.code(statusCode).send({ error: (error as Error).message });
         const message = error instanceof Error ? error.message : "";
-        const reason = /no download roots configured/i.test(message) ? "Configure a download directory in Acquisition before grabbing releases."
+        const reason = downloadAppMessage(error) ? downloadAppMessage(error)
+          : /no download roots configured/i.test(message) ? "Configure a download directory in Acquisition before grabbing releases."
           : /internet torrent downloads are disabled/i.test(message) ? "Internet torrent downloads are disabled. Enable them in Acquisition → Torrent."
           : /kill switch|tunnel.*health/i.test(message) ? "The VPN dispatch check blocked this release. Check Acquisition → VPN."
           : /no servers|credentials|authentication/i.test(message) ? "Check the Usenet server credentials in Acquisition."
@@ -2998,6 +3052,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
   });
 
   registerDownloadSettingsRoutes(app, { container: deps.container, requireAdmin, audit });
+  if (deps.downloadApps) registerDownloadAppRoutes(app, { apps: deps.downloadApps, requireAdmin, audit });
 
   // Aggregate speed of reporting clients, independent of queue filters and pages. Memory only.
   // `samples` holds the last 5 minutes, or only the samples after `since`, so a page that
@@ -3062,7 +3117,8 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
 
   app.get("/api/v1/queue", async (request: Req, reply: any) => {
     if (!(await requireQueueAccess(request, reply, "queue.read"))) return;
-    const includeHistory = request.query?.["includeHistory"] === "1" || request.query?.["includeHistory"] === "true";
+    const view = request.query?.["view"];
+    const includeHistory = view === "history" || (view !== "live" && (request.query?.["includeHistory"] === "1" || request.query?.["includeHistory"] === "true"));
     const jobId = request.query?.["jobId"];
     const records = (await jobs.list({ includeHistory })).filter(job => typeof jobId !== "string" || job.jobId === jobId);
     const [managed, custom, places] = await Promise.all([managedMediaForKeys(records.map(job => job.itemKey)), managedArtwork.versions(), queuePlaces(deps.container, records)]);
@@ -3086,6 +3142,12 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       } : undefined;
       const queue = places.get(job.jobId)?.queue;
       return { ...base, ...(queue ? { queue } : {}), ...(search ? { search } : {}), ...(activity ? { activity } : {}), ...(articles ? { articles } : {}), ...(availability ? { availability } : {}), ...(importProgress ? { status: "importing", importProgress } : {}), ...(media ? { media } : {}) };
+    }).filter(job => {
+      // Older clients and direct record links keep the combined collection.
+      if (view !== "live" && view !== "history") return true;
+      const finished = job.removed || job.state === "failed" || job.state === "cancelled"
+        || (job.state === "completed" && job.status !== "awaiting_import" && job.status !== "importing");
+      return view === "history" ? finished : !finished;
     });
     // Each row needs up to two badge queries, so only the returned rows get them.
     const withVersion = async (job: typeof enriched[number]) => {
@@ -3101,13 +3163,15 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       progressPercent: (job: typeof enriched[number]) => job.progressPercent,
       retryCount: (job: typeof enriched[number]) => job.retryCount,
       priority: (job: typeof enriched[number]) => job.priority,
+      updatedAt: (job: typeof enriched[number]) => Date.parse(job.updatedAt),
       queueOrder: (job: typeof enriched[number]) => places.get(job.jobId)?.rank ?? Number.MAX_SAFE_INTEGER,
       failure: (job: typeof enriched[number]) => job.failureReason ?? job.spaceWait,
       handoff: (job: typeof enriched[number]) => job.importHandoffPath,
       videoCodec: (job: typeof enriched[number]) => job.videoCodec,
       bluRayRemux: (job: typeof enriched[number]) => job.bluRayRemux,
     };
-    const page = collectionPage(enriched, request.query, fields, { filterOnly: ["videoCodec", "bluRayRemux", "queueOrder"] });
+    const query = includeHistory && !request.query.sort ? { ...request.query, sort: "updatedAt", desc: "true" } : request.query;
+    const page = collectionPage(enriched, query, fields, { filterOnly: ["videoCodec", "bluRayRemux", "queueOrder", "updatedAt"] });
     return { jobs: await Promise.all(page.items.map(withVersion)), total: page.total, facets: collectionFacets(enriched, { state: fields.state, source: fields.source, videoCodec: fields.videoCodec, bluRayRemux: fields.bluRayRemux }) };
   });
 
@@ -3130,15 +3194,15 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       return reply.code(400).send({ error: (err as Error).message });
     }
     const source = download.kind === "nzb" ? "usenet" : "torrent";
-    const providerId = download.kind === "torrent"
-      ? "dev.tantalar.plugin.torrent-native"
-      : "dev.tantalar.plugin.usenet-native";
     const existing = await jobs.findActive(download.itemKey, source);
     if (existing && importFailure(existing)) return reply.code(409).send({ error: heldDownload(existing, download.sourceUrl) });
     if (existing && !isReplaceable(existing)) return reply.code(200).send({ job: queueJobJson(existing), created: false });
     let provider;
+    let providerId: string;
     try {
-      provider = deps.container.resolveProvider("dev.tantalar.capability.download-client", providerId);
+      provider = await downloadClientFor(deps.container, download.kind);
+      providerId = provider.pluginId;
+      if (!clientsOf(download.kind).includes(providerId)) throw new Error(`The ${download.kind === "nzb" ? "Usenet" : "torrent"} downloader is not running.`);
       if (deps.container.hasProviders("dev.tantalar.capability.vpn-binding")) {
         const vpn = deps.container.resolve("dev.tantalar.capability.vpn-binding");
         const gate = await vpn.invoke("pre-dispatch-check", { clientId: providerId }) as { allowDispatch?: boolean; health?: string };
@@ -3160,7 +3224,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         });
       }
     } catch (err) {
-      return reply.code(503).send({ error: (err as Error).message });
+      return reply.code(503).send({ error: downloadAppMessage(err) ?? (err as Error).message });
     }
     let status: DownloadStatus;
     let droppedJobId: string | undefined;
@@ -3176,6 +3240,8 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       const pause = grabPauseOf(err);
       if (pause) return reply.code(409).send({ error: pause.cause, retryAt: pause.until });
       const message = err instanceof Error ? err.message : "";
+      const app = downloadAppMessage(err);
+      if (app) return reply.code(502).send({ error: app });
       if (/internet torrent downloads are disabled/i.test(message)) {
         return reply.code(409).send({ error: "Internet torrent downloads are disabled. Enable them in Acquisition → Torrent." });
       }
@@ -3395,7 +3461,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
           await jobs.retry(jobId);
         } catch (err) {
           if (isUnknownDownload(err)) return reply.code(409).send({ error: LOST_DOWNLOAD_REASON });
-          return reply.code(409).send({ error: (err as Error).message });
+          return reply.code(409).send({ error: downloadAppMessage(err) ?? (err as Error).message });
         }
         break;
       }
@@ -3435,7 +3501,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         if (blocksRelease) {
           try {
             const guid = queueBlockKey(record.itemKey, record.sourceRef);
-            const failure = queueJobJson(record).failureReason?.replace(/\s*Search for (?:another|an unencrypted) release\.$/, "");
+            const failure = failureCause(record);
             const entry = await decisions.block({ guid, itemKey: record.itemKey, reason: `Removed from Downloads${failure ? `. ${failure}` : ""}` });
             releaseBlocked = entry.itemKey === record.itemKey && (entry.expiresAt === null || entry.expiresAt > new Date().toISOString());
             if (releaseBlocked) {
@@ -3466,8 +3532,8 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
       default:
         return reply.code(400).send({ error: "unknown action" });
       }
-    } catch {
-      return reply.code(502).send({ error: "Download provider action failed." });
+    } catch (err) {
+      return reply.code(502).send({ error: downloadAppMessage(err) ?? "Download provider action failed." });
     }
     if (body.action !== "prioritize") queueOwners.activities.set(jobId, undefined);
     const next = await jobs.get(jobId);
@@ -3749,6 +3815,20 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
     if (!(await requireAdmin(request, reply))) return;
     const rows = await db.selectFrom("outbound_webhooks").selectAll().orderBy("createdAt asc").execute();
     return { webhooks: rows.map(webhookRow) };
+  });
+
+  app.post("/api/v1/webhooks/test", { schema: { body: WebhookBody } }, async (request: Req, reply: any) => {
+    if (!(await requireAdmin(request, reply))) return;
+    const { url, secretEnvVar } = request.body as { url: string; secretEnvVar: string };
+    let destination: URL;
+    try {
+      destination = validatePublicUrl(url);
+    } catch {
+      return reply.code(400).send({ error: "Use a public HTTP or HTTPS address without embedded credentials." });
+    }
+    const secret = Object.hasOwn(process.env, secretEnvVar) && process.env[secretEnvVar];
+    if (!secret) return reply.code(409).send({ ok: false, code: "skipped_no_secret" });
+    return testPublicWebhook(destination, secret);
   });
 
   app.post("/api/v1/webhooks", { schema: { body: WebhookBody } }, async (request: Req, reply: any) => {
@@ -4378,6 +4458,7 @@ export function registerOpsRoutes(app: FastifyInstance, deps: OpsDeps, metadata 
         torrentEngineMounted: deps.container.hasProviders("dev.tantalar.capability.torrent.engine"),
         usenetEngineMounted: deps.container.hasProviders("dev.tantalar.capability.usenet.engine"),
         vpnMounted: deps.container.hasProviders("dev.tantalar.capability.vpn-binding"),
+        downloadApps: { usenet: await appInUse(deps.container, "nzb"), torrent: await appInUse(deps.container, "torrent") },
       },
       recentIncidents,
       recentIncidentTotal,

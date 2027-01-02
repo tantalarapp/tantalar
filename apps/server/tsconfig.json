@@ -10,7 +10,12 @@
     { "path": "../../packages/contracts" },
     { "path": "../../packages/db" },
     { "path": "../../packages/plugin-sdk" },
+    { "path": "../../plugins/deluge" },
     { "path": "../../plugins/indexer-torznab-newznab" },
+    { "path": "../../plugins/nzbget" },
+    { "path": "../../plugins/qbittorrent" },
+    { "path": "../../plugins/sabnzbd" },
+    { "path": "../../plugins/transmission" },
     { "path": "../../plugins/vpn-manager" },
     { "path": "../../plugins/webhook" }
   ],

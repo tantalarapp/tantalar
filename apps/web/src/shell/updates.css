@@ -38,6 +38,17 @@
   --tantalar-segmented-track: var(--tantalar-color-bg, #f5f6fa);
 }
 
+.updates-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr));
+  align-items: start;
+  gap: 16px;
+  min-width: 0;
+}
+
+.updates-overview > :only-child { grid-column: 1 / -1; }
+.updates-overview > .updates-card > .updates-card__head { min-height: 3.875rem; }
+
 .updates-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) minmax(17.5rem, 1fr);
@@ -46,11 +57,14 @@
   min-width: 0;
 }
 
-.updates-main,
 .updates-aside {
   display: grid;
   gap: 16px;
   min-width: 0;
+}
+
+@media (max-width: 56em) {
+  .updates-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 .updates-live-single {
@@ -224,10 +238,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 4px 16px;
-  padding: 12px 16px;
-  border: 1px solid var(--tantalar-color-border, #2c3143);
-  border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface-raised, #222634);
 }
 
 .updates-version-row {
@@ -294,10 +304,6 @@
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 12px 16px;
-  padding: 12px 16px;
-  border: 1px solid var(--tantalar-color-border, #2c3143);
-  border-radius: var(--tantalar-radius-md, 8px);
-  background: var(--tantalar-color-surface-raised, #222634);
 }
 
 .updates-transition__item {
@@ -469,24 +475,38 @@
   font-weight: 500;
 }
 
-/* Compact install metadata footer merged into the daily check card. */
-.updates-meta-footer {
+.updates-settings {
   display: grid;
-  gap: 8px;
-  margin: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  align-items: center;
+  gap: 12px 40px;
   padding: 12px 20px;
-  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+  border-top: 1px solid var(--updates-rail);
 }
 
-.updates-meta-footer--solo {
-  border-top: 0;
-  padding: 16px 20px;
+.updates-method {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Platform marks from Simple Icons 11 (CC0), served locally. */
+.updates-method [data-platform] { width: 18px; height: 18px; background: currentColor; mask: var(--logo) center / contain no-repeat; }
+.updates-method [data-platform="unraid"] { --logo: url("./brand/unraid.svg?inline"); }
+.updates-method [data-platform="linux"] { --logo: url("./brand/linux.svg?inline"); }
+.updates-method [data-platform="kubernetes"] { --logo: url("./brand/kubernetes.svg?inline"); }
+.updates-method [data-platform="source"] { background: url("/brand/favicon.svg") center / contain no-repeat; mask: none; }
+
+.updates-meta-footer {
+  display: grid;
+  gap: 6px;
+  margin: 0;
 }
 
 .updates-meta-footer__row {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 4px 12px;
   font-size: 0.8125rem;
@@ -507,19 +527,12 @@
 
 .updates-toggle {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 16px 20px;
+  gap: 12px;
 }
 
-.updates-toggle__copy {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-
-.updates-toggle__copy h2 {
+.updates-toggle h3 {
   margin: 0;
   font-size: 0.9375rem;
   font-weight: 600;
@@ -782,84 +795,22 @@
   border-top: 1px solid var(--tantalar-color-border, #2d3039);
 }
 
-/* Install history structured timeline. */
-.updates-installs {
-  border-top: 1px solid var(--tantalar-color-border, #2d3039);
-  padding: 12px 20px 16px;
-}
+.updates-install-history .updates-older--toggle { padding-inline: 0; }
 
-.updates-installs[data-nested] {
-  border-top: 0;
-  padding-top: 4px;
+.updates-install-history {
+  border-top: 1px solid var(--updates-rail);
+  padding-inline: 20px;
 }
 
 .updates-install {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
-  gap: 0 10px;
-  padding: 8px 0;
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.updates-install__rail {
-  position: relative;
   display: flex;
-  justify-content: center;
-  padding-top: 6px;
-}
-
-/* Continuous 1px vertical rail from center of first dot to center of last dot. */
-.updates-install__rail::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: -8px;
-  bottom: -8px;
-  width: 1px;
-  transform: translateX(-0.5px);
-  background: var(--updates-rail);
-}
-
-.updates-install:first-child > .updates-install__rail::before {
-  top: 10.5px;
-}
-
-.updates-install:last-child > .updates-install__rail::before {
-  bottom: auto;
-  height: 18.5px;
-}
-
-.updates-install:first-child:last-child > .updates-install__rail::before {
-  display: none;
-}
-
-.updates-install__node {
-  position: relative;
-  z-index: 1;
-  width: 9px;
-  height: 9px;
-  border: 1.5px solid var(--updates-node-ring);
-  border-radius: 50%;
-  background: var(--updates-node-fill);
-  box-sizing: border-box;
-}
-
-.updates-install__node[data-tone="current"] {
-  border-color: var(--tantalar-color-primary, #c4f000);
-  background: var(--tantalar-color-primary, #c4f000);
-}
-
-.updates-install__node[data-tone="failed"] {
-  border-color: var(--tantalar-color-danger, #ff6f6a);
-  background: var(--tantalar-color-danger, #ff6f6a);
-}
-
-.updates-install__body {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--updates-rail);
+  overflow-wrap: anywhere;
 }
 
 .updates-install__head {
@@ -875,13 +826,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.updates-install__transition {
-  color: var(--tantalar-color-text-dimmed, #a3a8b3);
-  font-size: 0.8125rem;
-  font-variant-numeric: tabular-nums;
-}
-
 .updates-install__detail {
+  flex-basis: 100%;
   color: var(--tantalar-color-text, #f2f4ee);
   font-size: 0.8125rem;
 }
@@ -1322,23 +1268,16 @@
   white-space: nowrap;
 }
 
-@media (max-width: 56em) {
-  .updates-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 @media (max-width: 40em) {
   .updates-card__head,
   .updates-hero__section,
   .updates-install-block,
   .updates-manual,
-  .updates-meta-footer,
-  .updates-toggle,
+  .updates-settings,
   .updates-version,
   .updates-list,
   .updates-changelog__entry,
-  .updates-installs,
+  .updates-install-history,
   .updates-history__state,
   .updates-live__versions,
   .updates-meter-block,

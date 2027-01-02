@@ -1,0 +1,75 @@
+/* One button with two parts: the current choice, and the arrow at its end. Only the outer shape has corners. */
+.tantalar-choice-button {
+  display: inline-flex;
+  align-items: stretch;
+  /* The same width for each choice, so that nothing moves. */
+  width: 184px;
+  min-height: 36px;
+  overflow: hidden;
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-primary, #c4f000);
+  color: var(--tantalar-color-primary-contrast, #10121a);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.4;
+  transition: background-color 150ms ease-out;
+}
+
+.tantalar-choice-button__label {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  padding-inline: 14px 8px;
+}
+
+.tantalar-choice-button__end {
+  display: grid;
+  flex: 0 0 36px;
+  place-items: center;
+  border-inline-start: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.tantalar-choice-button:focus-visible {
+  outline: 2px solid var(--tantalar-color-primary, #c4f000);
+  outline-offset: 2px;
+}
+
+.tantalar-choice-button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tantalar-choice-button:not(:disabled):hover {
+    background: color-mix(in srgb, var(--tantalar-color-primary, #c4f000) 90%, var(--tantalar-color-text, #f2f4ee));
+  }
+}
+
+.tantalar-choice-item .mantine-Menu-itemLabel {
+  display: grid;
+  gap: 1px;
+}
+
+.tantalar-choice-item__label { font-weight: 500; }
+
+.tantalar-choice-item__note {
+  color: var(--tantalar-color-text-dimmed, #a3a8b3);
+  font-size: 0.75rem;
+}
+
+/* The full item shows the current choice. */
+.tantalar-choice-item[aria-current="true"],
+.tantalar-choice-item[aria-current="true"][data-hovered] {
+  background: var(--tantalar-color-primary, #c4f000);
+  color: var(--tantalar-color-primary-contrast, #10121a);
+}
+
+.tantalar-choice-item[aria-current="true"] .tantalar-choice-item__note { color: inherit; }
+
+.tantalar-choice-item + .tantalar-choice-item { margin-top: 2px; }
+
+@media (pointer: coarse) {
+  .tantalar-choice-button,
+  .tantalar-choice-item { min-height: 44px; }
+}

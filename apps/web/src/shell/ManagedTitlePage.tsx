@@ -284,7 +284,7 @@ export function ManagedTitlePage({ kind, id, section }: { kind: ManagedMediaItem
     if (working !== "save") setLeavePending(true);
   };
   const back = <>
-    <BackToList onClick={leave} />
+    <div className="manage-back"><BackToList onClick={leave} /></div>
     <ConfirmDialog opened={leavePending} title="Discard unsaved changes?" confirmLabel="Discard changes" cancelLabel="Keep editing"
       onCancel={() => setLeavePending(false)} onConfirm={() => { window.location.hash = MANAGED_LIST_HREF; }}>
       Your edits to this title are not saved.

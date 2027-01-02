@@ -27,6 +27,7 @@ import {
   type IndexerSearchResult,
 } from "@tantalar/contracts";
 import {
+  apiAddress,
   buildQueryUrl,
   providerCategories,
   parseCaps,
@@ -188,9 +189,13 @@ async function fetchCaps(force: boolean): Promise<ReturnType<typeof toCapabiliti
   if (!cfg.baseUrl || !cfg.apiKey) {
     throw new IndexerError("invalid_query", "indexer is not configured (baseUrl and api key required)");
   }
-  const capsUrl = `${cfg.baseUrl}/api?t=caps&apikey=${encodeURIComponent(cfg.apiKey)}`;
+  const capsUrl = apiAddress(cfg.baseUrl);
+  capsUrl.searchParams.set("t", "caps");
+  capsUrl.searchParams.set("apikey", cfg.apiKey);
   try {
-    const res = await transport(capsUrl);
+    const res = await transport(capsUrl.toString());
+    // The page of a missing address can contain any text, also about a sign-in.
+    if (res.status === 404) throw new IndexerError("unavailable", "provider returned HTTP 404");
     if (res.status === 401 || res.status === 403 || /invalid api key|authentication/i.test(res.body)) {
       throw new IndexerError("auth_failed", "provider rejected the configured api key");
     }
@@ -279,6 +284,7 @@ async function doSearch(rawQuery: unknown): Promise<IndexerSearchResult> {
     }
     if (res.status === 429) throw new IndexerError("rate_limited", "provider reported rate limiting (HTTP 429)");
     if (res.status >= 500) throw new IndexerError("unavailable", `provider unavailable (HTTP ${res.status})`);
+    if (res.status === 404) throw new IndexerError("unavailable", `provider returned HTTP ${res.status}`);
     releases = parseResults(res.body, cfg.protocol === "newznab" ? "nzb" : "torrent")
       .filter((r) => (q.mode === "automatic" && cfg.limits.retentionDays > 0
         ? (Date.now() - Date.parse(r.publishedAt)) / 86_400_000 <= cfg.limits.retentionDays

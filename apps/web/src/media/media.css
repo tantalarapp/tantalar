@@ -346,6 +346,10 @@ html:root[data-surface="media"][data-mantine-color-scheme] {
   display: flex; flex-direction: column; gap: var(--tantalar-space-unit, 4px); width: 100%; padding: 0; border: 0; border-radius: calc(var(--tantalar-radius-md, 8px) * 1.5);
   background: transparent; color: var(--tantalar-color-text, #f2f4ee); font: inherit; text-align: start; cursor: pointer;
 }
+.tantalar-media-card__open:has(+ .tantalar-media-card__details) > .tantalar-media-card__art { margin-bottom: 0; }
+.tantalar-media-card__details { margin-top: calc(var(--tantalar-space-unit, 4px) * 2.5); }
+div.tantalar-media-card__details { cursor: default; }
+a.tantalar-media-card__details:hover .tantalar-media-card__title { text-decoration: underline; }
 .tantalar-media-card__open:focus-visible { outline: 2px solid var(--tantalar-color-primary, #c4f000); outline-offset: 4px; }
 .tantalar-media-card__art { position: relative; display: block; margin-bottom: calc(var(--tantalar-space-unit, 4px) * 1.5); overflow: hidden; border-radius: calc(var(--tantalar-radius-md, 8px) * 1.25); }
 .tantalar-media-card__art .tantalar-movie-artwork img { transition: transform 300ms var(--tantalar-media-ease), filter 200ms ease; }

@@ -23,6 +23,17 @@ export function formatCalendarDate(value: string): string {
   }) ?? value;
 }
 
+/** An episode has a calendar day, independent of the viewer's time zone. */
+export function episodeDate(day?: string): string | undefined {
+  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+  const date = validDate(day);
+  if (date?.toISOString().slice(0, 10) === day) return formatCalendarDate(day);
+}
+
+export function episodeFacts(minutes?: number, day?: string): string {
+  return [minutes ? `${minutes} min` : null, episodeDate(day)].filter(Boolean).join(" · ");
+}
+
 export function formatDateTime(value: DateValue): string {
   return validDate(value)?.toLocaleString() ?? "—";
 }

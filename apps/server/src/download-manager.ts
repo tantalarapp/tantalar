@@ -1,4 +1,5 @@
 import { dirname } from "node:path";
+import { downloadApp } from "./download-route.js";
 import { EventTypes, extractionFailureReason, isDownloadClientError, spaceWaitWarning, validateDownloadStatus } from "@tantalar/contracts";
 import { DownloadJobStore, importFailure, type Db } from "@tantalar/db";
 import type { DownloadActivity, DownloadArticles, DownloadAvailability, DownloadJobRecord, DownloadState } from "@tantalar/contracts";
@@ -14,7 +15,7 @@ export const AMBIGUOUS_DOWNLOAD_REASON =
 const INTEGRITY_REASON = "Downloaded data failed its integrity check. Retry or search for another release.";
 const DOWNLOAD_CLIENT_CAPABILITY = "dev.tantalar.capability.download-client";
 const USENET_NATIVE_PLUGIN_ID = "dev.tantalar.plugin.usenet-native";
-const LOST_COMPLETED_WARNING =
+export const LOST_COMPLETED_WARNING =
   "The download client no longer reports this completed download, so it cannot be imported. Remove it from the queue.";
 
 const NOT_IMPORTED_PREFIX = "Nothing was imported.";
@@ -51,10 +52,30 @@ function recoveryFailure(error: string, receivedBytes: number | undefined): stri
   return "Recovery data could not repair this release. Search for another release or add a fill server.";
 }
 
-/** The reason that SABnzbd or qBittorrent gives, or undefined for another client. Links and credentials stay out. */
+/** NZBGet gives a status and no text. */
+const NZBGET_FAILURES: Readonly<Record<string, string>> = {
+  "FAILURE/HEALTH": "Too much of this release is missing on the news servers of NZBGet. Search for another release.",
+  "WARNING/HEALTH": "A part of this release is missing on the news servers of NZBGet. Search for another release.",
+  "WARNING/SPACE": "NZBGet has not enough free space to unpack this download. Free some space, then retry.",
+  "FAILURE/MOVE": "NZBGet could not move the finished files. Check the free space and the folder permissions of NZBGet, then retry.",
+  "WARNING/PASSWORD": "This release needs a password. Search for another release.",
+  "FAILURE/PAR": "NZBGet could not repair this release. Search for another release.",
+  "FAILURE/UNPACK": "NZBGet could not unpack this release. Search for another release.",
+  "WARNING/DAMAGED": "This release is damaged, and NZBGet is set to not repair it. Search for another release.",
+  "WARNING/REPAIRABLE": "This release is damaged, and NZBGet is set to not repair it. Search for another release.",
+  "DELETED/MANUAL": "Someone deleted this download in NZBGet. Retry, or search for another release.",
+};
+
+/** The reason that an app gives, or undefined for another client. Links and credentials stay out. */
 function externalClientFailure(error: string): string | undefined {
   if (error === "qBittorrent: missingFiles") return "qBittorrent cannot find the files of this download. Check its download folder, then retry.";
   if (error.startsWith("qBittorrent: ")) return "qBittorrent stopped this download with an error. Check its log, free space and folder permissions, then retry.";
+  const torrentApp = /^(Transmission|Deluge): /.exec(error)?.[1];
+  // Their text can hold a path or a link.
+  if (torrentApp) return /^Transmission: (?:No data found|Paused torrent as no data)/.test(error)
+    ? "Transmission cannot find the files of this download. Check its download folder, then retry."
+    : `${torrentApp} stopped this download with an error. Check its log, free space and folder permissions, then retry.`;
+  if (error.startsWith("NZBGet: ")) return NZBGET_FAILURES[error.slice("NZBGet: ".length)] ?? "NZBGet stopped this download. Check its log, or search for another release.";
   if (!error.startsWith("SABnzbd: ")) return undefined;
   const text = safeJobError(error.slice("SABnzbd: ".length)).replaceAll("[provider URL]", "").replace(/\s+/g, " ").slice(0, 200).replace(/[\s.;:,?-]+$/, "").trim();
   // The text can also hold a release name, for example Lost.in.Space.r05.
@@ -434,6 +455,8 @@ export async function syncDownloadJobs(
   let synced = 0;
   let reportFailure: unknown = claims.takeImportFailure();
   const ready = new Map<string, CapabilityProvider>();
+  // An app on another computer can take seconds to fail. Ask it one time in each pass, so the other clients do not wait.
+  const unanswered = new Set<string>();
   for (const job of active) {
     if (notImportedNote(job.warnings) || (importFailure(job) && !addedByHand(job))) continue;
     const release = claims.claimForSync(job.jobId);
@@ -479,6 +502,12 @@ export async function syncDownloadJobs(
     if (!job.providerJobId) {
       claims.eta.clear(job.jobId);
       await jobs.updateProgress(job.jobId, { etaAt: null, warning: "Legacy job has no provider identity." });
+      return null;
+    }
+    if (unanswered.has(job.providerPluginId)) {
+      claims.activities.set(job.jobId, undefined);
+      claims.eta.clear(job.jobId);
+      await jobs.updateProgress(job.jobId, { etaAt: null, warning: "Download provider status unavailable." });
       return null;
     }
     try {
@@ -591,6 +620,9 @@ export async function syncDownloadJobs(
         synced++;
         return null;
       }
+      if (downloadApp(job.providerPluginId) && /did not answer|timed out|is not available|refused|answer that is not from/.test(String((error as Error).message))) {
+        unanswered.add(job.providerPluginId);
+      }
       await jobs.updateProgress(job.jobId, { etaAt: null, warning: "Download provider status unavailable." });
       return null;
     }
@@ -610,6 +642,7 @@ export async function syncDownloadJobs(
     } catch (error) {
       const message = String((error as Error).message ?? "");
       const blocked = blockedImportPath(message);
+      const app = downloadApp(provider.pluginId);
       const reason = /could not be copied to the recycle bin/.test(message)
         ? "The old file stays in the library, because Tantalar could not copy it to the recycle bin. Check the free space and the permissions of the .tantalar-recycle folder in the library, then retry."
         : blocked && /EROFS|read-only file system|destination is not writable/i.test(message)
@@ -618,6 +651,10 @@ export async function syncDownloadJobs(
         ? "Tantalar cannot write to the destination. Choose a writable library before retrying."
         : /^The library of this title was removed/.test(message)
         ? message
+        : /Tantalar cannot read the folder/.test(message)
+        ? `${message.slice(message.indexOf("Tantalar cannot read the folder"))} Correct this, then retry.`
+        : app && /outside_root: source/.test(message)
+        ? `The files of this download are not in the finished downloads folder that Tantalar has for ${app.name}. Check that folder in Acquisition, ${app.kind === "nzb" ? "Usenet" : "Torrents"}, then retry.`
         : /outside_root|destination library|no import roots/.test(message)
         ? "Select an enabled destination library and check the configured download roots."
         : /Cannot identify the primary movie file/.test(message)

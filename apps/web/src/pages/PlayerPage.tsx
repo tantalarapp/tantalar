@@ -104,6 +104,18 @@ const START_FAILURE = "Tantalar could not prepare this video. Try again, or choo
 const NETWORK_FAILURE = "The video stopped loading. Check the connection to Tantalar, then try again.";
 const DECODE_FAILURE = "This browser could not play the video. Try again, or choose another mode in Settings.";
 
+// Only display known viewer messages. Other failures can contain server paths or decoder diagnostics.
+function startFailure(reason: unknown, fallback = START_FAILURE): string {
+  switch (reason) {
+    case "The server is already converting as many videos as it can. Try again when another video stops.":
+    case "Tantalar took too long to respond. Please try again.":
+    case "Could not reach Tantalar. Check that the server is running and try again.":
+      return reason;
+    default:
+      return fallback;
+  }
+}
+
 /** A track from the inventory, or a file that the viewer opened from this device. */
 type SubtitleChoice = Pick<SubtitleTrack, "trackId" | "lang" | "format" | "label" | "forced" | "hearingImpaired"> & {
   readonly source: SubtitleTrack["source"] | "device";
@@ -526,7 +538,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
         options.onFailure?.();
         const message = cause instanceof Error ? cause.message : "Unknown error";
         if (options.failure) options.failure(message);
-        else setVersionNotice(`Could not change ${options.action ?? (seekPositionMs !== undefined ? "playback position" : audio ? "audio track" : "version")}: ${message}`);
+        else setVersionNotice(`Could not change ${options.action ?? (seekPositionMs !== undefined ? "playback position" : audio ? "audio track" : "version")}. Try again.`);
         if (playing && failedPositionMsRef.current === null) void video?.play().catch(() => undefined);
       }
     } finally {
@@ -568,7 +580,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
       playing: autoplayPendingRef.current || restorePlayingRef.current || !video.paused,
       ...(restoreMs !== null ? { positionMs: restoreMs } : {}),
       // The failed source stays, so the fallback did not start.
-      onFailure: () => { fallback.current = false; failPlayback(failed, positionMs); },
+      failure: () => { fallback.current = false; failPlayback(failed, positionMs); },
     });
     return true;
   };
@@ -583,7 +595,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
       failure: detail => {
         // The new attempt has its own cause. The position stays.
         failedPositionMsRef.current = null;
-        failPlayback({ message: START_FAILURE, detail }, positionMs);
+        failPlayback({ message: startFailure(detail) }, positionMs);
       },
     });
   };
@@ -729,7 +741,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
             if (cancelled) return;
             const positionMs = currentPositionMs();
             abortRestart();
-            const failed = { message: media ? DECODE_FAILURE : NETWORK_FAILURE, detail: msg };
+            const failed = { message: media || msg === "This browser cannot play converted streams." ? DECODE_FAILURE : NETWORK_FAILURE };
             if (media && recoverPlaybackRef.current(video, failed)) return;
             failPlayback(failed, positionMs);
           },
@@ -740,10 +752,10 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
         reporter.start(video);
       } catch (cause) {
         if (!cancelled) {
-          const detail = cause instanceof Error ? cause.message : "unknown transcoder error";
+          const detail = cause instanceof Error ? cause.message : undefined;
           const positionMs = currentPositionMs();
           abortRestart();
-          failPlayback({ message: START_FAILURE, detail }, positionMs);
+          failPlayback({ message: startFailure(detail) }, positionMs);
         }
       }
     })();
@@ -1078,7 +1090,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
 
   if (negotiate.isPending || negotiate.isError) return <section ref={preparingRef} tabIndex={-1} className="tantalar-player tantalar-player--state" aria-busy={negotiate.isPending}>
     <div className="tantalar-player__top"><PlayerBackButton back={back} /></div>
-    {negotiate.isError ? <PlayerFailure title="Playback unavailable" message={(negotiate.error as Error).message} onRetry={() => void negotiate.refetch()} />
+    {negotiate.isError ? <PlayerFailure title="Playback unavailable" message={startFailure(negotiate.error?.message, "Tantalar could not prepare this video. Try again.")} onRetry={() => void negotiate.refetch()} />
       : <PlayerWaiting label="Preparing playback…" slow={slow} diskHint={diskHint} loadHint={serverOverloaded} announce />}
   </section>;
 
@@ -1086,7 +1098,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
     <section className="tantalar-player" data-testid="player-page" data-mode={decision?.mode ?? ""}>
       <PlayerSurface videoRef={videoRef} stageRef={stageRef} position={position} duration={duration} streamOffset={(timeline?.streamOffsetMs ?? 0) / 1000}
         onSeek={(seconds, commit) => seekTo(seconds, true, commit)} seekDisabled={false}
-        getSeekPosition={() => pendingTargetRef.current ?? titlePosition(videoRef.current ?? { currentTime: 0 }, timelineRef.current)} disabled={switching} error={error} status={switching ? "Changing playback…" : versionNotice ?? ""}
+        getSeekPosition={() => pendingTargetRef.current ?? titlePosition(videoRef.current ?? { currentTime: 0 }, timelineRef.current)} disabled={switching} error={error} status={error ? "" : switching ? "Changing playback…" : versionNotice ?? ""}
         settings={settings} info={infoRows} reason={reason}
         stats={stats} airplay={airplay}
         failure={failure && !switching ? { title: playedRef.current ? "Playback stopped" : "Playback could not start", ...failure, onRetry: retryPlayback } : undefined}
@@ -1132,7 +1144,7 @@ function PlayerSession({ fileId, playlistId, anyVersion, versionId: openedVersio
             const video = event.currentTarget;
             const code = video.error?.code;
             const decode = code === MEDIA_ERR_DECODE || code === MEDIA_ERR_SRC_NOT_SUPPORTED;
-            const failed = { message: decode ? DECODE_FAILURE : NETWORK_FAILURE, detail: video.error?.message || undefined };
+            const failed = { message: decode ? DECODE_FAILURE : NETWORK_FAILURE };
             const positionMs = currentPositionMs();
             abortRestart();
             if (decode && recoverPlayback(video, failed)) return;

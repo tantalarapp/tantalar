@@ -14,7 +14,7 @@ vi.mock("../src/api", () => ({ api: {
   diagnostics: vi.fn(), storageCheck: vi.fn(), profileAlbum: vi.fn().mockResolvedValue({ canManage: true, pictures: [], hiddenDefaults: [] }),
   backupSettings: vi.fn().mockResolvedValue({ supported: true, pendingImport: false }),
   usenetConfiguration: vi.fn(), configureUsenet: vi.fn(), testUsenetServer: vi.fn(), torrentStatus: vi.fn(), configureTorrent: vi.fn(),
-  indexers: vi.fn(), createIndexer: vi.fn(), readSiteFile: vi.fn(), testIndexer: vi.fn(),
+  indexers: vi.fn(), createIndexer: vi.fn(), readSiteFile: vi.fn(), testIndexer: vi.fn(), testIndexerDraft: vi.fn(),
   uiPreferences: vi.fn(), saveUiPreferences: vi.fn(), themes: vi.fn(), saveTheme: vi.fn(),
 } }));
 const mock = vi.mocked(api);
@@ -312,9 +312,16 @@ describe("Guided setup", () => {
     fireEvent.change(search.getByLabelText(/^Indexer name/), { target: { value: "News" } });
     fireEvent.change(search.getByLabelText(/^Indexer URL/), { target: { value: "https://indexer.example.com" } });
     fireEvent.change(search.getByLabelText("Indexer API key"), { target: { value: "key" } });
+    mock.testIndexerDraft.mockResolvedValue({ ok: true });
+    click("Test indexer");
+    await screen.findByText("News responded. Settings have not been saved.");
+    expect(mock.createIndexer).not.toHaveBeenCalled();
+    expect(mock.testIndexerDraft).toHaveBeenCalledWith({ protocol: "newznab", baseUrl: "https://indexer.example.com", apiKey: "key" });
+    fireEvent.change(search.getByLabelText(/^Indexer URL/), { target: { value: "https://indexer.example.com/api" } });
+    expect(screen.queryByText("News responded. Settings have not been saved.")).toBeNull();
     click("Save and test indexer");
     await screen.findByText("News saved. News responded.");
-    expect(mock.createIndexer).toHaveBeenCalledWith(expect.objectContaining({ protocol: "newznab", baseUrl: "https://indexer.example.com", apiKey: "key" }));
+    expect(mock.createIndexer).toHaveBeenCalledWith(expect.objectContaining({ protocol: "newznab", baseUrl: "https://indexer.example.com/api", apiKey: "key" }));
     expect(onboardingPayloads()).not.toContain("secret");
   });
 

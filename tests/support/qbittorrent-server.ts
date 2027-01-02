@@ -1,6 +1,7 @@
 /**
  * A simulated qBittorrent WebUI. Each answer (status, text, cookie name, state names) was read from the real
  * servers 4.6.7, 5.1.2 and 5.3.1 on 25 December 2026. tests/qbittorrent-client.test.ts can also run against a real one.
+ * The ban, the host name check and the settings come from version 5.3.2.
  */
 import { createHash } from "node:crypto";
 import { existsSync, rmSync, statSync } from "node:fs";
@@ -20,6 +21,11 @@ export async function startQbittorrent(version: QbittorrentVersion, options: { p
   let proxy: number | undefined;
   /** The disk stays full. */
   let full = false;
+  /** The host name in the address is not one of the server domains. */
+  let refuseHost = false;
+  let banned = false;
+  let preferences: Record<string, unknown> = { save_path: options.savePath, auto_tmm_enabled: false };
+  let categories: Record<string, unknown> = {};
   const server = createServer(async (request, response) => {
     const url = new URL(request.url!, "http://127.0.0.1");
     const answer = (status: number, text = "", headers: Record<string, string> = {}) =>
@@ -32,10 +38,12 @@ export async function startQbittorrent(version: QbittorrentVersion, options: { p
     if (request.method === "POST" && parts.length && !/^(?:application\/x-www-form-urlencoded|multipart\/form-data)/.test(type)) return answer(400);
     const form = parts.length ? await new Response(Buffer.concat(parts), { headers: { "content-type": type } }).formData() : new FormData();
     const field = (name: string) => String(form.get(name) ?? "");
+    if (refuseHost) return answer(401, "Unauthorized");
     const referer = request.headers.origin ?? request.headers.referer;
     if (referer && new URL(referer).host !== request.headers.host) return answer(401, "Unauthorized");
     if (url.pathname === "/api/v2/auth/login") {
       signIns++;
+      if (banned) return answer(403, "Your IP address has been banned after too many failed authentication attempts.");
       if (field("username") !== "admin" || field("password") !== options.password) return latest ? answer(401, "Unauthorized") : answer(200, "Fails.");
       const sid = `sid/${signIns}+`;
       sessions.add(sid);
@@ -44,6 +52,9 @@ export async function startQbittorrent(version: QbittorrentVersion, options: { p
     }
     const cookies = (request.headers.cookie ?? "").split("; ").map(cookie => cookie.slice(cookie.indexOf("=") + 1));
     if (!cookies.some(sid => sessions.has(sid))) return answer(403, "Forbidden");
+    if (url.pathname === "/api/v2/app/version") return answer(200, `v${version}`);
+    if (url.pathname === "/api/v2/app/preferences") return answer(200, JSON.stringify(preferences));
+    if (url.pathname === "/api/v2/torrents/categories") return answer(200, JSON.stringify(categories));
     const chosen = field("hashes").split("|").flatMap(hash => torrents.get(hash) ?? []);
     const set = (state: (row: Row) => string) => { for (const row of chosen) row.state = state(row); return answer(200); };
     const seeds = (row: Row) => row.progress === 1;
@@ -132,6 +143,9 @@ export async function startQbittorrent(version: QbittorrentVersion, options: { p
     torrents,
     signIns: () => signIns,
     setProxy: (status?: number) => { proxy = status; },
+    setRefuseHost: (value: boolean) => { refuseHost = value; },
+    setBanned: (value: boolean) => { banned = value; },
+    setCategory: (savePath: string, automatic: boolean) => { categories = { tantalar: { name: "tantalar", savePath } }; preferences = { ...preferences, auto_tmm_enabled: automatic }; },
     setFull: (value: boolean) => { full = value; },
     endSessions: () => sessions.clear(),
     stop: () => new Promise<void>(done => { server.closeAllConnections(); server.close(() => done()); }),

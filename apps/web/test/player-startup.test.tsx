@@ -111,12 +111,20 @@ describe("player startup", () => {
     expect(video.play).toHaveBeenCalledTimes(1);
   });
 
-  it("shows why the start failed, and Play tries again", async () => {
+  it("shows the conversion limit once with one retry", async () => {
+    const message = "The server is already converting as many videos as it can. Try again when another video stops.";
     await open();
-    await act(async () => start.reject(new Error("FFmpeg did not produce a playable HLS stream within 12 seconds")));
+    await act(async () => start.reject(new Error(message)));
+    expect((await screen.findByRole("alert")).textContent).toBe("Playback could not start" + message);
+    expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
+  });
+
+  it.each(["", "FFmpeg did not produce a playable HLS stream within 12 seconds", "session_limit: /private/file"])("uses a safe fallback for %s and Play tries again", async reason => {
+    await open();
+    await act(async () => start.reject(new Error(reason)));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Playback could not start");
-    expect(alert.textContent).toContain("within 12 seconds");
+    expect(alert.textContent).toBe("Playback could not startTantalar could not prepare this video. Try again, or choose another mode in Settings.");
     expect(screen.queryByTestId("player-waiting")).toBeNull();
     vi.mocked(api.negotiate).mockResolvedValue(converted("two"));
     fireEvent.click(screen.getByRole("button", { name: "Play", exact: true }));
@@ -128,10 +136,22 @@ describe("player startup", () => {
   it("keeps the failure when the new attempt also fails", async () => {
     await open();
     await act(async () => start.reject(new Error("No worker")));
-    vi.mocked(api.negotiate).mockRejectedValueOnce(new Error("Could not reach Tantalar."));
+    vi.mocked(api.negotiate).mockRejectedValueOnce(new Error("Could not reach Tantalar. Check that the server is running and try again."));
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Could not reach Tantalar."));
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("explains unsupported converted streams without blaming the network", async () => {
+    await open(); await attached();
+    act(() => vi.mocked(attachPlayback).mock.lastCall![2].onError("This browser cannot play converted streams."));
+    expect(screen.getByRole("alert").textContent).toContain("This browser could not play the video");
+  });
+
+  it("hides technical errors before settings are available", async () => {
+    vi.mocked(api.negotiate).mockRejectedValueOnce(new Error("/internal/worker"));
+    show();
+    expect((await screen.findByRole("alert")).textContent).toBe("Playback unavailableTantalar could not prepare this video. Try again.");
   });
 
   it("returns to the position where playback stopped", async () => {
@@ -159,7 +179,7 @@ describe("player startup", () => {
     // Teardown of the failed source resets the element.
     video.currentTime = 0;
     await wait(20_000);
-    expect(screen.getByRole("alert").textContent).toContain("fragLoadError");
+    expect(screen.getByRole("alert").textContent).toContain("The video stopped loading");
     expect(screen.getByRole("alert").textContent).not.toContain("session ended");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(api.negotiate).toHaveBeenCalledTimes(2));

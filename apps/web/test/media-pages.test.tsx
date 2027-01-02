@@ -1,3 +1,5 @@
+import { clearTitleReturn } from "../src/media/title-link";
+import { formatCalendarDate } from "../src/date";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -53,7 +55,7 @@ beforeEach(() => {
     totals: { movie: 2, series: 1 },
   });
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); vi.useRealTimers(); reducedMotion = false; });
+afterEach(() => { cleanup(); clearTitleReturn(); window.history.replaceState(null, "", "/"); vi.clearAllMocks(); vi.useRealTimers(); reducedMotion = false; });
 
 describe("Media home", () => {
   it("features an in-progress title with its backdrop, resume and details", async () => {
@@ -72,7 +74,7 @@ describe("Media home", () => {
   });
 
   it("plays the next episode from Home without showing resume controls or a zero progress bar", async () => {
-    const episode = { ...EPISODE(4), backdropUrl: "/ridge.jpg" };
+    const episode = { ...EPISODE(4), episode: { ...EPISODE(4).episode!, airDate: "2026-03-01" }, backdropUrl: "/ridge.jpg" };
     vi.mocked(api.home).mockResolvedValue({
       items: [episode], collections: [],
       continueWatching: [{ fileId: episode.fileId, positionMs: 0, durationMs: 2_820_000, nextEpisode: "S01E04" }],
@@ -81,12 +83,20 @@ describe("Media home", () => {
     renderUi(<HomePage onWatch={onWatch} />);
     const row = await screen.findByRole("region", { name: "Continue watching" });
     expect(within(row).getByText("Next episode")).toBeTruthy();
-    expect(within(row).getByText("S01E04 · Chapter 4")).toBeTruthy();
+    expect(within(row).getByText(formatCalendarDate("2026-03-01"))).toBeTruthy();
+    const subtitle = within(row).getByText("S01E04 · Chapter 4");
+    const link = within(row).getByText("Northern Passage").closest("a");
+    expect(link?.getAttribute("href")).toBe("#/title/ep4");
+    expect(subtitle.closest("a")).toBe(link);
+    fireEvent.click(subtitle);
+    expect(window.location.hash).toBe("#/title/ep4");
+    expect(onWatch).not.toHaveBeenCalled();
     expect(row.querySelector(".tantalar-media-card__progress")).toBeNull();
     expect(screen.queryByText(/% watched|min left/)).toBeNull();
     fireEvent.click(within(row).getByRole("button", { name: /Play.*Northern Passage.*S01E04/ }));
     expect(onWatch).toHaveBeenLastCalledWith("ep4");
     const hero = screen.getByRole("region", { name: "Northern Passage" });
+    expect(hero.textContent).toContain(formatCalendarDate("2026-03-01"));
     fireEvent.click(within(hero).getByRole("button", { name: "Play Northern Passage" }));
     expect(onWatch).toHaveBeenLastCalledWith("ep4");
   });
@@ -117,7 +127,8 @@ describe("Media home", () => {
   it("shows landscape progress, one card per series and an accessible missing poster", async () => {
     renderUi(<HomePage onWatch={() => {}} />);
     const continueCard = await screen.findByTestId("continue-movie");
-    expect(continueCard.textContent).toContain("33% watched · 60 min left");
+    const details = continueCard.closest("article")!.querySelector("a[href='#/title/movie']")!;
+    expect(details.textContent).toContain("33% watched · 60 min left");
     const show = await screen.findByTestId("home-new-ep1");
     expect(show.textContent).toContain("Series · 2 episodes");
     expect(screen.queryByTestId("home-new-ep2")).toBeNull();

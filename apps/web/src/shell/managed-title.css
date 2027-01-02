@@ -5,12 +5,28 @@
  */
 .manage-page {
   --u: var(--tantalar-space-unit, 4px);
+  /* The height of a section link, and of the way back to the list. */
   --nav-height: 2.25rem;
   width: min(100%, 72rem);
   min-width: 0;
   margin-inline: auto;
-  display: grid;
+  /* Not a grid: a sticky grid item cannot leave its row. */
+  display: flex;
+  flex-direction: column;
   gap: calc(var(--u) * 5);
+}
+/*
+ * The way back stays below the header. Its row covers the title card that scrolls away under it. The negative margins
+ * keep the button in place. On a wide screen it ends up above the section links, and the sections pass beside it.
+ */
+.manage-back {
+  position: sticky;
+  top: var(--app-shell-header-offset, 64px);
+  z-index: 1;
+  display: flex;
+  margin: calc(var(--u) * -4) calc(var(--u) * -1) calc(var(--u) * -2);
+  padding: calc(var(--u) * 4) calc(var(--u) * 1) calc(var(--u) * 2);
+  background: var(--tantalar-color-bg, #11131a);
 }
 
 .manage-hero {
@@ -74,7 +90,8 @@
 }
 .manage-nav {
   position: sticky;
-  top: calc(var(--app-shell-header-offset, 64px) + var(--u) * 4);
+  /* Below the way back. */
+  top: calc(var(--app-shell-header-offset, 64px) + var(--nav-height) + var(--u) * 7);
   display: grid;
   gap: calc(var(--u) * 1);
 }
@@ -99,6 +116,8 @@
 .manage-nav__link:focus-visible { outline: 2px solid var(--tantalar-color-primary); outline-offset: 2px; }
 
 .manage-content, .manage-overview { min-width: 0; display: grid; gap: calc(var(--u) * 8); }
+/* Over the row of the way back, which has nothing in this column. */
+.manage-content { position: relative; z-index: 2; }
 .manage-content [hidden] { display: none; }
 /* The first load of a list keeps the height of the screen. The heading can then go to the top and stay there when the rows arrive. */
 .manage-section[data-loading] { min-height: 100vh; }
@@ -224,20 +243,23 @@
 
 @media (max-width: 64em) {
   .manage-layout { grid-template-columns: minmax(0, 1fr); gap: calc(var(--u) * 4); }
-  /* On narrow screens the section links scroll sideways under the header. */
+  /* On narrow screens there is one column, so the sections also pass under the way back. */
+  .manage-back { z-index: 6; margin-top: calc(var(--u) * -2); padding-top: calc(var(--u) * 2); margin-bottom: calc(var(--u) * -1); padding-bottom: var(--u); }
+  .manage-content { z-index: auto; }
+  /* The section links scroll sideways in the row below it. */
   .manage-nav {
-    top: var(--app-shell-header-offset, 64px);
+    top: calc(var(--app-shell-header-offset, 64px) + var(--nav-height) + var(--u) * 3);
     z-index: 4;
     display: flex;
     overflow-x: auto;
     margin-inline: calc(var(--u) * -1);
-    padding: calc(var(--u) * 2) calc(var(--u) * 1);
+    padding: var(--u) var(--u) calc(var(--u) * 2);
     background: var(--tantalar-color-bg, #11131a);
     scrollbar-width: none;
   }
   .manage-nav__link { flex: 0 0 auto; text-align: center; }
-  /* The links cover the top of the page here, so a section stops below them. */
-  .manage-section { scroll-margin-top: calc(var(--app-shell-header-offset, 64px) + var(--nav-height) + var(--u) * 7); }
+  /* Both rows cover the top of the page here, so a section stops below them. */
+  .manage-section { scroll-margin-top: calc(var(--app-shell-header-offset, 64px) + var(--nav-height) * 2 + var(--u) * 9); }
 }
 /* Also on tablets, where the side menu makes the card about as narrow as on a phone. */
 @media (max-width: 56em) {

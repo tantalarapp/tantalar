@@ -55,11 +55,10 @@ import "./client-apps.css";
 import "../shell/settings-panels.css";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
 import { UsersView } from "./PeoplePage";
-import { PageActions } from "../components/PageActions";
 import { RecordBar } from "../components/RecordBar";
 import { bulkSummary, nameRows, plural, runBulk } from "./bulk-actions";
-import { autoSearchMiss, deleteAndSearchAgain, replaceScope, type ReplaceSearchTarget } from "./queue-replace";
-import { QUEUE_HELP_ID, QUEUE_SORT, QueueOrderContext, QueuePlaceCell, queueValue, useQueueOrder } from "./QueueOrder";
+import { autoSearchMiss, deleteAndSearchAgain, removalMessage, replaceScope, type ReplaceSearchTarget } from "./queue-replace";
+import { QUEUE_SORT, QueueOrderContext, QueuePlaceCell, queueValue, useQueueOrder } from "./QueueOrder";
 import "./queue-actions.css";
 
 // ---- Shared state wrappers -------------------------------------------------
@@ -239,8 +238,11 @@ function QueueActionsCell({ row }: CellContext<DownloadJob, unknown>) {
 
 const NO_JOBS: readonly DownloadJob[] = [];
 
-export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearchReleases }: {
+const historySort = { id: "updatedAt", desc: true };
+
+export function QueueView({ adminId, history = false, downloadId, onDownloadClose, show, onSearchReleases }: {
   adminId: string | null;
+  history?: boolean;
   /** Show only this download, also when it is in the history. */
   downloadId?: string;
   onDownloadClose?: () => void;
@@ -250,9 +252,8 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
   onSearchReleases?: (target: NonNullable<DownloadJob["search"]>) => void;
 }) {
   const qc = useQueryClient();
-  const [showHistory, setShowHistory] = useState(false);
   const narrow = useMediaQuery("(max-width: 35em)");
-  const [queueQuery, setQueueQuery] = useState(initialExplorerQuery);
+  const [queueQuery, setQueueQuery] = useState(history ? { ...initialExplorerQuery, sort: historySort.id, desc: true } : initialExplorerQuery);
   const queueRef = useRef<HTMLDivElement>(null);
   const samples = useRef(new Map<string, { job: DownloadJob; rate: number | null; observedAt: number }>());
   const [note, setNote, noteSeverity, noteRevision] = useActionFeedback();
@@ -269,8 +270,8 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
   const [replacing, setReplacing] = useState(false);
   // A second click before React re-renders must not start a second removal and search.
   const replaceRunning = useRef(false);
-  const q = useQuery({ queryKey: ["admin", "queue", showHistory, queueQuery, downloadId], queryFn: async () => {
-    const response = await (downloadId ? api.queue(true, queueQuery, downloadId) : api.queue(showHistory, queueQuery));
+  const q = useQuery({ queryKey: ["admin", "queue", history, queueQuery, downloadId], queryFn: async () => {
+    const response = await (downloadId ? api.queue(true, queueQuery, downloadId) : api.queue(history, queueQuery, undefined, history ? "history" : "live"));
     const next = new Map(response.jobs.map(job => {
       const previous = samples.current.get(job.jobId);
       const unchanged = previous?.job.updatedAt === job.updatedAt;
@@ -314,7 +315,7 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
       const blocks = blockRelease && removeTarget.releaseBlockable === true;
       // A block names the state the user saw, so the server skips a job that changed since.
       const res = await api.queueAction(removeTarget.jobId, "remove", { deleteDataFiles, ...(blocks ? { blockRelease: true, expectedState: removeTarget.state } : {}) });
-      setNote(res.note ?? "Removed.", blocks && res.releaseBlocked === false ? "warning" : undefined);
+      setNote(removalMessage(res, blocks, deleteDataFiles), blocks && res.releaseBlocked === false ? "warning" : undefined);
       setRemoveTarget(null);
       void qc.invalidateQueries({ queryKey: ["admin", "queue"] });
     } catch (err) {
@@ -355,17 +356,17 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
     }
   };
 
-  // Rows of another sort can stay on the screen until the new ones arrive.
-  const queueSorted = queueQuery.sort !== QUEUE_SORT || q.isPlaceholderData ? null : queueQuery.desc ? "desc" : "asc";
+  const jobs = q.data?.jobs ?? NO_JOBS;
+  const queueReversed = queueQuery.sort === QUEUE_SORT && queueQuery.desc;
   const queueOrder = useQueueOrder({
-    jobs: q.data?.jobs ?? NO_JOBS,
-    sorted: queueSorted,
+    jobs,
+    loading: q.isPlaceholderData,
+    reversed: queueReversed,
     root: queueRef,
     send: api.moveQueued,
     refresh: () => qc.invalidateQueries({ queryKey: ["admin", "queue"] }),
     report: error => setNote(error, "error"),
   });
-  const { jobs } = queueOrder;
 
   if (q.isPending) return <LoadState />;
   if (q.isError) return <ErrorState message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
@@ -391,8 +392,17 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
   const columns: ReadonlyArray<ColumnDef<DownloadJob, unknown>> = [
     // With the selection and leading pause columns the defaults sum to 1235 px with comfortable spacing, inside the 1236 px table width
     // at 1540 px with the sidebar open, so all row actions fit on one line. Widths keep each header and the "Downloading" badge whole.
-    { id: QUEUE_SORT, size: 82, header: "Queue", accessorFn: queueValue, cell: QueuePlaceCell, meta: { compact: true, compactLabel: "Queue", sortLabel: "Queue order", sortNames: { asc: "First to start", desc: "Last to start" } } },
-    { id: "title", header: "Title", size: 172, meta: { lead: true }, accessorFn: r => r.media?.title ?? r.title, cell: ({ row }) => <DownloadTitle item={row.original} /> },
+    history
+      ? { id: "updatedAt", header: "Activity", size: 100, accessorKey: "updatedAt", sortDescFirst: true,
+          meta: { compact: true, compactLabel: "Activity", dataType: "time", sortNames: { asc: "Oldest first", desc: "Newest first" } },
+          cell: ({ row }) => {
+            const date = new Date(row.original.updatedAt);
+            return Number.isFinite(date.getTime()) ? <Text component="time" dateTime={row.original.updatedAt} size="xs">
+              {formatShortDate(date)}<br />{date.toLocaleTimeString()}
+            </Text> : null;
+          } }
+      : { id: QUEUE_SORT, size: 82, header: "Queue", accessorFn: queueValue, cell: QueuePlaceCell, meta: { compact: true, compactLabel: "Queue", sortLabel: "Queue order", sortNames: { asc: "First to start", desc: "Last to start" } } },
+    { id: "title", header: "Title", size: history ? 154 : 172, meta: { lead: true }, accessorFn: r => r.media?.title ?? r.title, cell: ({ row }) => <DownloadTitle item={row.original} /> },
     { ...codecColumn<DownloadJob>(releaseCodec), size: 72 },
     // An active stage replaces "Downloading" in the label only; state and row actions stay the provider's.
     { id: "state", size: 103, header: "Status", accessorFn: r => r.spaceWait ? "waiting" : activityStatus(r) ?? r.status ?? r.state, meta: { compact: true }, cell: ({ row }) => stateLabel(row.original.spaceWait ? "waiting" : activityStatus(row.original) ?? row.original.status ?? row.original.state) },
@@ -431,15 +441,7 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
 
   return (
     <Stack gap="sm">
-      {/* The selected Queue tab names this view, so the option sits in the page heading row. */}
-      {downloadId ? <RecordBar title={jobs[0] ? downloadName(jobs[0]) : "Download"} detail={jobs[0]?.importHandoffPath ? "Imported" : undefined} allLabel="Show all downloads" onShowAll={onDownloadClose} /> : <PageActions>
-        <Switch
-          label="Show history"
-          aria-label="Show download history"
-          checked={showHistory}
-          onChange={(e) => setShowHistory(e.currentTarget.checked)}
-        />
-      </PageActions>}
+      {downloadId ? <RecordBar title={jobs[0] ? downloadName(jobs[0]) : "Download"} detail={jobs[0]?.importHandoffPath ? "Imported" : undefined} allLabel="Show all downloads" onShowAll={onDownloadClose} /> : null}
       <ActionNotice message={note} title="Downloads" severity={noteSeverity} revision={noteRevision} />
       <Modal
         opened={removeTarget !== null}
@@ -502,17 +504,16 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
         </Stack>
       </ConfirmDialog>
       <QueueRowActionsContext.Provider value={{ act: (job, action) => void act(job, action), openReplace, onSearchReleases, narrow: Boolean(narrow) }}>
-      <QueueOrderContext.Provider value={{ sorted: queueSorted, step: queueOrder.step }}>
-      <VisuallyHidden id={QUEUE_HELP_ID}>Use the arrow keys to move this download. Press Enter for all moves.</VisuallyHidden>
+      <QueueOrderContext.Provider value={{ reversed: queueReversed, pending: queueOrder.pending, refused: queueOrder.refused, move: queueOrder.move }}>
       <VisuallyHidden role="status">{queueOrder.announcement}</VisuallyHidden>
-      <div ref={queueRef} tabIndex={-1} className="tantalar-queue" onPointerDown={queueOrder.onPointerDown}>
+      <div ref={queueRef} tabIndex={-1} className="tantalar-queue">
       <DenseGrid
         key={show?.revision ?? 0}
         initialQuery={show ? { ...initialExplorerQuery, search: show.title } : undefined}
-        testId="queue-grid"
+        testId={history ? "download-history-grid" : "queue-grid"}
         rowKey={job => job.jobId}
         defaultView={narrow ? "list" : "details"}
-        ariaLabel="Downloads"
+        ariaLabel={history ? "Download history" : "Downloads"}
         selection={{
           rowId: job => job.jobId,
           selected,
@@ -531,12 +532,13 @@ export function QueueView({ adminId, downloadId, onDownloadClose, show, onSearch
           render: job => <QueueToggle key={job.jobId} job={job} />,
         }}
         artwork={job => <MediaArtwork src={job.media?.artworkUrl} title={job.media?.title ?? job.title} />}
+        defaultSort={history ? historySort : undefined}
         onQueryChange={setQueueQuery}
         total={q.data.total ?? jobs.length}
         filters={[...["state", "source"].map(id => ({ id, label: id === "state" ? "Status" : "Sources", options: (q.data.facets?.[id] ?? [...new Set(jobs.map(job => id === "state" ? (job.spaceWait ? "waiting" : activityStatus(job) ?? job.status ?? job.state) : job.source))]).sort().map(value => ({ value, label: stateLabel(value) })) })), ...codecFilter(q.data.facets?.videoCodec), ...remuxFilter(q.data.facets?.bluRayRemux)]}
         columns={columns}
         data={jobs}
-        emptyMessage={downloadId ? "This download is no longer on record." : showHistory ? "No downloads yet." : "The download queue is empty."}
+        emptyMessage={downloadId ? "This download is no longer on record." : history ? "No download history yet." : "The download queue is empty."}
       />
       </div>
       </QueueOrderContext.Provider>

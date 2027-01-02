@@ -4,10 +4,12 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, realpath } from "node:fs/promises";
+import { access, mkdir, readFile, realpath } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, dirname, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { loadConfig, dumpConfig, CLIENT_PROTOCOLS, clientListenerSettings, unsecret, resolveFlowsPolicy, resolveRemotePolicy, redactRemoteNetwork, type ClientProtocol, type LoadedConfig } from "@tantalar/config";
+import { DOWNLOAD_APPS } from "./download-route.js";
+import { DownloadApps } from "./download-apps.js";
 import { RemoteAccess, hostGatewayAddresses } from "./remote-access.js";
 import { openDatabase, migrate, DownloadJobStore, getSqliteDatabase, type Db, type Dialect, type LibraryRecord, type MediaCatalogRecord } from "@tantalar/db";
 import { PluginDocumentStore, LibraryRepository, MediaCatalogRepository } from "@tantalar/db";
@@ -369,7 +371,22 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     (loaded.config.auth as { sessionTtlSeconds?: number }).sessionTtlSeconds,
   );
   const scheduler = new Scheduler(db, (loaded.config.scheduler as { tickMs?: number }).tickMs, bus);
-  const backups = new Backups(db, runtimeDataDir, sqlitePath, loaded.config, scheduler);
+  // Control connections already travel in the database and secret store. Exporting them
+  // again as file entries would revive a disconnected app after the next restart.
+  const filePlugins = (loaded.config.plugins as { set?: PluginSet }).set;
+  const backups = new Backups(db, runtimeDataDir, sqlitePath, {
+    ...loaded.config,
+    get plugins() {
+      const plugins = loaded.config.plugins as { set?: PluginSet };
+      const set = { ...plugins.set };
+      for (const { pluginId } of Object.values(DOWNLOAD_APPS)) {
+        const original = filePlugins?.[pluginId];
+        if (original) set[pluginId] = original;
+        else delete set[pluginId];
+      }
+      return { ...plugins, set };
+    },
+  }, scheduler);
   await backups.register();
   const updates = new Updates(db, scheduler, { installer: createUpdateInstaller({ sqlitePath }), active: () => activeWork(db, container) });
   await updates.register();
@@ -902,6 +919,8 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     onInvalidPersisted: () => log.warn({ pluginId: MCP_PLUGIN_ID }, "stored MCP configuration is invalid; using file configuration"),
     onFileOverridden: () => log.warn({ pluginId: MCP_PLUGIN_ID }, "the MCP settings saved in Control replace the mcp settings in tantalar.yaml. Change them in Control, under MCP"),
   });
+  const downloadApps = new DownloadApps({ db, documents, secrets, container, supervisor, desired: desiredPlugins, log: (message) => log.warn(message) });
+  await downloadApps.load();
   pluginsCfg.set = desiredPlugins;
   const lifecycle = new PluginLifecycleManager({
     supervisor,
@@ -923,6 +942,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
     },
   });
   await pluginInstallations.initialize();
+  downloadApps.attach(pluginInstallations);
 
   const getMcpDesiredConfig = (): Record<string, unknown> =>
     structuredClone(desiredPlugins[MCP_PLUGIN_ID]?.config ?? MCP_DEFAULT_CONFIG);
@@ -1247,6 +1267,7 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
           managedRevision: createManagedRevision(db, container, () => probes.changes() + sources.changes()),
           backups,
           pluginInstallations,
+          downloadApps,
           filmLists,
           scheduler,
           updates,
@@ -1717,6 +1738,11 @@ export async function boot(options: BootOptions = {}): Promise<Kernel> {
       if (engine) {
         const config = await container.resolveProvider(engine.capability, provider.pluginId).invoke(engine.operation, {}) as { downloadRoots?: string[] };
         sourceRoots.push(...(config.downloadRoots ?? []));
+      }
+      const appFolder = downloadApps.folderOf(provider.pluginId);
+      if (appFolder) {
+        await access(appFolder).catch(() => { throw new Error(`Tantalar cannot read the folder ${appFolder}. The download app and Tantalar must see it at the same path.`); });
+        sourceRoots.push(appFolder);
       }
       await importer.invoke("configure-roots", {
         importRoots: (await libraries.list()).filter(item => item.enabled).map(item => item.rootPath),

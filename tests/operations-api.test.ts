@@ -1357,6 +1357,45 @@ describe("queue API", () => {
     expect((await read()).counts).toEqual(before);
   });
 
+  it("sorts download history by last activity before choosing a page", async () => {
+    await login();
+    const ids: string[] = [];
+    for (const [index, state] of ["completed", "removed", "failed"].entries()) {
+      const key = `historyclock-${state}`;
+      const { record } = await jobs.create({
+        itemKey: key, title: key, source: "usenet", providerPluginId: "dev.tantalar.plugin.usenet-native",
+        providerJobId: key, sourceRef: `sha256:${createHash("sha256").update(key).digest("hex")}`,
+      });
+      ids.push(record.jobId);
+      if (state === "removed") await jobs.remove(record.jobId);
+      else await jobs.updateProgress(record.jobId, { state: state === "failed" ? "failed" : "completed" });
+      await db.updateTable("download_jobs").set({ updatedAt: `2026-07-0${[2, 3, 1][index]}T10:00:00.000Z` }).where("jobId", "=", record.jobId).execute();
+    }
+    const read = async (page: number, sort = "") => {
+      const response = await fetch(`${address}/api/v1/queue?includeHistory=1&search=historyclock&pageSize=1&page=${page}${sort}`, authed());
+      return (await response.json() as { jobs: { title: string }[] }).jobs[0]!.title;
+    };
+    try {
+      const split = async (view: string) => {
+        const response = await fetch(`${address}/api/v1/queue?page=1&search=historyclock&view=${view}`, authed());
+        return (await response.json() as { jobs: { title: string }[] }).jobs.map(job => job.title);
+      };
+      expect(await split("history")).toEqual(["historyclock-removed", "historyclock-failed"]);
+      expect(await split("live")).toEqual(["historyclock-completed"]); // Waiting for import.
+      await jobs.recordImportHandoff(ids[0]!, "/library/Finished.mkv");
+      expect(await split("live")).toEqual([]);
+      expect(await split("history")).toContain("historyclock-completed");
+      await db.updateTable("download_jobs").set({ updatedAt: "2026-07-02T10:00:00.000Z" }).where("jobId", "=", ids[0]!).execute();
+      expect(await read(1)).toBe("historyclock-removed");
+      expect(await read(2, "&sort=updatedAt&desc=true")).toBe("historyclock-completed");
+      expect(await read(3)).toBe("historyclock-failed");
+      expect(await read(1, "&sort=updatedAt&desc=false")).toBe("historyclock-failed");
+      expect(await read(1, "&sort=release")).toBe("historyclock-completed");
+    } finally {
+      for (const id of ids) await jobs.remove(id);
+    }
+  });
+
   it("shows the start order of the engines, sorts by it, and moves only waiting downloads of one engine", async () => {
     await login();
     const usenet = "dev.tantalar.plugin.usenet-native", torrent = "dev.tantalar.plugin.torrent-native", external = "dev.tantalar.plugin.sabnzbd";
@@ -1852,7 +1891,7 @@ describe("queue API", () => {
     const movieId = "movie-ops-allow";
     const failure = "Too many articles are missing. Search for another release.";
     const refs = ["1", "2"].map(digit => releaseSourceRef(`magnet:?xt=urn:btih:${digit.repeat(40)}`));
-    type Row = { title: string; accepted: boolean; overridable: boolean; reasons: Array<{ code: string }>; blocked?: { id: string; reason: string; since: string } };
+    type Row = { releaseId: string; title: string; previousAttempt?: { at: string; outcome?: string; reason?: string }; accepted: boolean; overridable: boolean; reasons: Array<{ code: string }>; blocked?: { id: string; reason: string; since: string } };
     const url = () => `${address}/api/v1/acquisition/managed/movie/${movieId}`;
     const releases = async () => (await (await fetch(`${url()}/releases`, authed())).json() as { releases: Row[] }).releases;
     const blockedRow = async () => (await releases()).find(row => row.reasons.some(reason => reason.code === "blacklisted_release"));
@@ -1902,6 +1941,56 @@ describe("queue API", () => {
       // PostgreSQL gives an object, and SQLite gives text.
       const detail: unknown = entries[0]!.detail;
       expect(typeof detail === "string" ? JSON.parse(detail) : detail).toEqual({ itemKey: movieId, blockReason: "Removed from Downloads. Too many articles are missing." });
+    });
+
+    it("keeps a blocked release in the default search when its name does not match the title, also after it is allowed", async () => {
+      managedMovies.set(movieId, { ...managedMovies.get(movieId)!, title: "Another Name" });
+      const [row, ...others] = await releases();
+      expect(row).toMatchObject({ title: "Manual Fixture Movie 2025 1080p WEB-DL", accepted: false, overridable: false, blocked: { reason: expect.any(String) } });
+      // No other name gets through, and the automatic search takes neither.
+      expect(others).toEqual([]);
+      expect(await autoSearch()).not.toContain("grabbed");
+      const grab = await fetch(`${url()}/grab`, authed("POST", { releaseId: row!.releaseId, overrideReasons: ["blacklisted_release"] }));
+      expect(grab.status).toBe(409);
+      expect(await live()).toEqual([]);
+
+      expect((await allow(row!.blocked!.id)).status).toBe(200);
+      const after = await releases();
+      expect(after.map(release => release.title)).toEqual([row!.title]);
+      expect(after[0]).not.toHaveProperty("blocked");
+      expect(await autoSearch()).not.toContain("grabbed");
+    });
+
+    it("says when a release was tried before, and only for the link that was tried", async () => {
+      const tried = { at: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), outcome: "failed", reason: "Too many articles are missing." };
+      const [other, blocked] = await releases();
+      expect(blocked).toMatchObject({ blocked: { reason: expect.any(String) }, previousAttempt: tried });
+      expect(other).not.toHaveProperty("previousAttempt");
+
+      // A download that still runs is not an earlier attempt. After a plain removal it is one, without a block.
+      expect(await autoSearch()).toEqual(["grabbed"]);
+      const [job] = await live();
+      const row = async () => (await releases()).find(release => release.releaseId === other!.releaseId)!;
+      expect(await row()).not.toHaveProperty("previousAttempt");
+      expect((await fetch(`${address}/api/v1/queue/${job!.jobId}/actions`, authed("POST", { action: "remove" }))).status).toBe(200);
+      expect(await row()).toMatchObject({ accepted: true, previousAttempt: { at: job!.createdAt } });
+      expect((await row()).previousAttempt).not.toHaveProperty("outcome");
+      expect(await row()).not.toHaveProperty("blocked");
+    });
+
+    it("keeps a removed import failure in the administrator's prior attempts", async () => {
+      expect(await autoSearch()).toEqual(["grabbed"]);
+      const [job] = await live();
+      const warning = "Import failed: The destination is read-only.";
+      await jobs.updateProgress(job!.jobId, { state: "completed", progressPercent: 100, warning });
+      await jobs.remove(job!.jobId);
+      expect((await releases()).find(row => !row.blocked)?.previousAttempt).toMatchObject({ outcome: "failed", reason: warning });
+      const { key } = await auth.createApiKey("only-releases", ["acquisition.read"]);
+      const res = await fetch(`${url()}/releases`, { headers: { authorization: `Bearer ${key}` } });
+      expect(res.status).toBe(200);
+      const rows = (await res.json() as { releases: Row[] }).releases;
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.some(row => row.previousAttempt)).toBe(false);
     });
 
     it("refuses a viewer, another title and a release that is not blocked", async () => {
@@ -2096,6 +2185,21 @@ describe("API keys", () => {
 });
 
 describe("webhooks", () => {
+  it("checks admin permission, public destinations and draft signing configuration without saving", async () => {
+    await login();
+    const url = `${address}/api/v1/webhooks/test`;
+    const draft = { url: "https://example.invalid/path", secretEnvVar: "TEST_WEBHOOK_SECRET_UNSET", eventTypes: [] };
+    const before = await db.selectFrom("outbound_webhooks").selectAll().execute();
+    expect((await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(draft) })).status).toBe(401);
+    expect((await fetch(url, authed("POST", draft))).status).toBe(409);
+    for (const target of ["http://127.0.0.1/hook", "https://user:pass@example.invalid/hook", "file:///test"]) {
+      const response = await fetch(url, authed("POST", { ...draft, url: target }));
+      expect(response.status).toBe(400);
+      expect(await response.text()).not.toContain(target);
+    }
+    expect(await db.selectFrom("outbound_webhooks").selectAll().execute()).toEqual(before);
+  });
+
   it("stores only the env var NAME and test delivery reports truthfully without secrets", async () => {
     await login();
     const created = await fetch(`${address}/api/v1/webhooks`, authed("POST", {

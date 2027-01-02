@@ -9,18 +9,13 @@ import type { ServiceContainer } from "./container.js";
 import type { FlowBuiltinActions } from "./flow-engine.js";
 import type { LibraryService } from "./library.js";
 import { refreshManagedMetadata } from "./managed-metadata-refresh.js";
+import { clientsOf } from "./download-route.js";
 import { safeJobError } from "./scheduler.js";
 
-export const FLOW_DOWNLOAD_CLIENT_PLUGINS = {
-  "torrent-native": "dev.tantalar.plugin.torrent-native",
-  "usenet-native": "dev.tantalar.plugin.usenet-native",
-  qbittorrent: "dev.tantalar.plugin.qbittorrent",
-  sabnzbd: "dev.tantalar.plugin.sabnzbd",
-} as const;
-
+/** A flow names the kind of download. It controls the built-in downloader and the apps of that kind. */
 const PROTOCOL_CLIENT_GROUPS: Readonly<Record<string, readonly string[]>> = {
-  "torrent-native": ["dev.tantalar.plugin.torrent-native", "dev.tantalar.plugin.qbittorrent"],
-  "usenet-native": ["dev.tantalar.plugin.usenet-native", "dev.tantalar.plugin.sabnzbd"],
+  "torrent-native": clientsOf("torrent"),
+  "usenet-native": clientsOf("nzb"),
 };
 
 export interface CoreFlowActionDeps {
@@ -72,12 +67,11 @@ export function createCoreFlowActions(deps: CoreFlowActionDeps): FlowBuiltinActi
     async downloads({ operation, clients }, ctx) {
       const mountedProviders = deps.container.providers(DOWNLOAD_CLIENT);
       const mountedIds = new Set(mountedProviders.map((provider) => provider.pluginId));
-      // When `clients === "all"`, act on every mounted download client (including external
-      // qBittorrent and SABnzbd plugins). For a specific protocol target, fall through to its
-      // external counterpart if the built-in client was replaced.
+      // When `clients === "all"`, act on every mounted download client, also the apps.
+      // For one kind, act on the built-in downloader and on the apps of that kind.
       const pluginIds: string[] = clients === "all"
         ? mountedProviders.map((provider) => provider.pluginId)
-        : (PROTOCOL_CLIENT_GROUPS[clients] ?? [FLOW_DOWNLOAD_CLIENT_PLUGINS[clients as keyof typeof FLOW_DOWNLOAD_CLIENT_PLUGINS] ?? clients])
+        : (PROTOCOL_CLIENT_GROUPS[clients] ?? [clients])
             .filter((id) => mountedIds.has(id));
       // Waiting downloads pause first. If not, they start in the slots that the running ones leave.
       const from = operation === "pause" ? ["queued", "downloading"] : ["paused"];

@@ -7,16 +7,13 @@
  */
 import { parseQueueMove, type DownloadJobRecord, type QueueMoveResult, type QueueOrder } from "@tantalar/contracts";
 import type { ServiceContainer } from "./container.js";
+import { downloadApp } from "./download-route.js";
 
 const ENGINES: Readonly<Record<string, string>> = {
   "dev.tantalar.plugin.usenet-native": "dev.tantalar.capability.usenet.engine",
   "dev.tantalar.plugin.torrent-native": "dev.tantalar.capability.torrent.engine",
 };
-const CLIENT_NAMES: Readonly<Record<string, string>> = {
-  "dev.tantalar.plugin.sabnzbd": "SABnzbd",
-  "dev.tantalar.plugin.qbittorrent": "qBittorrent",
-};
-const clientName = (pluginId: string) => CLIENT_NAMES[pluginId] ?? "the download client";
+const clientName = (pluginId: string) => downloadApp(pluginId)?.name ?? "the download client";
 /** A slow engine must not hold back the list. The next request asks again. */
 const ORDER_TIMEOUT_MS = 1_500;
 

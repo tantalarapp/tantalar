@@ -15,7 +15,7 @@ function job(id: string, title: string, over: Record<string, unknown> = {}): Job
 }
 
 /** A queue in the browser that answers as the server does. No download client runs. */
-async function openQueue(page: Page, { sorted = true, scheme = "dark", failures = [] as Array<{ status: number; error: string }>, waiting = TITLES.length, delay = 0 } = {}) {
+async function openQueue(page: Page, { sorted = true, desc = false, scheme = "dark", failures = [] as Array<{ status: number; error: string }>, waiting = TITLES.length, delay = 0 } = {}) {
   const state = {
     run: job("run", "Night Ferry", { state: "downloading", status: "downloading", progressPercent: 30, receivedBytes: 1_260_000_000 }),
     started: [] as Job[],
@@ -27,7 +27,7 @@ async function openQueue(page: Page, { sorted = true, scheme = "dark", failures 
   };
   const placed = (list: Job[]) => list.map((item, index): Job => ({ ...item, queue: { position: index + 1, total: list.length } }));
   await page.route("**/api/v1/users/*/ui-preferences", route => route.request().method() === "GET"
-    ? route.fulfill({ json: { preferences: { colorScheme: scheme, "collection:queue-grid": { hiddenColumns: [], density: "dense", sorting: sorted ? [{ id: "queueOrder", desc: false }] : [] } } } }) : route.fulfill({ json: {} }));
+    ? route.fulfill({ json: { preferences: { colorScheme: scheme, "collection:queue-grid": { hiddenColumns: [], density: "dense", sorting: sorted ? [{ id: "queueOrder", desc }] : [] } } } }) : route.fulfill({ json: {} }));
   await page.route(url => url.pathname === "/api/v1/queue", route => {
     state.polls += 1;
     // Each answer has new progress, and sometimes one more line, as in a real queue.
@@ -36,12 +36,13 @@ async function openQueue(page: Page, { sorted = true, scheme = "dark", failures 
     const search = (query.get("search") ?? "").toLowerCase();
     const all = [state.run, ...state.started, ...placed(state.usenet), ...placed(state.torrent), state.outside].filter(item => JSON.stringify(item.media).toLowerCase().includes(search));
     const rows = query.get("sort") === "queueOrder" ? all : [...all].sort((a, b) => a.title!.toString().localeCompare(b.title!.toString()));
+    if (query.get("desc") === "true") rows.reverse();
     const size = Number(query.get("pageSize") ?? 25), from = (Number(query.get("page") ?? 1) - 1) * size;
     return route.fulfill({ json: { jobs: rows.slice(from, from + size), total: rows.length, facets: {} } });
   });
   await page.route("**/api/v1/queue/*/actions", async route => {
     const id = route.request().url().split("/").at(-2)!;
-    const { action, ...move } = route.request().postDataJSON() as { action: string; step?: string; before?: string; after?: string };
+    const { action, ...move } = route.request().postDataJSON() as { action: string; step?: string };
     expect(action).toBe("move");
     state.moves.push({ id, ...move });
     if (delay) await new Promise(done => setTimeout(done, delay));
@@ -50,431 +51,222 @@ async function openQueue(page: Page, { sorted = true, scheme = "dark", failures 
     const list = id.startsWith("t") ? state.torrent : state.usenet;
     const from = list.findIndex(item => item.jobId === id);
     const [item] = list.splice(from, 1);
-    const anchor = list.findIndex(other => other.jobId === (move.before ?? move.after));
-    const to = move.step === "first" ? 0 : move.step === "last" ? list.length : move.step === "earlier" ? from - 1 : move.step === "later" ? from + 1 : anchor + (move.after ? 1 : 0);
+    const to = from + (move.step === "earlier" ? -1 : 1);
     list.splice(to, 0, item!);
     return route.fulfill({ json: { moved: true, position: to + 1, total: list.length } });
   });
   await signIn(page);
   await page.goto("/#/admin/acquisition/downloads");
-  await expect(grip(page, "w1")).toBeVisible();
-  if (sorted) await expect(grip(page, "w1")).toHaveAttribute("data-draggable", "asc");
+  await expect(place(page, "w1")).toBeVisible();
+  // The saved sort arrives after the first rows.
+  if (sorted) await expect.poll(async () => (await order(page)).join()).toBe(state.usenet.map(item => item.jobId)[desc ? "reverse" : "slice"]().join());
   // The page has a chart above the list. Bring the list into view.
   await rowOf(page, "w1").evaluate(row => window.scrollBy({ top: row.getBoundingClientRect().top - 180, behavior: "instant" }));
   return state;
 }
 
-const grip = (page: Page, id: string) => page.locator(`[data-queue-grip="${id}"]`);
-const order = (page: Page) => page.locator("[data-queue-grip^=w]").evaluateAll(grips => grips.map(each => (each as HTMLElement).dataset.queueGrip));
+const place = (page: Page, id: string) => page.locator(`[data-queue-place="${id}"]`);
+const arrow = (page: Page, id: string, direction: "up" | "down") => place(page, id).getByRole("button", { name: `Move ${direction}: ` });
+/** The width and height that take a press, and not only the part that shows. */
+const target = (button: Locator) => button.evaluate(node => {
+  const { left, top, width, height } = node.getBoundingClientRect();
+  const x = left + width / 2, y = top + height / 2;
+  const reach = (dx: number, dy: number) => { let steps = 0; while (steps < 60 && node.contains(document.elementFromPoint(x + dx * (steps + 0.5), y + dy * (steps + 0.5)))) steps += 1; return steps; };
+  return Math.min(reach(1, 0) + reach(-1, 0), reach(0, 1) + reach(0, -1));
+});
+const order = (page: Page) => page.locator("[data-queue-place^=w]").evaluateAll(places => places.map(each => (each as HTMLElement).dataset.queuePlace));
 const box = async (locator: Locator) => (await locator.boundingBox())!;
-const rowOf = (page: Page, id: string) => page.locator("tbody > tr, .tantalar-explorer__item").filter({ has: grip(page, id) });
-const centre = async (locator: Locator) => { const at = await box(locator); return { x: at.x + at.width / 2, y: at.y + at.height / 2 }; };
-
-/** Records the top of every waiting row and the pointer in each frame. */
-async function record(page: Page) {
-  await page.evaluate(() => {
-    const log: Array<{ at: number; pointer: number; held: string | null; tops: Record<string, number>; heights: Record<string, number> }> = [];
-    let pointer = 0;
-    addEventListener("pointermove", event => { pointer = event.clientY; }, true);
-    Object.assign(window, { motionLog: log });
-    // The drag moves its row in a frame callback. A message comes after all callbacks of the frame, so it reads what is painted.
-    const painted = new MessageChannel();
-    let pointed = 0;
-    const frame = () => { pointed = pointer; painted.port2.postMessage(0); requestAnimationFrame(frame); };
-    painted.port1.onmessage = () => {
-      const pointer = pointed;
-      const tops: Record<string, number> = {}, heights: Record<string, number> = {};
-      let held: string | null = null;
-      for (const each of document.querySelectorAll<HTMLElement>("[data-queue-grip^=w]")) {
-        const row = each.closest<HTMLElement>("tr, article")!;
-        const rect = row.getBoundingClientRect();
-        tops[each.dataset.queueGrip!] = rect.top;
-        heights[each.dataset.queueGrip!] = rect.height;
-        if (row.dataset.queueDrag === "held") held = each.dataset.queueGrip!;
-      }
-      log.push({ at: performance.now(), pointer, held, tops, heights });
-    };
-    requestAnimationFrame(frame);
-  });
-  return () => page.evaluate(() => (window as unknown as { motionLog: Array<{ at: number; pointer: number; held: string | null; tops: Record<string, number>; heights: Record<string, number> }> }).motionLog);
-}
-
-type Pointer = { down: (x: number, y: number) => Promise<unknown>; move: (x: number, y: number) => Promise<unknown>; up: () => Promise<unknown> };
-const mouse = (page: Page): Pointer => ({ down: async (x, y) => { await page.mouse.move(x, y); await page.mouse.down(); }, move: (x, y) => page.mouse.move(x, y), up: () => page.mouse.up() });
-async function finger(page: Page): Promise<Pointer> {
-  const cdp = await page.context().newCDPSession(page);
-  const send = (type: "touchStart" | "touchMove" | "touchEnd", touchPoints: { x: number; y: number }[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
-  return { down: (x, y) => send("touchStart", [{ x, y }]), move: (x, y) => send("touchMove", [{ x, y }]), up: () => send("touchEnd", []) };
-}
-async function glide(page: Page, pointer: Pointer, from: { x: number; y: number }, to: { x: number; y: number }, steps = 24) {
-  for (let i = 1; i <= steps; i++) {
-    await pointer.move(from.x + (to.x - from.x) * i / steps, from.y + (to.y - from.y) * i / steps);
-    await page.waitForTimeout(12);
-  }
-}
+const rowOf = (page: Page, id: string) => page.locator("tbody > tr, .tantalar-explorer__item").filter({ has: place(page, id) });
+const LAYOUTS = ["List", "Small tiles", "Medium tiles", "Large tiles", "Two columns"];
 
 for (const input of ["mouse", "touch"] as const) {
   test.describe(input, () => {
     test.use(input === "touch" ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width: 1540, height: 900 } });
-    for (const scheme of ["light", "dark"] as const) test(`the left Queue button takes a ${input} drag near the edge in ${scheme}`, async ({ page }) => {
+    for (const scheme of ["light", "dark"] as const) test(`the arrows move a download one place by ${input} in ${scheme}, and the other controls still work`, async ({ page }) => {
       const state = await openQueue(page, { scheme });
-      const handle = grip(page, "w1");
-      const row = rowOf(page, "w1");
-      const at = await box(handle);
+      const press = (locator: Locator) => input === "touch" ? locator.tap() : locator.click();
+      const row = rowOf(page, "w2");
       if (input === "mouse") {
-        const first = row.locator("td:not(.tantalar-grid-select, .tantalar-grid-leading)").first();
-        await expect(first.locator("[data-queue-grip]")).toHaveCount(1, { timeout: 1000 });
-        const cell = await box(first);
-        for (const key of ["x", "y", "width", "height"] as const) expect(Math.abs(at[key] - cell[key])).toBeLessThan(1);
-        await expect(row.locator(".tantalar-explorer__table-title")).toContainText("The Lighthouse Keepers");
-        for (const [id, word] of [["w1", "Lighthouse"], ["w6", "Cartographer"]] as const) {
-          const lines = await rowOf(page, id).locator(".tantalar-download-title").evaluate((title, word) => {
-            const text = title.firstElementChild!.firstChild!;
-            const start = text.textContent!.indexOf(word);
-            const range = document.createRange();
-            range.setStart(text, start);
-            range.setEnd(text, start + word.length);
-            return range.getClientRects().length;
-          }, word);
-          expect(lines, word).toBe(1);
+        await expect(row.locator("td:not(.tantalar-grid-select, .tantalar-grid-leading)").first().locator("[data-queue-place]")).toHaveCount(1);
+        const cell = await box(row.locator("td").filter({ has: place(page, "w2") }));
+        for (const direction of ["up", "down"] as const) {
+          const at = await box(arrow(page, "w2", direction));
+          expect(at.x).toBeGreaterThanOrEqual(cell.x);
+          expect(at.x + at.width).toBeLessThanOrEqual(cell.x + cell.width);
+          expect(at.y).toBeGreaterThanOrEqual(cell.y);
+          expect(at.y + at.height).toBeLessThanOrEqual(cell.y + cell.height);
         }
-      } else {
-        expect(at.width).toBeGreaterThanOrEqual(56);
-        expect(at.height).toBeGreaterThanOrEqual(44);
-        expect(at.x).toBeLessThan((await box(row.getByText("HEVC"))).x);
-        expect(await row.evaluate(node => getComputedStyle(node).touchAction)).toBe("auto");
       }
-      const clear = async () => {
-        await expect(handle).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-        await expect(handle).toHaveCSS("border-top-width", "0px");
-      };
-      await clear();
-      const right = at.x + at.width - 4, bottom = at.y + at.height - 5;
-      if (input === "mouse") {
-        await page.mouse.move(right, bottom);
-        await clear();
-        await page.mouse.down();
-        await clear();
-        await page.mouse.up();
-      } else await page.touchscreen.tap(right, bottom);
-      await clear();
-      await expect(page.getByRole("menu")).toBeVisible();
-      await page.keyboard.press("Escape");
+      for (const direction of ["up", "down"] as const) {
+        expect(await target(arrow(page, "w2", direction))).toBeGreaterThanOrEqual(input === "touch" ? 44 : 28);
+      }
+      if (input === "touch") {
+        const reach = await arrow(page, "w2", "up").evaluate(node => {
+          const style = getComputedStyle(node);
+          const outer = -parseFloat(getComputedStyle(node, "::after").left) - parseFloat(style.borderLeftWidth);
+          return 2 * outer - parseFloat(getComputedStyle(node.parentElement!).gap);
+        });
+        expect(reach).toBe(0);
+      }
+      await page.screenshot({ path: test.info().outputPath(`queue-${input}-${scheme}.png`), animations: "disabled" });
+      await press(arrow(page, "w2", "down"));
+      await expect.poll(() => order(page)).toEqual(["w1", "w3", "w2", "w4", "w5", "w6"]);
+      await expect(place(page, "w2")).toHaveAccessibleName("Paper Boats, place 3 of 6 in the Usenet queue");
+      await press(arrow(page, "w2", "up"));
+      await expect.poll(() => order(page)).toEqual(["w1", "w2", "w3", "w4", "w5", "w6"]);
+      await press(arrow(page, "w2", "up"));
+      await expect.poll(() => order(page)).toEqual(["w2", "w1", "w3", "w4", "w5", "w6"]);
+      expect(state.moves).toEqual([
+        { id: "w2", step: "later", seen: ["w1", "w2", "w3", "w4", "w5", "w6"] },
+        { id: "w2", step: "earlier", seen: ["w1", "w3", "w2", "w4", "w5", "w6"] },
+        { id: "w2", step: "earlier", seen: ["w1", "w2", "w3", "w4", "w5", "w6"] },
+      ]);
       await expect(page.getByRole("menu")).toHaveCount(0);
-      await page.screenshot({ path: test.info().outputPath(`left-${input}-${scheme}.png`) });
-      const pointer = input === "mouse" ? mouse(page) : await finger(page);
-      const x = at.x + 3, y = at.y + 4;
-      await pointer.down(x, y);
-      await pointer.move(x, y + 15);
-      await expect(row).toHaveAttribute("data-queue-drag", "held");
-      await pointer.move(x, y + (await box(rowOf(page, "w2"))).height);
-      await page.waitForTimeout(150);
-      await pointer.up();
-      await expect.poll(() => state.moves.length).toBe(1);
-      expect(state.moves[0]).toMatchObject({ id: "w1", after: "w2" });
       const select = row.getByRole("checkbox");
       await select.check();
       await expect(select).toBeChecked();
       await select.uncheck();
       await page.getByRole("button", { name: "Pause Night Ferry" }).click({ trial: true });
-    });
-
-    if (input === "touch") test("a swipe outside Queue scrolls without moving a download", async ({ page }) => {
-      const state = await openQueue(page);
-      const pointer = await finger(page);
-      const start = await centre(rowOf(page, "w1"));
-      const before = await page.evaluate(() => scrollY);
-      await pointer.down(start.x, start.y);
-      await glide(page, pointer, start, { ...start, y: start.y - 120 });
-      await pointer.up();
-      await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(before + 40);
-      expect(state.moves).toEqual([]);
-    });
-
-    test(`a ${input} drag follows the pointer, turns around, survives live progress and lands without a jump`, async ({ page }) => {
-      const state = await openQueue(page, { delay: 400 });
-      const pointer = input === "mouse" ? mouse(page) : await finger(page);
-      const read = await record(page);
-      const start = await centre(grip(page, "w2"));
-      const size = await box(rowOf(page, "w2"));
-      const polls = state.polls;
-      const transform = (id: string) => rowOf(page, id).evaluate(row => row.style.transform);
-
-      await pointer.down(start.x, start.y);
-      // Down, until the fourth row made place. On a phone the list scrolls at the edge of the screen for this.
-      let y = start.y;
-      const step = async (by: number) => { y = Math.max(150, Math.min(page.viewportSize()!.height - 12, y + by)); await pointer.move(start.x, y); await page.waitForTimeout(12); };
-      for (let i = 0; i < 400 && !await transform("w4"); i++) await step(9);
-      expect(await transform("w4")).not.toBe("");
-      await expect(rowOf(page, "w2")).toHaveAttribute("data-queue-drag", "held");
-      // The drag waits here, away from the edge, while the list gets new progress.
-      while (y > page.viewportSize()!.height - 90) await step(-9);
-      await expect.poll(() => state.polls, { timeout: 12_000 }).toBeGreaterThan(polls + 1);
-      expect(await order(page)).toEqual(["w1", "w2", "w3", "w4", "w5", "w6"]);
-      // Back, until the fourth row returned. The third one still makes place.
-      for (let i = 0; i < 400 && await transform("w4"); i++) await step(-9);
-      expect(await transform("w3")).not.toBe("");
-      await page.waitForTimeout(260);
-      await pointer.up();
-      await expect.poll(() => state.moves.length).toBe(1);
-      await expect.poll(() => order(page)).toEqual(["w1", "w3", "w2", "w4", "w5", "w6"]);
-      expect(state.moves[0]).toEqual({ id: "w2", after: "w3", seen: ["w1", "w2", "w3", "w4", "w5", "w6"] });
-      await expect(grip(page, "w2")).toHaveAccessibleName(/place 3 of 6/);
-      await page.waitForTimeout(1200);
-
-      const log = await read();
-      const held = log.filter(entry => entry.held === "w2");
-      expect(held.length).toBeGreaterThan(30);
-      // Direct tracking: the distance between the pointer and the row stays the same, also after a turn.
-      const distance = held.map(entry => entry.pointer - entry.tops.w2!);
-      expect(Math.max(...distance) - Math.min(...distance)).toBeLessThanOrEqual(1.5);
-      expect(Math.abs(distance[0]! - (start.y - size.y))).toBeLessThanOrEqual(5);
-      for (const entry of held) expect(Math.abs(entry.heights.w2! - size.height)).toBeLessThanOrEqual(1);
-      // After the pointer let go, each row makes one smooth slide to its last place: no frame takes a large part of the
-      // way, and no row goes too far or back, also when the server confirms and the list loads again.
-      const after = log.slice(log.indexOf(held.at(-1)!));
-      for (const id of ["w1", "w2", "w3", "w4", "w5", "w6"]) {
-        const distance = Math.abs(after.at(-1)!.tops[id]! - after[0]!.tops[id]!);
-        let path = 0;
-        for (let i = 1; i < after.length; i++) {
-          const moved = Math.abs(after[i]!.tops[id]! - after[i - 1]!.tops[id]!);
-          const elapsed = Math.max(17, after[i]!.at - after[i - 1]!.at);
-          path += moved;
-          // The fastest part of the 220 ms curve is four times its mean speed.
-          expect(moved, `${id} at ${Math.round(after[i]!.at - after[0]!.at)} ms`).toBeLessThanOrEqual(Math.max(6, distance * 4.4 * elapsed / 220));
-        }
-        expect(path, `the path of ${id}`).toBeLessThanOrEqual(distance + 4);
-      }
+      await page.getByTestId("remove-w2").click({ trial: true });
       // Reload reads the saved order again.
       await page.reload();
-      await expect.poll(() => order(page)).toEqual(["w1", "w3", "w2", "w4", "w5", "w6"]);
+      await expect.poll(() => order(page)).toEqual(["w2", "w1", "w3", "w4", "w5", "w6"]);
     });
 
-    test(`Escape or a lost ${input} pointer returns the row, and the page scrolls at its edge`, async ({ page }) => {
-      const state = await openQueue(page);
-      const pointer = input === "mouse" ? mouse(page) : await finger(page);
-      await page.setViewportSize({ width: input === "mouse" ? 1540 : 390, height: 560 });
-      const row = grip(page, "w1");
-      await row.evaluate(each => each.scrollIntoView({ block: "center" }));
-      const start = await centre(row);
-      await pointer.down(start.x, start.y);
-      await glide(page, pointer, start, { x: start.x, y: 550 });
-      await expect.poll(async () => (await box(rowOf(page, "w6"))).y + (await box(rowOf(page, "w6"))).height, { timeout: 8000 }).toBeLessThanOrEqual(562);
-      await page.keyboard.press("Escape");
-      await pointer.up();
-      await expect(page.locator("[data-queue-drag]")).toHaveCount(0);
-      expect(await order(page)).toEqual(["w1", "w2", "w3", "w4", "w5", "w6"]);
-      await expect(page.getByRole("menu")).toHaveCount(0);
-      expect(state.moves).toEqual([]);
+    test(`the arrows work in every layout by ${input}`, async ({ page }) => {
+      await openQueue(page);
+      const grid = page.getByTestId("queue-grid");
+      let down = true;
+      for (const layout of [...LAYOUTS, "Details"]) {
+        await grid.getByRole("button", { name: `${layout} layout` }).click();
+        const button = arrow(page, "w2", down ? "down" : "up");
+        await button.evaluate(each => each.scrollIntoView({ block: "center", inline: "center" }));
+        for (const direction of ["up", "down"] as const) {
+          expect(await target(arrow(page, "w2", direction)), layout).toBeGreaterThanOrEqual(input === "touch" ? 44 : 28);
+        }
+        await grid.screenshot({ path: test.info().outputPath(`${layout}.png`), animations: "disabled" });
+        await (input === "touch" ? button.tap() : button.click());
+        await expect.poll(() => order(page), { message: layout }).toEqual(down ? ["w1", "w3", "w2", "w4", "w5", "w6"] : ["w1", "w2", "w3", "w4", "w5", "w6"]);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), layout).toBeLessThanOrEqual(0);
+        down = !down;
+      }
     });
   });
 }
 
-test("releasing over the grip after Escape does not open its menu or block the next click", async ({ page }) => {
-  await page.setViewportSize({ width: 1540, height: 900 });
+test("a swipe that starts on an arrow scrolls and moves nothing", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
   const state = await openQueue(page);
-  const handle = grip(page, "w1");
-  const start = await centre(handle);
-  const pointer = mouse(page);
-  await pointer.down(start.x, start.y);
-  await pointer.move(start.x, start.y + 110);
-  await expect(rowOf(page, "w1")).toHaveAttribute("data-queue-drag", "held");
-  await page.keyboard.press("Escape");
-  await expect(page.locator("[data-queue-drag]")).toHaveCount(0);
-  await pointer.move(start.x, start.y);
-  await pointer.up();
-  await expect(handle).toHaveAttribute("aria-expanded", "false");
+  const at = await box(arrow(page, "w2", "down"));
+  const before = await page.evaluate(() => scrollY);
+  const cdp = await context.newCDPSession(page);
+  const x = at.x + at.width / 2, y = at.y + at.height / 2;
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  for (let i = 1; i <= 12; i++) { await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - i * 10 }] }); await page.waitForTimeout(12); }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(before + 40);
   expect(state.moves).toEqual([]);
-  await handle.click();
-  await expect(page.getByRole("menu")).toBeVisible();
+  await context.close();
 });
 
-test("a refused move returns the row and says why", async ({ page }) => {
+test("the keyboard moves a download to the end of the queue and keeps the focus", async ({ page }) => {
   await page.setViewportSize({ width: 1540, height: 900 });
-  await openQueue(page, { failures: [{ status: 409, error: "The queue order changed before this move. Nothing was moved. Check the order, then try again." }] });
-  const start = await centre(grip(page, "w4")), end = await centre(grip(page, "w1"));
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await glide(page, mouse(page), start, { x: end.x, y: end.y - 8 });
-  await page.mouse.up();
-  // The notice is above the list, off the screen. The reason also shows at the row.
-  const reason = page.locator(".tantalar-queue-hint");
-  await expect(reason).toContainText("The queue order changed before this move.");
+  const state = await openQueue(page);
+  await expect(arrow(page, "w1", "up")).toBeDisabled();
+  await expect(arrow(page, "w1", "down")).toBeEnabled();
+  await expect(arrow(page, "w6", "up")).toBeEnabled();
+  await expect(arrow(page, "w6", "down")).toBeDisabled();
+  // One waiting download alone in its queue has no other place.
+  await expect(arrow(page, "t1", "up")).toBeDisabled();
+  await expect(arrow(page, "t1", "down")).toBeDisabled();
+  const up = arrow(page, "w3", "up");
+  await up.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => order(page)).toEqual(["w1", "w3", "w2", "w4", "w5", "w6"]);
+  await expect(up).toBeEnabled();
+  await expect(up).toBeFocused();
+  await expect(page.getByText("A Long Night Before the Harvest Festival is now at place 2 of 6 in the Usenet queue.")).toBeAttached();
+  await page.keyboard.press("Space");
+  await expect.poll(() => order(page)).toEqual(["w3", "w1", "w2", "w4", "w5", "w6"]);
+  await expect(arrow(page, "w3", "down")).toBeEnabled();
+  await expect(up).toBeDisabled();
+  await expect(up).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(arrow(page, "w3", "down")).toBeFocused();
+  expect(state.moves.map(move => move.step)).toEqual(["earlier", "earlier"]);
+});
+
+test("a second press waits for the first move", async ({ page }) => {
+  await page.setViewportSize({ width: 1540, height: 900 });
+  const state = await openQueue(page, { delay: 900 });
+  await arrow(page, "w2", "down").dblclick();
+  await expect(arrow(page, "w4", "up")).toBeDisabled();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: test.info().outputPath("pending.png") });
+  const tip = await box(page.getByRole("tooltip", { name: "Move down" })), up = await box(arrow(page, "w2", "up"));
+  expect(tip.y, "the tip does not cover the other arrow").toBeGreaterThanOrEqual(up.y + up.height);
+  await arrow(page, "w4", "up").click({ force: true });
+  await expect.poll(() => order(page)).toEqual(["w1", "w3", "w2", "w4", "w5", "w6"]);
+  await expect(arrow(page, "w4", "up")).toBeEnabled();
+  expect(state.moves).toHaveLength(1);
+});
+
+test("a refused move keeps the order and says why at the row", async ({ page }) => {
+  await page.setViewportSize({ width: 1540, height: 900 });
+  const message = "The queue order changed before this move. Nothing was moved. Check the order, then try again.";
+  await openQueue(page, { failures: [{ status: 409, error: message }] });
+  await arrow(page, "w4", "up").click();
+  // The notice is above the list, off the screen.
+  const reason = page.getByRole("tooltip").filter({ hasText: message });
   await expect(reason).toBeInViewport({ ratio: 1 });
-  await expect(page.getByText("The queue order changed before this move.")).toHaveCount(2);
-  await expect.poll(() => order(page)).toEqual(["w1", "w2", "w3", "w4", "w5", "w6"]);
+  await page.screenshot({ path: test.info().outputPath("refused.png") });
+  await expect(page.getByTestId("inline-notice")).toContainText(message);
+  expect(await order(page)).toEqual(["w1", "w2", "w3", "w4", "w5", "w6"]);
+  await arrow(page, "w4", "up").click();
+  await expect.poll(() => order(page)).toEqual(["w1", "w2", "w4", "w3", "w5", "w6"]);
+  await expect(reason).toHaveCount(0);
 });
 
-test("a press that the window interrupts, or whose download starts, leaves the list usable", async ({ page }) => {
-  const errors: string[] = [];
-  page.on("pageerror", error => errors.push(error.message));
+test("up is up on the screen when the last download to start is at the top", async ({ page }) => {
   await page.setViewportSize({ width: 1540, height: 900 });
-  const state = await openQueue(page);
-  const press = await centre(grip(page, "w1"));
-  await page.mouse.move(press.x, press.y);
-  await page.mouse.down();
-  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-  await grip(page, "w2").focus();
-  await page.keyboard.press("ArrowDown");
-  await expect.poll(() => order(page)).toEqual(["w1", "w3", "w2", "w4", "w5", "w6"]);
-  await page.mouse.up();
-  await page.keyboard.press("Escape");
-
-  // The pressed download starts before the pointer moves.
-  const next = await centre(grip(page, "w1"));
-  await page.mouse.move(next.x, next.y);
-  await page.mouse.down();
-  state.started.push({ ...state.usenet.shift()!, state: "downloading", status: "downloading" });
-  await expect(grip(page, "w1")).toHaveCount(0, { timeout: 8000 });
-  await glide(page, mouse(page), next, { x: next.x, y: next.y + 160 }, 8);
-  await expect(page.locator("[data-queue-drag]")).toHaveCount(0);
-  await page.mouse.up();
-
-  // A neighbour starts before the pointer moves. The drag uses the rows that wait now.
-  const third = await centre(grip(page, "w4"));
-  await page.mouse.move(third.x, third.y);
-  await page.mouse.down();
-  state.started.push({ ...state.usenet.shift()!, state: "downloading", status: "downloading" });
-  await expect(grip(page, "w3")).toHaveCount(0, { timeout: 8000 });
-  const top = await box(rowOf(page, "w2"));
-  await glide(page, mouse(page), third, { x: third.x, y: top.y + 10 }, 10);
-  await page.mouse.up();
-  await expect.poll(() => state.moves.at(-1)).toEqual({ id: "w4", before: "w2", seen: ["w2", "w4", "w5", "w6"] });
-  await expect.poll(() => order(page)).toEqual(["w4", "w2", "w5", "w6"]);
-  expect(errors).toEqual([]);
+  const state = await openQueue(page, { desc: true });
+  expect(await order(page)).toEqual(["w6", "w5", "w4", "w3", "w2", "w1"]);
+  await expect(arrow(page, "w6", "up")).toBeDisabled();
+  await expect(arrow(page, "w1", "down")).toBeDisabled();
+  await arrow(page, "w3", "up").click();
+  await expect.poll(() => order(page)).toEqual(["w6", "w5", "w3", "w4", "w2", "w1"]);
+  expect(state.moves).toEqual([expect.objectContaining({ id: "w3", step: "later" })]);
 });
 
-test("a row that still slides to its place follows the pointer at once when it is taken again", async ({ page }) => {
-  await page.setViewportSize({ width: 1540, height: 900 });
-  await openQueue(page, { delay: 300, failures: [{ status: 503, error: "The download engine did not confirm the move." }] });
-  const start = await centre(grip(page, "w1")), end = await centre(grip(page, "w3"));
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await glide(page, mouse(page), start, { x: end.x, y: end.y + 30 }, 10);
-  await page.mouse.up();
-  // The server refuses, and the row slides back. The test makes this slide slow, to take the row in the middle of it.
-  await page.waitForFunction(() => {
-    const slides = document.getAnimations().filter(each => each.id === "queue-slide");
-    for (const slide of slides) slide.updatePlaybackRate(0.02);
-    return slides.length > 0;
-  }, undefined, { polling: "raf" });
-  const read = await record(page);
-  const again = await centre(grip(page, "w1"));
-  await page.mouse.move(again.x, again.y);
-  await page.mouse.down();
-  await glide(page, mouse(page), again, { x: again.x, y: again.y + 90 }, 20);
-    // Rows pass over each other here, so the pointer takes the one on top.
-  const held = (await read()).filter(entry => entry.held);
-  expect(held.length).toBeGreaterThan(8);
-  const distance = held.map(entry => entry.pointer - entry.tops[entry.held!]!);
-  expect(Math.max(...distance) - Math.min(...distance)).toBeLessThanOrEqual(1.5);
-  await page.mouse.up();
-});
-
-test("tiles change places over the columns", async ({ page }) => {
-  await page.setViewportSize({ width: 1540, height: 900 });
-  const state = await openQueue(page, { waiting: 4 });
-  await page.getByTestId("queue-grid").getByRole("button", { name: "Columns layout" }).click();
-  // Two columns: the download that runs is beside the first one that waits, and the second one is below.
-  await expect.poll(async () => (await box(rowOf(page, "w1"))).x > (await box(rowOf(page, "w2"))).x).toBe(true);
-  await grip(page, "w1").evaluate(each => each.scrollIntoView({ block: "center" }));
-  const start = await centre(grip(page, "w1"));
-  const own = await box(rowOf(page, "w1")), place = await box(rowOf(page, "w2"));
-  const end = { x: start.x + place.x - own.x, y: start.y + place.y - own.y };
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await glide(page, mouse(page), start, end);
-  await page.waitForTimeout(260);
-  const held = await box(rowOf(page, "w1"));
-  expect(Math.hypot(held.x - place.x, held.y - place.y)).toBeLessThanOrEqual(5);
-  await page.mouse.up();
-  await expect.poll(() => state.moves.length).toBe(1);
-  expect(state.moves[0]).toMatchObject({ id: "w1", after: "w2" });
-  await expect.poll(() => order(page)).toEqual(["w2", "w1", "w3", "w4"]);
-});
-
-test("a second drag starts before the first one is saved", async ({ page }) => {
-  await page.setViewportSize({ width: 1540, height: 900 });
-  const state = await openQueue(page, { delay: 700 });
-  for (const [id, target] of [["w1", "w2"], ["w4", "w3"]] as const) {
-    const start = await centre(grip(page, id)), end = await centre(grip(page, target));
-    await page.mouse.move(start.x, start.y);
-    await page.mouse.down();
-    await glide(page, mouse(page), start, end, 8);
-    await page.mouse.up();
-    await page.waitForTimeout(60);
-  }
-  await expect.poll(() => state.moves.length, { timeout: 5000 }).toBe(2);
-  expect(state.moves[1]).toEqual({ id: "w4", before: "w3", seen: ["w2", "w1", "w3", "w4", "w5", "w6"] });
-  await expect.poll(() => state.usenet.map(item => item.jobId)).toEqual(["w2", "w1", "w4", "w3", "w5", "w6"]);
-  await expect.poll(() => order(page)).toEqual(["w2", "w1", "w4", "w3", "w5", "w6"]);
-});
-
-test("the keyboard and the menu move a download and keep the focus", async ({ page }) => {
-  await page.setViewportSize({ width: 1540, height: 900 });
-  const state = await openQueue(page);
-  await grip(page, "w2").focus();
-  await page.keyboard.press("ArrowDown");
-  await expect.poll(() => order(page)).toEqual(["w1", "w3", "w2", "w4", "w5", "w6"]);
-  await expect(grip(page, "w2")).toBeFocused();
-  await expect(page.getByText("Paper Boats is now at place 3 of 6 in the Usenet queue.")).toBeAttached();
-  await page.keyboard.press("Enter");
-  await page.getByRole("menuitem", { name: "Start first" }).click();
-  await expect.poll(() => order(page)).toEqual(["w2", "w1", "w3", "w4", "w5", "w6"]);
-  await expect(grip(page, "w2")).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("menuitem", { name: "Start first" })).toBeDisabled();
-  expect(state.moves.map(move => move.step)).toEqual(["later", "first"]);
-});
-
-test("a drag stays in the queue of its engine", async ({ page }) => {
+test("only waiting downloads of the built-in engines have arrows", async ({ page }) => {
   await page.setViewportSize({ width: 1540, height: 1000 });
   const state = await openQueue(page);
   await expect(page.getByText("Set in SABnzbd")).toBeVisible();
-  await expect(rowOf(page, "run").locator("[data-queue-grip]")).toHaveCount(0);
-  const start = await centre(grip(page, "w5")), other = await centre(grip(page, "t1"));
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await glide(page, mouse(page), start, { x: start.x, y: other.y + 20 });
-  await expect(page.getByText("Each engine has its own queue")).toBeVisible();
-  await page.mouse.up();
-  await expect(page.getByText("Each engine has its own queue")).toHaveCount(0);
-  await expect.poll(() => state.moves).toEqual([expect.objectContaining({ id: "w5", after: "w6" })]);
+  await expect(page.getByRole("button", { name: /^Move (up|down): (Low Tide|Night Ferry)/ })).toHaveCount(0);
+  // The download starts while the list is open.
+  state.started.push({ ...state.usenet.shift()!, state: "downloading", status: "downloading" });
+  await expect(place(page, "w1")).toHaveCount(0, { timeout: 8000 });
+  await expect(arrow(page, "w2", "up")).toBeDisabled();
+  await arrow(page, "w2", "down").click();
+  await expect.poll(() => order(page)).toEqual(["w3", "w2", "w4", "w5", "w6"]);
 });
 
-test("another sort offers the queue order instead of a drag, and Release sorting stays", async ({ page }) => {
+test("the arrows change the queue while another sort stays", async ({ page }) => {
   await page.setViewportSize({ width: 1540, height: 900 });
-  const state = await openQueue(page, { sorted: false });
+  await openQueue(page, { sorted: false });
   await page.getByRole("columnheader", { name: "Release" }).click();
   await expect(page.getByRole("columnheader", { name: "Release" })).toHaveAttribute("aria-sort", "ascending");
-  await expect(page.getByText("HEVC").first()).toBeVisible();
-  const start = await centre(grip(page, "w3"));
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await glide(page, mouse(page), start, { x: start.x, y: start.y + 90 }, 6);
-  await page.mouse.up();
-  await page.getByRole("menuitem", { name: "Show queue order to drag" }).click();
-  await expect(grip(page, "w3")).toHaveAttribute("data-draggable", "asc");
-  await expect(page.getByRole("button", { name: "Sort by Queue order, first to start" })).toBeVisible();
-  expect(state.moves).toEqual([]);
+  const before = await order(page);
+  await arrow(page, "w3", "up").click();
+  await expect(place(page, "w3")).toHaveAccessibleName(/place 2 of 6/);
+  await expect(place(page, "w2")).toHaveAccessibleName(/place 3 of 6/);
+  expect(await order(page)).toEqual(before);
+  await expect(page.getByRole("columnheader", { name: "Release" })).toHaveAttribute("aria-sort", "ascending");
 });
 
-test("reduced motion changes places without slides", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.setViewportSize({ width: 1540, height: 900 });
-  await openQueue(page);
-  const start = await centre(grip(page, "w1")), end = await centre(grip(page, "w2"));
-  const top = (await box(rowOf(page, "w1"))).y;
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await glide(page, mouse(page), start, end, 6);
-  expect(await rowOf(page, "w2").evaluate(row => getComputedStyle(row).transitionDuration)).toBe("0s");
-  expect(Math.abs((await box(rowOf(page, "w2"))).y - top)).toBeLessThanOrEqual(1);
-  await page.mouse.up();
-  await expect.poll(() => order(page)).toEqual(["w2", "w1", "w3", "w4", "w5", "w6"]);
-});
-
-test("hiding Title keeps artwork out of the Queue button", async ({ page }) => {
+test("hiding Title keeps artwork out of the Queue cell", async ({ page }) => {
   await page.setViewportSize({ width: 1540, height: 900 });
   await openQueue(page);
   await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
@@ -483,24 +275,28 @@ test("hiding Title keeps artwork out of the Queue button", async ({ page }) => {
   await page.keyboard.press("Escape");
   const row = rowOf(page, "w1");
   await expect(row.locator(".tantalar-explorer__table-title")).toHaveCount(0);
-  await expect(row.locator("td > [data-queue-grip]")).toBeVisible();
+  await expect(row.locator("td > [data-queue-place]")).toBeVisible();
 });
 
-for (const scheme of ["light", "dark"] as const) test(`the Queue label is centred over the grip and number in ${scheme}`, async ({ page }) => {
+for (const scheme of ["light", "dark"] as const) test(`the Queue label lines up with the number and arrows in ${scheme}`, async ({ page }) => {
   await openQueue(page, { scheme });
   const grid = page.getByTestId("queue-grid");
   for (const width of [390, 1540]) {
     await page.setViewportSize({ width, height: 900 });
-    for (const layout of ["List", "Small tiles", "Medium tiles", "Large tiles", "Two columns"]) {
+    for (const layout of LAYOUTS) {
       await grid.getByRole("button", { name: `${layout} layout` }).click();
       const card = rowOf(page, "w2");
       // Finish the sidebar transition after a resize before comparing positions
       // from separate browser calls. Measure the same layout as the screenshot.
       await card.screenshot({ path: test.info().outputPath(`${layout}-${width}.png`), animations: "disabled" });
       const label = await box(card.getByText("Queue", { exact: true }));
-      const handle = grip(page, "w2");
-      const icon = await box(handle.locator("svg"));
-      const number = await box(handle.getByText("2", { exact: true }));
+      const control = await box(place(page, "w2"));
+      const middle = (at: { y: number; height: number }) => at.y + at.height / 2;
+      const up = await box(arrow(page, "w2", "up")), down = await box(arrow(page, "w2", "down"));
+      expect(Math.abs(middle(up) - middle(down)), `${layout} at ${width}`).toBeLessThan(1);
+      expect(Math.abs(middle(up) - middle(await box(place(page, "w2").getByText("2", { exact: true })))), `${layout} at ${width}`).toBeLessThan(1);
+      const inside = await box(card);
+      expect(control.x + control.width, `${layout} at ${width}`).toBeLessThanOrEqual(inside.x + inside.width);
       if (layout === "List") {
         const codec = await box(card.getByText("HEVC", { exact: true }));
         const status = await box(card.getByText("Queued", { exact: true }));
@@ -509,16 +305,76 @@ for (const scheme of ["light", "dark"] as const) test(`the Queue label is centre
           const offset = heading.x + heading.width / 2 - (tag.x + tag.width / 2);
           expect.soft(Math.abs(offset), `${name} at ${width}`).toBeLessThan(1);
         }
-        for (const part of [icon, number, status]) {
-          expect(Math.abs(part.y + part.height / 2 - codec.y - codec.height / 2), `List at ${width}`).toBeLessThan(1);
-        }
+        for (const part of [control, status]) expect(Math.abs(middle(part) - middle(codec)), `List at ${width}`).toBeLessThan(1);
+        expect(Math.abs(label.x + label.width / 2 - control.x - control.width / 2), `List at ${width}`).toBeLessThan(1);
       }
-      if (label.y + label.height <= icon.y) {
-        const offset = label.x + label.width / 2 - (icon.x + number.x + number.width) / 2;
-        expect(Math.abs(offset), `${layout} at ${width}`).toBeLessThan(1);
-      } else {
-        expect(label.x + label.width).toBeLessThanOrEqual(icon.x);
+      // The label is above the arrows, or beside them on their middle line.
+      if (label.y + label.height > up.y) {
+        expect(label.x + label.width, `${layout} at ${width}`).toBeLessThanOrEqual(control.x);
+        expect(Math.abs(middle(label) - middle(control)), `${layout} at ${width}`).toBeLessThan(2);
       }
     }
   }
+});
+
+test.describe("download history", () => {
+  test.use({ timezoneId: "America/New_York", locale: "en-US" });
+  test("activity is local in every layout and independent of the live Release sort", async ({ page }) => {
+    await page.setViewportSize({ width: 1540, height: 900 });
+    await openQueue(page);
+    const live = page.getByTestId("queue-grid");
+    await live.getByRole("columnheader", { name: "Release" }).click();
+    await expect(live.getByRole("columnheader", { name: "Release" })).toHaveAttribute("aria-sort", "ascending");
+    const grid = page.getByTestId("download-history-grid");
+    const rows = ["removed", "failed", "completed"].map((status, index) => job(String(index), TITLES[index]!, {
+      status, state: status === "removed" ? "paused" : status, removed: status === "removed",
+      progressPercent: status === "completed" ? 100 : 55, updatedAt: `2026-07-04T0${3 - index}:15:00Z`,
+    }));
+    await page.route(url => url.pathname === "/api/v1/queue" && url.searchParams.get("view") === "history", route => {
+      const query = new URL(route.request().url()).searchParams;
+      const newest = query.get("sort") === "updatedAt" && query.get("desc") === "true";
+      return route.fulfill({ json: { jobs: newest ? rows : [...rows].reverse(), total: rows.length, facets: {} } });
+    });
+    const tab = page.getByRole("tab", { name: "History", exact: true });
+    await expect(page.getByRole("switch", { name: "Show download history" })).toHaveCount(0);
+    await tab.click();
+    await expect(page).toHaveURL(/downloads\?tab=history$/);
+    await page.reload();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    const activity = grid.getByRole("columnheader", { name: "Activity" });
+    await expect(activity).toHaveAttribute("aria-sort", "descending");
+    const first = grid.locator("tbody tr").first();
+    await expect(first).toContainText("Jul 3, 2026");
+    await expect(first).toContainText("11:15:00 PM");
+    await expect(grid.locator("[data-queue-place]")).toHaveCount(0);
+    await expect(grid.getByRole("columnheader", { name: "Queue" })).toHaveCount(0);
+    await expect(grid.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+    const panel = page.getByRole("tablist", { name: "Download operations" }).locator("..");
+    await panel.screenshot({ path: test.info().outputPath("desktop.png"), animations: "disabled" });
+    await activity.click();
+    await expect(grid.locator("tbody tr").first()).toContainText("9:15:00 PM");
+    await grid.getByRole("columnheader", { name: "Release" }).click();
+    await expect(grid.getByRole("columnheader", { name: "Release" })).toHaveAttribute("aria-sort", "ascending");
+    const search = grid.locator(".tantalar-explorer__search input");
+    const searched = page.waitForRequest(request => request.url().includes("/api/v1/queue?") && new URL(request.url()).searchParams.get("search") === "Lighthouse");
+    await search.fill("Lighthouse");
+    await searched;
+    await page.getByRole("tab", { name: "Queue", exact: true }).click();
+    await expect(live.locator(".tantalar-explorer__search input")).toHaveValue("");
+    await expect(place(page, "w2")).toBeVisible();
+    await tab.click();
+    await page.setViewportSize({ width: 390, height: 900 });
+    for (const layout of LAYOUTS) {
+      await grid.getByRole("button", { name: `${layout} layout` }).click();
+      const item = grid.locator(".tantalar-explorer__item").first();
+      await expect(item).toContainText("Jul 3, 2026");
+      await expect(item).toContainText("11:15:00 PM");
+      if (layout === "List") {
+        await tab.evaluate(el => window.scrollBy({ top: el.getBoundingClientRect().top - 100, behavior: "instant" }));
+        await expect(tab).toBeInViewport();
+        await page.screenshot({ path: test.info().outputPath("phone.png"), animations: "disabled" });
+      }
+      await grid.screenshot({ path: test.info().outputPath(layout + ".png"), animations: "disabled" });
+    }
+  });
 });

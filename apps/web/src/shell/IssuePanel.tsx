@@ -32,6 +32,7 @@ function IssueRow({ issue, area, busy, current, onRetry, onAcknowledge, onShowDo
   issue: OpenIssue; area: IssueArea; busy: boolean; current: boolean;
   onRetry: () => void; onAcknowledge: (() => void) | undefined; onShowDownload: ((issue: OpenIssue) => void) | undefined;
 }) {
+  const destination = issue.kind === "failed" ? "Show in history" : "Show in queue";
   const name = issue.scope ? `${issue.source}, ${issue.scope}` : issue.source;
   return <li id={issueElementId(issue.id)} tabIndex={-1} className="tantalar-issue" data-kind={issue.kind} data-current={current || undefined} aria-label={name}>
     <StatusMark tone={issue.kind === "warning" ? "warning" : "danger"} />
@@ -44,7 +45,7 @@ function IssueRow({ issue, area, busy, current, onRetry, onAcknowledge, onShowDo
     <div className="tantalar-issue__actions">
       {issue.retryable ? <Button size="compact-sm" variant="default" disabled={busy} aria-label={`${area === "libraries" ? "Scan again" : "Retry"}: ${name}`} onClick={onRetry}>{area === "libraries" ? "Scan again" : "Retry"}</Button> : null}
       {issue.runId ? <Button component="a" size="compact-sm" variant="subtle" href={`#/admin/audit/trace?correlationId=${encodeURIComponent(issue.runId)}`} aria-label={`Open Trace: ${name}`}>Open Trace</Button> : null}
-      {issue.downloadId && onShowDownload ? <Button size="compact-sm" variant={issue.retryable ? "subtle" : "default"} aria-label={`Show in queue: ${name}`} onClick={() => onShowDownload(issue)}>Show in queue</Button> : null}
+      {issue.downloadId && onShowDownload ? <Button size="compact-sm" variant={issue.retryable ? "subtle" : "default"} aria-label={`${destination}: ${name}`} onClick={() => onShowDownload(issue)}>{destination}</Button> : null}
       {onAcknowledge ? <Button size="compact-sm" variant="subtle" className="tantalar-issue__quiet" disabled={busy} aria-label={`Acknowledge: ${name}`} onClick={onAcknowledge}>Acknowledge</Button> : null}
     </div>
   </li>;

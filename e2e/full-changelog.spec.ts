@@ -37,6 +37,14 @@ for (const scheme of ["dark", "light"] as const) for (const width of [390, 1440]
     // The oldest version has no full changelog, and looks as before.
     await expect(history.getByRole("button", { name: /full changelog/i })).toHaveCount(2);
     await expect(history.getByRole("heading", { level: 4 })).toHaveCount(0);
+    const settings = (await page.locator(".updates-hero").boundingBox())!;
+    const releases = (await history.boundingBox())!;
+    if (phone) {
+      expect(releases.y).toBeGreaterThanOrEqual(settings.y + settings.height);
+    } else {
+      expect(releases.x).toBeGreaterThan(settings.x + settings.width);
+      expect(releases.y).toBeCloseTo(settings.y, 0);
+    }
     const toggle = entry.getByRole("button", { name: `Full changelog for ${next.label}`, exact: true });
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     const { group, changes } = next.details.at(-1);

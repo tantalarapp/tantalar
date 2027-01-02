@@ -1,5 +1,7 @@
 /** Webhook destinations that an administrator adds in Integrations, on a standard server without the webhook plugin. */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { PublicAgent } from "@tantalar/plugin-sdk/public-agent";
+import { connect } from "node:net";
 import { createHmac } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -77,6 +79,23 @@ describe("webhook destinations", () => {
       await kernel?.shutdown();
       expect(Date.now() - started).toBeLessThan(5000);
     } finally { receiver?.closeAllConnections(); receiver?.close(); cleanupTempDirectories(); }
+  });
+
+  it.each(["http", "https"])("sends a signed %s test without registering the draft or recording a delivery", async (scheme) => {
+    // Route the public test address to the fixture at the socket boundary.
+    const socket = vi.spyOn(PublicAgent.prototype, "createConnection").mockImplementation(() =>
+      connect((receiver.address() as AddressInfo).port, "127.0.0.1"));
+    try {
+      const draft = { url: scheme + "://receiver.example.invalid/draft", eventTypes: [], secretEnvVar: SECRET_ENV };
+      expect(await call("POST", "/webhooks/test", draft)).toEqual({ ok: true, status: 200 });
+      expect(socket).toHaveBeenCalledTimes(1);
+      expect(received).toHaveLength(1);
+      expect(signed(received[0]!)).toBe(true);
+      expect(JSON.parse(received[0]!.body)).toMatchObject({ test: true });
+      expect(await call("GET", "/webhooks")).toEqual({ webhooks: [] });
+    } finally {
+      socket.mockRestore();
+    }
   });
 
   it("signs a test delivery with the shared secret", async () => {

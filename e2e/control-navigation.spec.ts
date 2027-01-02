@@ -71,7 +71,7 @@ for (const scheme of ["dark", "light"] as const) test(`the Control links start d
   expect.soft(await space(page), "space above Overview, phone").toBeLessThanOrEqual(12);
   await expect(links).toHaveCount(AREAS.length);
   await expect(page.getByRole("button", { name: "Search titles and settings" })).toBeVisible();
-  await expect(version).toBeVisible();
+  await expect(version).toBeHidden();
   await link(page, "overview").click();
   await expect(page.getByTestId("control-overview-dashboard")).toBeVisible();
   await expect(link(page, "overview")).not.toBeInViewport();

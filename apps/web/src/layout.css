@@ -221,36 +221,6 @@
   background: transparent;
 }
 
-/* Saved providers inside a settings panel: name and facts left, actions right. */
-.tantalar-provider-rows {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.tantalar-provider-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: calc(var(--tantalar-space-unit, 4px) * 2) calc(var(--tantalar-space-unit, 4px) * 4);
-  padding: calc(var(--tantalar-space-unit, 4px) * 3) calc(var(--tantalar-space-unit, 4px) * 5);
-  border-top: 1px solid var(--tantalar-color-border, #2d3039);
-}
-
-.tantalar-provider-row__copy {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-@media (max-width: 40em) {
-  .tantalar-provider-row {
-    padding-inline: calc(var(--tantalar-space-unit, 4px) * 4);
-  }
-}
-
 /* A link inside help text: same colour as the text it sits in, marked by its underline. */
 .tantalar-text-link {
   color: var(--tantalar-color-text, #f2f4ee);

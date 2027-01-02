@@ -593,7 +593,7 @@ export function ControlPage({
           issue={issue}
           downloadId={record?.kind === "download" ? record.id : undefined}
           onDownloadClose={onRecordClose}
-          downloadTab={tab === "wanted" || tab === "settings" ? tab : "queue"}
+          downloadTab={tab === "history" || tab === "wanted" || tab === "settings" ? tab : "queue"}
           onDownloadTabChange={onTabChange}
           activeSection={isAcquisitionSection(child) ? child : "indexers"}
           onSearchManagedReleases={(target) => {

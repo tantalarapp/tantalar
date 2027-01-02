@@ -145,7 +145,7 @@ describe("converted playback title timeline", () => {
       .mockRejectedValueOnce(Object.assign(new Error("Temporary close error"), { status: 503 }))
       .mockRejectedValueOnce(Object.assign(new Error("Temporary close error"), { status: 503 }));
     chooseSetting("Version", "uhd");
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Temporary close error"));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Tantalar could not prepare this video"));
     vi.mocked(api.negotiate).mockResolvedValueOnce(converted(500_000, "recovered"));
     fireEvent.change(screen.getByRole("slider", { name: "Seek", exact: true }), { target: { value: "500" } });
     await waitFor(() => expect(video.getAttribute("src")).toBe("/hls/recovered"));
@@ -175,7 +175,7 @@ describe("converted playback title timeline", () => {
     await waitFor(() => expect(video.getAttribute("src")).toBe("/hls/broken"));
     if (kind === "engine") act(() => vi.mocked(attachPlayback).mock.lastCall![2].onError("Fatal fixture error"));
     else fireEvent(video, new Event(kind));
-    expect(screen.getByRole("alert").textContent).toContain(kind === "engine" ? "Fatal fixture error" : "The video stopped loading");
+    expect(screen.getByRole("alert").textContent).toContain("The video stopped loading");
     vi.mocked(api.negotiate).mockResolvedValueOnce(converted(500_000, "source-recovered"));
     fireEvent.change(screen.getByRole("slider", { name: "Seek", exact: true }), { target: { value: "500" } });
     await waitFor(() => expect(video.getAttribute("src")).toBe("/hls/source-recovered"));
@@ -319,7 +319,7 @@ describe("converted playback title timeline", () => {
       await waitFor(() => expect(api.startTranscodeSession).toHaveBeenCalledWith("last-session"));
       expect(api.startTranscodeSession).toHaveBeenCalledTimes(1);
     } else {
-      await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Old closure failed"));
+      await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Tantalar could not prepare this video"));
       expect(api.startTranscodeSession).not.toHaveBeenCalled();
     }
   });
@@ -529,7 +529,7 @@ describe("converted playback title timeline", () => {
     vi.mocked(api.negotiate).mockResolvedValue(converted(123_000));
     vi.mocked(api.closePlaybackSession).mockRejectedValueOnce(new Error("Connection lost"));
     chooseSetting("Version", "uhd");
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Connection lost"));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Tantalar could not prepare this video"));
     expect(api.startTranscodeSession).not.toHaveBeenCalled();
   });
   it("shifts the selected external subtitle to stream time", async () => {
@@ -1039,7 +1039,7 @@ describe("player version choice", () => {
     video.currentTime = 42;
     vi.mocked(api.negotiate).mockRejectedValue(new Error("Not available"));
     chooseSetting("Version", "uhd");
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Could not change version: Not available"));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Could not change version. Try again."));
     expect(video.getAttribute("src")).toContain("/stream/hd");
     expect(video.currentTime).toBe(42);
   });

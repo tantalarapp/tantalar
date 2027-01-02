@@ -83,6 +83,8 @@ export function ManagedTitleFiles({ summary, active, destinationLibraryId, worki
     queryKey: ["admin", "media", "managed", kind, id, "episodes", "files", query],
     queryFn: ({ signal }) => api.managedEpisodeFiles(id, query, signal),
     enabled: active && kind === "series",
+    // Refresh this page only. The title form and its unsaved edits stay untouched.
+    refetchInterval: result => result.state.data?.items.some(row => row.transfer) ? 2500 : 15000,
     placeholderData: keepPreviousData,
     retry: false,
   });
@@ -256,9 +258,10 @@ export function ManagedTitleFiles({ summary, active, destinationLibraryId, worki
         {kind === "series" ? <Button type="button" variant="default" size="sm" className="manage-match-toggle" aria-expanded={matchOpen} aria-controls={matchId} onClick={() => setMatchOpen(open => !open)}>Match a library file</Button> : null}
       </Group>
       {kind === "series" ? matchForm : null}
-      {list.isError ? <SectionError title={kind === "series" ? "The episodes could not be loaded" : "The files could not be loaded"} error={list.error} onRetry={() => void list.refetch()} />
+      {episodes.isRefetchError && episodes.data ? <SectionError title="Could not refresh episode progress" error={episodes.error} onRetry={() => void episodes.refetch()} /> : null}
+      {list.isError && !(kind === "series" && episodes.data) ? <SectionError title={kind === "series" ? "The episodes could not be loaded" : "The files could not be loaded"} error={list.error} onRetry={() => void list.refetch()} />
         : kind === "series" ? <ManagedTitleEpisodes id={id} rows={episodes.data?.items ?? []} total={episodes.data?.total ?? 0} facets={facets}
-          query={query} onQueryChange={setQuery} loading={episodes.isFetching} fileFilters={fileFilters}
+          query={query} onQueryChange={setQuery} loading={episodes.isPending || episodes.isPlaceholderData} fileFilters={fileFilters}
           libraryName={file => (facets.libraryId?.length ?? 0) > 1 || file.libraryId !== item.destinationLibraryId ? libraryName(file.libraryId) : undefined} />
         : noFiles ? <Text size="sm" c="dimmed">No file yet. {item.monitored ? "Tantalar is looking for this title." : "This title is unmonitored. Search releases to choose one."}</Text>
         : <DenseGrid<ManagedFile> testId="managed-movie-files-grid" ariaLabel="files" data={rows} total={files.data?.total ?? 0}

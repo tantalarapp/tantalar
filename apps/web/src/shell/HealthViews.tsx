@@ -68,14 +68,19 @@ function useDiagnostics() {
   return {
     query,
     vpnBlocked: {
-      usenet: !caps?.usenetEngineMounted && blocked("usenet"),
-      torrent: !caps?.torrentEngineMounted && blocked("torrent"),
+      usenet: !caps?.usenetEngineMounted && !caps?.downloadApps?.usenet && blocked("usenet"),
+      torrent: !caps?.torrentEngineMounted && !caps?.downloadApps?.torrent && blocked("torrent"),
     },
     refreshChecks: () => {
       void query.refetch();
       if (checkVpn) void vpn.refetch();
     },
   };
+}
+
+/** True when the client that takes new downloads runs: the chosen app, or the built-in downloader. */
+function downloaderRuns({ capabilities }: DiagnosticsReport, client: "usenet" | "torrent"): boolean {
+  return capabilities.downloadApps?.[client]?.running ?? (client === "usenet" ? capabilities.usenetEngineMounted : capabilities.torrentEngineMounted);
 }
 
 function formatDuration(seconds: number): string {
@@ -117,8 +122,8 @@ function overallTone(report: DiagnosticsReport): HealthTone {
     || report.plugins.some((plugin) => !["healthy", "running"].includes(plugin.state))
     || (report.work.queue?.failed ?? 0) > 0
     || !report.transcoder.ffmpegAvailable
-    || !report.capabilities.torrentEngineMounted
-    || !report.capabilities.usenetEngineMounted
+    || !downloaderRuns(report, "torrent")
+    || !downloaderRuns(report, "usenet")
     || !report.capabilities.vpnMounted
   ) return "degraded";
   return "healthy";
@@ -207,8 +212,8 @@ function requiredActions(report: DiagnosticsReport, incidents: IncidentView, vpn
       area: "acquisition", child: "vpn", label: "Open VPN", tone: "blocked",
     });
   }
-  const usenetMissing = !report.capabilities.usenetEngineMounted && !vpnBlocked.usenet;
-  const torrentMissing = !report.capabilities.torrentEngineMounted && !vpnBlocked.torrent;
+  const usenetMissing = !downloaderRuns(report, "usenet") && !vpnBlocked.usenet;
+  const torrentMissing = !downloaderRuns(report, "torrent") && !vpnBlocked.torrent;
   const missing = [usenetMissing && "Usenet", torrentMissing && "Torrent"].filter(Boolean);
   if (missing.length) {
     actions.push({
@@ -1260,9 +1265,10 @@ export function SystemHealthDashboard({ onNavigate }: { onNavigate: Navigate }) 
           <HealthRow label="Download queue" value={report.work.queue ? `${report.work.queue.downloading} active` : "Unavailable"} detail={report.work.queue ? `${report.work.queue.queued} queued · ${report.work.queue.paused} paused · ${report.work.queue.failed} failed` : report.work.queueUnavailableReason ?? undefined} tone={!report.work.queue ? "unavailable" : failedDownloads ? "degraded" : "healthy"} kind={report.work.queue ? "value" : "status"} action={{ label: "Open queue", run: () => onNavigate("acquisition", "downloads") }} />
           <HealthRow label="Indexers" value={report.capabilities.indexerMounted ? "Mounted" : "Not mounted"} tone={report.capabilities.indexerMounted ? "healthy" : "blocked"} kind="status" action={{ label: "Configure", run: () => onNavigate("acquisition", "indexers") }} />
           {(["torrent", "usenet"] as const).map(client => {
-            const mounted = client === "torrent" ? report.capabilities.torrentEngineMounted : report.capabilities.usenetEngineMounted;
+            const app = report.capabilities.downloadApps?.[client];
+            const mounted = downloaderRuns(report, client);
             const blocked = vpnBlocked[client];
-            return <HealthRow key={client} label={client === "torrent" ? "Native torrent" : "Native Usenet"}
+            return <HealthRow key={client} label={app?.name ?? (client === "torrent" ? "Native torrent" : "Native Usenet")}
               value={blocked ? "Waiting for VPN" : mounted ? "Mounted" : "Not mounted"}
               detail={blocked ? "The downloader needs the VPN to start." : mounted ? "Check the downloader settings for connection details." : "Check the downloader settings and plugin status."}
               tone={mounted ? "healthy" : "blocked"} kind="status"

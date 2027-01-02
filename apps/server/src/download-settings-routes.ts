@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { validateSpeedLimit, validateSpeedLimits, type ProviderSpeedLimit } from "@tantalar/contracts";
 import type { ServiceContainer } from "./container.js";
+import { appInUse } from "./download-route.js";
 
 type Admin = { userId: string; username: string };
 
@@ -90,7 +91,10 @@ export function registerDownloadSettingsRoutes(app: FastifyInstance, deps: Deps)
   const load = async (engine: DownloadSettingsEngineId) => {
     const label = DOWNLOAD_SETTINGS_ENGINES[engine].label;
     const client = provider(engine);
-    if (!client) return { ...describe(engine), status: "unavailable" as const, error: `The ${label} engine is not running.` };
+    if (!client) {
+      const app = await appInUse(deps.container, engine === "usenet" ? "nzb" : "torrent");
+      return { ...describe(engine), status: "unavailable" as const, error: app ? `New downloads go to ${app.name}. Set their limits there.` : `The ${label} engine is not running.` };
+    }
     let raw: unknown;
     try {
       raw = await client.invoke("download-settings", {});

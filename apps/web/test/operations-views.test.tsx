@@ -9,6 +9,7 @@ import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-
 
 const state = vi.hoisted(() => ({ queueShouldThrow: false }));
 const apiMock = vi.hoisted(() => ({
+  downloadApps: vi.fn().mockResolvedValue({ apps: [{ app: "sabnzbd", name: "SABnzbd", kind: "usenet", connected: false }, { app: "qbittorrent", name: "qBittorrent", kind: "torrent", connected: false }] }),
   versionProfiles: vi.fn().mockResolvedValue({ profiles: [{ id: "default", name: "Default", qualityProfile: null }] }),
   indexers: vi.fn(),
   readSiteFile: vi.fn(),
@@ -16,6 +17,7 @@ const apiMock = vi.hoisted(() => ({
   updateIndexer: vi.fn(),
   deleteIndexer: vi.fn(),
   testIndexer: vi.fn(),
+  testIndexerDraft: vi.fn(),
   setIndexerEnabled: vi.fn(),
   metadataStatus: vi.fn(),
   configureMetadata: vi.fn(),
@@ -762,7 +764,7 @@ describe("Control operation views", () => {
     expect(screen.getAllByText("Quality below the profile minimum")).toHaveLength(2);
     expect(screen.getByText("Too few seeders")).toBeTruthy();
     expect(screen.queryByText(/common reason/i)).toBeNull();
-    expect(screen.getAllByText("Rejected").map(tag => tag.getAttribute("data-accepted"))).toEqual(["false", "false"]);
+    expect(screen.getAllByText("Rejected").map(tag => tag.getAttribute("data-state"))).toEqual(["rejected", "rejected"]);
     // A final rejection has no override.
     expect(screen.getAllByRole("button", { name: /^Override rejection of/ })).toHaveLength(1);
     fireEvent.click(screen.getAllByRole("button", { name: "Grab" }).find((button) => !(button as HTMLButtonElement).disabled)!);
@@ -859,6 +861,35 @@ describe("Control operation views", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Grab" }).matches(":disabled")).toBe(false));
     expect(screen.queryByText("Blocked")).toBeNull();
     expect(screen.queryByText("The server did not answer.")).toBeNull();
+  });
+
+  it("keeps a blocked release on the first page, apart from rejected ones, and names an earlier attempt", async () => {
+    const item = { id: "movie-tmdb-9001", kind: "movie", title: "Fixture Movie", monitored: true, episodes: [] };
+    const release = (id: string, more: object) => ({ releaseId: id, title: `Fixture.Movie.${id}`, kind: "nzb", sizeBytes: 4_294_967_296, publishedAt: "2026-08-26T12:00:00.000Z",
+      indexerId: "fixture", quality: "1080p", accepted: false, overridable: false, rank: null, reasons: [], ...more });
+    const at = "2026-12-18T12:00:00.000Z";
+    const rejected = { code: "quality_below_profile", message: "Rejected: quality below the profile minimum" }, onList = { code: "blacklisted_release", message: "Rejected: release is on the blocklist" };
+    apiMock.managedMediaDetail.mockResolvedValue({ item, files: [] });
+    apiMock.managedReleases.mockResolvedValue({ item, failures: [], releases: [
+      ...Array.from({ length: 30 }, (_, rank) => release(`good-${rank}`, { accepted: true, rank, ...(rank === 1 ? { previousAttempt: { at, outcome: "failed", reason: "The archive is damaged." } } : {}) })),
+      release("rejected", { overridable: true, reasons: [rejected] }),
+      release("blocked", { reasons: [rejected, onList], blocked: { id: "block-id", reason: "Removed from Downloads. Too many articles are missing.", since: at }, previousAttempt: { at, outcome: "failed", reason: "Too many articles are missing." } }),
+    ] });
+    mount(<ReleaseSearchPage target={{ kind: "movie", id: "movie-tmdb-9001" }} />);
+    const tag = await screen.findByText("Blocked");
+    expect(tag.getAttribute("data-state")).toBe("blocked");
+    const names = screen.getAllByText(/^Fixture\.Movie\./).map(node => node.textContent);
+    expect(names).toHaveLength(25);
+    expect(names.slice(0, 3)).toEqual(["Fixture.Movie.good-0", "Fixture.Movie.blocked", "Fixture.Movie.good-1"]);
+    // The block comes first, and the failure that it names is not repeated.
+    const reasons = [...tag.parentElement!.querySelectorAll("li")].map(node => node.textContent);
+    expect(reasons).toEqual([expect.stringMatching(/^Since .*2026: Removed from Downloads\. Too many articles are missing\.$/), "Quality below the profile minimum", expect.stringMatching(/^Tried on .*2026$/)]);
+    expect(screen.getByText(/^Tried on .*2026: The archive is damaged\.$/)).toBeTruthy();
+    // Only the two explicit actions exist: no Grab and no Override on the blocked release.
+    expect(screen.getByRole("button", { name: "Allow again: Fixture.Movie.blocked" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Override rejection of Fixture.Movie.blocked" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Grab" })).toHaveLength(24);
+    expect(apiMock.grabManagedRelease).not.toHaveBeenCalled();
   });
 
   it("keeps Current copy to one line and opens the file details on demand", async () => {
@@ -1827,7 +1858,7 @@ describe("Control operation views", () => {
     expect(await row.findByText(/Connection successful.*pause/)).toBeTruthy();
     fireEvent.click(row.getByRole("button", { name: "Edit" }));
     const editor = within(await screen.findByRole("form", { name: "Edit indexer" }));
-    const saved = editor.getByRole("button", { name: "Test saved settings" });
+    const saved = editor.getByRole("button", { name: "Test connection" });
     apiMock.testIndexer.mockResolvedValueOnce({ ok: false, code: "auth_failed", detail: "private-value" });
     fireEvent.click(saved);
     expect(await editor.findByText(/did not accept the API key/)).toBeTruthy();
@@ -1858,6 +1889,70 @@ describe("Control operation views", () => {
     expect(row.queryByText(/Connection successful/)).toBeNull();
   });
 
+  it("tests a new indexer before it is saved, and drops a result that no longer fits the form", async () => {
+    mount(<AcquisitionControl adminId="admin-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add indexer" }));
+    const form = within(await screen.findByRole("form", { name: "Add indexer" }));
+    const test = form.getByRole("button", { name: "Test connection" });
+    const address = form.getByLabelText(/^Base URL/);
+    fireEvent.click(test);
+    expect(apiMock.testIndexerDraft).not.toHaveBeenCalled();
+
+    fireEvent.change(address, { target: { value: "https://index.example/api" } });
+    fireEvent.change(form.getByLabelText("API key"), { target: { value: "fixture-key" } });
+    const answers: Array<(value: object) => void> = [];
+    apiMock.testIndexerDraft.mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+    fireEvent.click(test);
+    expect(form.getByText("Testing connection…")).toBeTruthy();
+    expect(test.getAttribute("data-loading")).toBe("true");
+    fireEvent.click(test);
+    expect(apiMock.testIndexerDraft.mock.calls).toEqual([[{ protocol: "newznab", baseUrl: "https://index.example/api", apiKey: "fixture-key" }]]);
+
+    fireEvent.change(address, { target: { value: "https://index.example" } });
+    expect(form.queryByText("Testing connection…")).toBeNull();
+    await act(async () => answers[0]!({ ok: true }));
+    expect(form.queryByText(/Connection successful/)).toBeNull();
+
+    fireEvent.click(test);
+    await act(async () => answers[1]!({ ok: false, code: "unavailable", detail: "provider returned HTTP 404 private-value" }));
+    expect(form.getByRole("alert").textContent).toBe("The indexer answered, but there is no indexer at this address (HTTP 404). Check the address, then test again.");
+    fireEvent.click(test);
+    expect(form.queryByRole("alert")).toBeNull();
+    await act(async () => answers[2]!({ ok: true }));
+    expect(form.getByText("Connection successful. Save the indexer to use it.")).toBeTruthy();
+    fireEvent.change(form.getByLabelText("API key"), { target: { value: "" } });
+    expect(form.queryByText(/Connection successful/)).toBeNull();
+
+    fireEvent.click(test);
+    fireEvent.click(form.getByRole("button", { name: "Cancel" }));
+    await act(async () => answers[3]!({ ok: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Add indexer" }));
+    expect(within(await screen.findByRole("form", { name: "Add indexer" })).queryByText(/Connection successful/)).toBeNull();
+    expect(apiMock.createIndexer).not.toHaveBeenCalled();
+    expect(apiMock.testIndexer).not.toHaveBeenCalled();
+  });
+
+  it("tests changed settings of a saved indexer as a draft", async () => {
+    apiMock.indexers.mockResolvedValue({ indexers: [{
+      id: "fixture", name: "Example", protocol: "newznab", baseUrl: "https://example.invalid", hasApiKey: true, priority: 1, enabled: true,
+      limits: { maxSearchesPerWindow: 0, windowMs: 60_000 },
+    }] });
+    apiMock.testIndexerDraft.mockResolvedValueOnce({ ok: true });
+    apiMock.testIndexerDraft.mockRejectedValueOnce(Object.assign(new Error("Enter the API key to test a different server."), { status: 400 }));
+    mount(<AcquisitionControl adminId="admin-1" />);
+    fireEvent.click(within(await screen.findByTestId("indexer-fixture")).getByRole("button", { name: "Edit" }));
+    const form = within(await screen.findByRole("form", { name: "Edit indexer" }));
+    fireEvent.change(form.getByLabelText(/^Base URL/), { target: { value: "https://example.invalid/proxy" } });
+    fireEvent.click(form.getByRole("button", { name: "Test connection" }));
+    expect(await form.findByText("Connection successful. Save your changes to use them.")).toBeTruthy();
+    expect(apiMock.testIndexerDraft).toHaveBeenCalledWith({ id: "fixture", protocol: "newznab", baseUrl: "https://example.invalid/proxy" });
+    fireEvent.change(form.getByLabelText(/^Base URL/), { target: { value: "https://other.invalid" } });
+    fireEvent.click(form.getByRole("button", { name: "Test connection" }));
+    expect((await form.findByRole("alert")).textContent).toMatch(/^Enter the API key to test this address/);
+    expect(apiMock.testIndexer).not.toHaveBeenCalled();
+    expect(apiMock.updateIndexer).not.toHaveBeenCalled();
+  });
+
   it("edits and removes an indexer through the protected editor", async () => {
     const indexer = {
       id: "idx-1",
@@ -1879,8 +1974,8 @@ describe("Control operation views", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(await screen.findByRole("dialog", { name: "Edit Example Indexer" })).toBeTruthy();
     expect(screen.getByText("Leave blank to keep the saved key.")).toBeTruthy();
-    // The server counts each search, also a search by hand, and the setting says so.
-    expect(screen.getByText(/They count what you start yourself too/)).toBeTruthy();
+    expect(screen.getAllByText("0 means no limit.")).toHaveLength(2);
+    expect(screen.queryByText(/They count what you start yourself too/)).toBeNull();
     expect(screen.getByLabelText("Search limit")).toBeTruthy();
     expect(screen.getByLabelText("Grab limit")).toHaveProperty("value", "0");
     fireEvent.change(screen.getByRole("textbox", { name: /Name/ }), { target: { value: "Indexer edited" } });
@@ -2474,9 +2569,109 @@ describe("Control operation views", () => {
     const pane = screen.getByRole("dialog", { name: "Add news server" });
     expect(await within(pane).findByText("Connected to news.example.test:563. Save the server to use it.")).toBeTruthy();
     fireEvent.click(within(pane).getByRole("button", { name: "Cancel" }));
-    fireEvent.click(screen.getByRole("button", { name: "Remove Existing" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit Existing" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Edit Existing" })).getByRole("button", { name: "Remove" }));
     fireEvent.click(within(await screen.findByRole("dialog", { name: "Remove Existing?" })).getByRole("button", { name: "Remove server" }));
     await waitFor(() => expect(apiMock.configureUsenet).toHaveBeenCalledWith([]));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit Existing" })).toBeNull());
+  });
+
+  describe("news server list", () => {
+    const server = (id: string, name: string, priority: number, more: object = {}) => ({ id, name, host: `${id}.example.test`, port: 563, tls: "implicit", username: "reader", priority, connections: 8, hasPassword: true, passwordSource: "stored", ...more });
+    const servers = [server("zulu", "Zulu", 0), server("alpha", "Alpha", 1, { passwordSource: "environment" }), server("mike", "Mango", 2, { hasPassword: false })];
+    const names = () => screen.getAllByTestId(/^usenet-server-/).map(row => row.getAttribute("data-testid")!.replace("usenet-server-", ""));
+    beforeEach(() => {
+      apiMock.usenetConfiguration.mockResolvedValue({ ...savedUsenet, servers });
+      apiMock.plugins.mockResolvedValue(usenetPlugin("healthy"));
+    });
+
+    it("uses the shared list with its count, readiness, search, filter and layouts", async () => {
+      mount(<AcquisitionControl adminId="admin-1" activeSection="usenet" />);
+      const section = within(await screen.findByRole("region", { name: "News servers" }));
+      expect(section.getByText("3 news servers")).toBeTruthy();
+      expect(section.getByText("Ready")).toBeTruthy();
+      expect(section.getByText("1–3 of 3")).toBeTruthy();
+      expect(names()).toEqual(["zulu", "alpha", "mike"]);
+      for (const name of ["Filters", "Sort", "Customize"]) expect(section.getByRole("button", { name })).toBeTruthy();
+      fireEvent.click(section.getByRole("button", { name: "Details layout" }));
+      expect(section.getByRole("table")).toBeTruthy();
+      fireEvent.change(section.getByRole("textbox", { name: "Filter news servers" }), { target: { value: "mike.example" } });
+      await waitFor(() => expect(names()).toEqual(["mike"]));
+      expect(section.getByText("Missing")).toBeTruthy();
+    });
+
+    it("keeps the saved order when the list is sorted in another order", async () => {
+      mount(<AcquisitionControl adminId="admin-1" activeSection="usenet" />);
+      fireEvent.click(await screen.findByRole("button", { name: "Sort" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Name" }));
+      await waitFor(() => expect(names()).toEqual(["alpha", "mike", "zulu"]));
+      fireEvent.click(screen.getByRole("button", { name: "Edit Mango" }));
+      const pane = within(await screen.findByRole("dialog", { name: "Edit Mango" }));
+      fireEvent.change(pane.getByLabelText(/^Username/), { target: { value: "reader2" } });
+      fireEvent.click(pane.getByRole("button", { name: "Save server" }));
+      await waitFor(() => expect(apiMock.configureUsenet).toHaveBeenCalled());
+      const saved = apiMock.configureUsenet.mock.calls[0]![0] as Array<{ id: string; priority: number }>;
+      expect(saved.map(item => [item.id, item.priority])).toEqual([["zulu", 0], ["alpha", 1], ["mike", 2]]);
+    });
+
+    it("tests a saved server in its row and clears the result when the editor opens", async () => {
+      mount(<AcquisitionControl adminId="admin-1" activeSection="usenet" />);
+      const row = within(await screen.findByTestId("usenet-server-alpha"));
+      fireEvent.click(row.getByRole("button", { name: "Test Alpha" }));
+      expect(await row.findByText("Connected to alpha.example.test:563.")).toBeTruthy();
+      const sent = apiMock.testUsenetServer.mock.calls[0]![0];
+      expect(sent).toMatchObject({ id: "alpha", host: "alpha.example.test" });
+      expect(Object.keys(sent)).not.toEqual(expect.arrayContaining(["hasPassword"]));
+      expect(apiMock.configureUsenet).not.toHaveBeenCalled();
+      fireEvent.click(row.getByRole("button", { name: "Edit Alpha" }));
+      await screen.findByRole("dialog", { name: "Edit Alpha" });
+      expect(screen.queryByText("Connected to alpha.example.test:563.")).toBeNull();
+    });
+
+    it("keeps list tests separate from an open server editor", async () => {
+      mount(<AcquisitionControl adminId="admin-1" activeSection="usenet" />);
+      const row = within(await screen.findByTestId("usenet-server-alpha"));
+      fireEvent.click(row.getByRole("button", { name: "Edit Alpha" }));
+      const pane = within(await screen.findByRole("dialog", { name: "Edit Alpha" }));
+      expect(row.getByRole("button", { name: "Test Alpha" })).toHaveProperty("disabled", true);
+      fireEvent.click(pane.getByRole("button", { name: "Test connection" }));
+      fireEvent.click(row.getByRole("button", { name: "Test Alpha" }));
+      expect(await pane.findByText("Connected to alpha.example.test:563. Save the server to use it.")).toBeTruthy();
+      expect(apiMock.testUsenetServer).toHaveBeenCalledTimes(1);
+      fireEvent.click(pane.getByRole("button", { name: "Cancel" }));
+      expect(row.getByRole("button", { name: "Test Alpha" })).toHaveProperty("disabled", false);
+    });
+
+    it("drops a row result when a refresh brings other settings for that server", async () => {
+      apiMock.testUsenetServer.mockRejectedValue(new Error("Connection timed out."));
+      apiMock.plugins.mockResolvedValue(usenetPlugin("degraded"));
+      mount(<AcquisitionControl adminId="admin-1" activeSection="usenet" />);
+      const row = within(await screen.findByTestId("usenet-server-zulu"));
+      fireEvent.click(row.getByRole("button", { name: "Test Zulu" }));
+      expect((await row.findByRole("alert")).textContent).toContain("did not answer in time");
+      apiMock.usenetConfiguration.mockResolvedValue({ ...savedUsenet, servers: [{ ...servers[0]!, host: "moved.example.test" }, ...servers.slice(1)] });
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      expect(await screen.findByText("moved.example.test:563")).toBeTruthy();
+      expect(screen.queryByText(/did not answer in time/)).toBeNull();
+    });
+
+    it("tests an edited server before it is saved, also after a switch to an environment variable", async () => {
+      mount(<AcquisitionControl adminId="admin-1" activeSection="usenet" />);
+      fireEvent.click(await screen.findByRole("button", { name: "Edit Zulu" }));
+      const pane = within(await screen.findByRole("dialog", { name: "Edit Zulu" }));
+      fireEvent.change(pane.getByLabelText(/^Host/), { target: { value: "new.example.test" } });
+      fireEvent.change(document.getElementById("usenet-server-password")!, { target: { value: "half-typed" } });
+      expect((pane.getByRole("button", { name: "Test connection" }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(pane.getByRole("button", { name: "Advanced settings" }));
+      fireEvent.click(pane.getByRole("switch", { name: /environment variable/ }));
+      fireEvent.change(document.getElementById("usenet-server-secret")!, { target: { value: "TANTALAR_SECRET_USENET_TEST" } });
+      fireEvent.click(pane.getByRole("button", { name: "Test connection" }));
+      expect(await pane.findByText("Connected to new.example.test:563. Save the server to use it.")).toBeTruthy();
+      const sent = apiMock.testUsenetServer.mock.calls[0]![0];
+      expect(sent).toMatchObject({ id: "zulu", host: "new.example.test", passwordEnv: "TANTALAR_SECRET_USENET_TEST" });
+      expect(sent).not.toHaveProperty("password");
+      expect(apiMock.configureUsenet).not.toHaveBeenCalled();
+    });
   });
 
   describe("news server editor feedback", () => {
@@ -2642,7 +2837,7 @@ describe("Control operation views", () => {
     apiMock.usenetConfiguration.mockResolvedValue(savedUsenet);
     apiMock.plugins.mockResolvedValue(usenetPlugin("healthy"));
     mount(<AcquisitionControl adminId="admin-1" activeSection="usenet" />);
-    expect(await screen.findByText("news.existing.test:563 · 2 connections · Password saved")).toBeTruthy();
+    expect(await screen.findByText("news.existing.test:563")).toBeTruthy();
     expect(screen.getByText("Running", { selector: ".tantalar-status" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: /Usenet downloader/ })).toBeNull();
   });
@@ -2694,6 +2889,21 @@ describe("Control operation views", () => {
     apiMock.plugins.mockResolvedValue(usenetPlugin("healthy"));
     mount(<AcquisitionControl adminId="admin-1" activeSection="usenet" />);
     fireEvent.click(await screen.findByRole("button", { name: "Add Usenet job" }));
+    const input = screen.getByLabelText(/^NZB URL or server path/);
+    fireEvent.change(input, { target: { value: "invalid" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test source format" }));
+    expect(screen.getByText(/absolute .nzb path/)).toBeTruthy();
+    fireEvent.change(input, { target: { value: "/example/download.NZB" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test source format" }));
+    expect(screen.getByText(/absolute .nzb path/)).toBeTruthy();
+    fireEvent.change(input, { target: { value: "C:\\example\\download.nzb" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test source format" }));
+    expect(screen.getByText(/The source format looks valid/)).toBeTruthy();
+    fireEvent.change(input, { target: { value: "/example/download.nzb" } });
+    expect(screen.queryByText(/absolute .nzb path/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Test source format" }));
+    expect(screen.getByText(/The source format looks valid/)).toBeTruthy();
+    expect(apiMock.createDownload).not.toHaveBeenCalled();
     expect(await screen.findByText(/Manual downloads are not automatically linked to a library title\./)).toBeTruthy();
   });
 
@@ -2709,7 +2919,7 @@ describe("Control operation views", () => {
     expect(screen.getByText("Existing")).toBeTruthy();
     expect(screen.queryByText("No news servers added")).toBeNull();
     expect(screen.getByRole("button", { name: "Edit Existing" }).hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "Remove Existing" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Test Existing" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "Add server" }).hasAttribute("disabled")).toBe(true);
 
     apiMock.usenetConfiguration.mockResolvedValue(savedUsenet);
@@ -2796,6 +3006,9 @@ describe("Control operation views", () => {
     expect(await screen.findByRole("button", { name: "Cancel" })).toBeTruthy();
     fireEvent.change(await screen.findByLabelText(/^Title/), { target: { value: "Legal fixture" } });
     fireEvent.change(screen.getByLabelText(/^Magnet link, torrent URL or server path/), { target: { value: "magnet:?xt=urn:btih:0123456789012345678901234567890123456789" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test source format" }));
+    expect(screen.getByText(/The source format looks valid/)).toBeTruthy();
+    expect(apiMock.createDownload).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Add to Downloads" }));
     expect(apiMock.createDownload).toHaveBeenCalledWith(expect.objectContaining({ kind: "torrent", title: "Legal fixture" }));
     expect(await screen.findByText("Job added to Downloads.")).toBeTruthy();

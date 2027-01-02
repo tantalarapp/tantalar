@@ -24,11 +24,11 @@ import {
   type DownloadState,
   type DownloadStatus,
 } from "@tantalar/contracts";
+import { sabApi, sabConnection, type Answer, type SabApi } from "./connection.js";
 
 const CLIENT_CAPABILITY = "dev.tantalar.capability.download-client";
 const PLUGIN_ID = "dev.tantalar.plugin.sabnzbd";
 const MAX_NZB_BYTES = 16 * 1024 * 1024;
-const REQUEST_TIMEOUT_MS = 15_000;
 
 const manifest = validateManifest({
   id: PLUGIN_ID,
@@ -39,36 +39,6 @@ const manifest = validateManifest({
   subscriptions: [],
   entry: { command: "node dist/plugin.js" },
 });
-
-type Answer = Record<string, any>;
-/** One API call. With an NZB file it is an upload. */
-type SabApi = (mode: string, params?: Record<string, string>, nzb?: Uint8Array) => Promise<Answer>;
-
-function sabApi(cfg: Record<string, unknown>): SabApi {
-  const baseUrl = String(cfg.baseUrl ?? "http://127.0.0.1:8081").replace(/\/+$/, "");
-  const apiKey = String(cfg.apiKey ?? ""); // secret; never logged
-  return async (mode, params = {}, nzb) => {
-    const fields = { mode, output: "json", ...(apiKey ? { apikey: apiKey } : {}), ...params };
-    let res: Response, text: string;
-    try {
-      const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-      if (nzb) {
-        const body = new FormData();
-        for (const [key, value] of Object.entries(fields)) body.set(key, value);
-        body.set("name", new Blob([new Uint8Array(nzb)], { type: "application/x-nzb" }), "release.nzb");
-        res = await fetch(`${baseUrl}/api`, { method: "POST", body, signal });
-      } else res = await fetch(`${baseUrl}/api?${new URLSearchParams(fields)}`, { signal });
-      text = await res.text();
-    } catch {
-      throw new DownloadClientError("unavailable", "SABnzbd did not answer. Check its address.");
-    }
-    if (res.status === 401 || res.status === 403) throw new DownloadClientError("blocked", "SABnzbd refused the API key. Check the address and the API key.");
-    if (!res.ok) throw new DownloadClientError("unavailable", `SABnzbd API ${res.status} on ${mode}`);
-    // A reverse proxy can answer with a page of its own.
-    try { return JSON.parse(text) as Answer; }
-    catch { throw new DownloadClientError("unavailable", "The address of SABnzbd gives an answer that is not from SABnzbd."); }
-  };
-}
 
 let api: SabApi | null = null;
 let releaseRequest: PluginContext["releaseRequest"];
@@ -266,7 +236,7 @@ const plugin: PluginDefinition = definePlugin({
       await ctx.emit(type, payload, opts);
     };
     ctx.log("info", "sabnzbd plugin mounted");
-    ctx.log("warn", "SABnzbd is experimental. It imports a finished download only when Tantalar sees the files at the same path as SABnzbd and that folder is in sourceRoots of the library plugin. Use Native Usenet if you are not sure.");
+    ctx.log("warn", "SABnzbd is experimental. It imports a finished download only when Tantalar sees the files at the same path as SABnzbd and that folder is the finished downloads folder in Acquisition, or is in sourceRoots of the library plugin. Use Native Usenet if you are not sure.");
   },
   unmount(ctx) {
     releaseRequest = undefined;
@@ -329,6 +299,9 @@ const plugin: PluginDefinition = definePlugin({
         case "remove":
           await remove(payload);
           return { removed: true };
+        // The session of this plugin answers, so the page shows what a download would meet.
+        case "connection-status":
+          return sabConnection(api);
         case "conformance-probe":
           return { ok: true };
         default:

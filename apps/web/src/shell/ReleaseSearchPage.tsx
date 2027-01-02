@@ -2,11 +2,13 @@ import { DenseGrid } from "../admin/DenseGrid";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ColumnDef } from "@tanstack/react-table";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Disclosure } from "../components/Disclosure";
 import { SidePane } from "../components/SidePane";
 import { Alert, Button, Group, NativeSelect, Stack, Text, TextInput, Title } from "@mantine/core";
 import { parseEpisodeItemKey } from "@tantalar/contracts";
+import { IconNosign } from "symbols-react";
 import { plural } from "../admin/bulk-actions";
 import { api, type ManagedMediaDetail, type ManagedMediaItem, type ManagedRelease, type ManagedReleaseSearch } from "../api";
 import { MediaArtwork, MovieDetails, movieSummary } from "../components/MovieMetadata";
@@ -104,17 +106,42 @@ function CurrentCopy({ detail, target, episode, versionId, qualityTarget, librar
 
 const reasonText = (message: string) => message.replace(/^Rejected:\s*/, "").replace(/^./, letter => letter.toUpperCase());
 
+type Eligible = "Accepted" | "Blocked" | "Rejected";
+const eligibility = (release: ManagedRelease): Eligible => release.accepted ? "Accepted" : release.blocked ? "Blocked" : "Rejected";
+
+/** Blocked releases come directly after the best match, so a long result never moves them to a later page. */
+const listPlace = (release: ManagedRelease) => release.blocked ? 1 : !release.accepted ? 3 : release.rank === 0 ? 0 : 2;
+
+/** What the download history says about this link. The reason of a block can already name the same failure. */
+function attemptText({ previousAttempt: attempt, blocked }: ManagedRelease): string | null {
+  if (!attempt) return null;
+  const date = formatShortDate(attempt.at);
+  if (attempt.outcome === "imported") return `Downloaded on ${date}`;
+  if (attempt.outcome !== "failed" || (attempt.reason && blocked?.reason.includes(attempt.reason))) return `Tried on ${date}`;
+  return attempt.reason ? `Tried on ${date}: ${attempt.reason}` : `Tried on ${date}, download failed`;
+}
+
 function Eligibility({ release }: { release: ManagedRelease }) {
   const { blocked } = release;
+  const state = eligibility(release);
+  const attempt = attemptText(release);
+  // The block decides, so its reason comes before the rules of the profile.
+  const reasons = [...release.reasons].sort((a, b) => Number(b.code === "blacklisted_release") - Number(a.code === "blacklisted_release"));
   return <div className="release-eligibility">
-    <span className="tantalar-metadata-tag release-eligibility__state" data-accepted={release.accepted}>
-      {release.accepted ? `Accepted${release.rank === 0 ? " · Best match" : ""}` : blocked ? "Blocked" : "Rejected"}
+    <span className="tantalar-metadata-tag release-eligibility__state" data-state={state.toLowerCase()}>
+      {blocked ? <IconNosign width={12} height={12} fill="currentColor" aria-hidden="true" /> : null}
+      {state}{release.accepted && release.rank === 0 ? " · Best match" : ""}
     </span>
-    {release.reasons.length ? <ul>{release.reasons.map(reason => <li key={reason.code}>
-      {blocked && reason.code === "blacklisted_release" ? `Since ${formatShortDate(blocked.since)}: ${blocked.reason}` : reasonText(reason.message)}
-    </li>)}</ul> : null}
+    {reasons.length || attempt ? <ul>
+      {reasons.map(reason => <li key={reason.code}>
+        {blocked && reason.code === "blacklisted_release" ? `Since ${formatShortDate(blocked.since)}: ${blocked.reason}` : reasonText(reason.message)}
+      </li>)}
+      {attempt ? <li key="attempt" data-attempt>{attempt}</li> : null}
+    </ul> : null}
   </div>;
 }
+
+const foldAt = (fold: number, column: ColumnDef<ManagedRelease, unknown>): ColumnDef<ManagedRelease, unknown> => ({ ...column, meta: { ...column.meta, fold } });
 
 /** Names the release, every rejection and the result, so one confirmation covers one known download. */
 function OverrideDialog({ release, installed, busy, error, onConfirm, onCancel }: {
@@ -190,7 +217,7 @@ export function ReleaseSearchPage({ target, onGrabbed, embedded = false }: { tar
     enabled: target.kind === "movie" ? Boolean(item) && wantedVersions.includes(versionId) : Boolean(episode), retry: false,
   });
   const indexers = useQuery({ queryKey: ["admin", "indexers"], queryFn: api.indexers, retry: false });
-  const rows = [...(releases.data?.releases ?? [])].sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity));
+  const rows = [...(releases.data?.releases ?? [])].sort((a, b) => listPlace(a) - listPlace(b) || (a.rank ?? 0) - (b.rank ?? 0));
   const selectedVersion = profiles.data?.profiles.find(profile => profile.id === versionId);
   const destinationId = target.kind === "movie" && versionId !== "default" && !selectedVersion
     ? undefined : selectedVersion?.destinationLibraryId ?? item?.destinationLibraryId;
@@ -269,21 +296,22 @@ export function ReleaseSearchPage({ target, onGrabbed, embedded = false }: { tar
         ...codecFilter(rows.flatMap(release => releaseCodec(release) ?? [])),
         { id: "mediaSource", label: "Source", options: [...new Set(rows.map(release => mediaSource(release) ?? "Unknown"))].sort().map(value => ({ value, label: value })) },
         { id: "kind", label: "Protocol", options: [{ value: "nzb", label: "Usenet" }, { value: "torrent", label: "Torrent" }] },
-        { id: "accepted", label: "Eligibility", options: [{ value: "true", label: "Accepted" }, { value: "false", label: "Rejected" }] },
+        { id: "accepted", label: "Eligibility", options: (["Accepted", "Blocked", "Rejected"] satisfies Eligible[]).map(value => ({ value, label: value })) },
       ]}
+      // Details keeps the name, the state and the action in sight. The other facts move under the name when they do not fit.
       columns={[
-        { id: "title", header: "Release", accessorFn: release => release.title, size: 440 },
-        { id: "quality", header: "Quality", accessorKey: "quality", size: 90, meta: { labelFilter: true, compact: true } },
-        codecColumn<ManagedRelease>(releaseCodec),
+        { id: "title", header: "Release", accessorFn: release => release.title, size: 300, meta: { lead: true } },
+        { id: "quality", header: "Quality", accessorKey: "quality", size: 90, meta: { labelFilter: true, compact: true, fold: 8 } },
+        foldAt(5, codecColumn<ManagedRelease>(releaseCodec)),
         // Media source is the kind of copy. Protocol and indexer say where it comes from.
-        { id: "mediaSource", header: "Source", accessorFn: release => mediaSource(release) ?? "Unknown", size: 125, meta: { labelFilter: true, compact: true } },
-        { id: "kind", header: "Protocol", accessorKey: "kind", size: 95, cell: ({ row }) => row.original.kind === "nzb" ? "Usenet" : "Torrent" },
-        { id: "indexerId", header: "Indexer", accessorFn: release => indexers.data?.indexers.find(indexer => indexer.id === release.indexerId)?.name ?? "Indexer", size: 130 },
-        { id: "sizeBytes", header: "Size", accessorKey: "sizeBytes", size: 90, cell: ({ row }) => releaseSize(row.original), meta: { dataType: "number" } },
-        { id: "publishedAt", header: "Published", accessorKey: "publishedAt", size: 110, cell: ({ row }) => new Date(row.original.publishedAt).toLocaleDateString() },
-        { id: "seeders", header: "Seeders", accessorKey: "seeders", size: 85 },
-        { id: "accepted", header: "Eligibility", accessorKey: "accepted", size: 280, meta: { rawCell: true, compact: true }, cell: ({ row: { original: release } }) => <Eligibility release={release} /> },
-        { id: "actions", header: "Actions", enableHiding: false, size: 110, cell: ({ row: { original: release } }) => release.blocked
+        { id: "mediaSource", header: "Source", accessorFn: release => mediaSource(release) ?? "Unknown", size: 125, meta: { labelFilter: true, compact: true, fold: 6 } },
+        { id: "kind", header: "Protocol", accessorKey: "kind", size: 95, meta: { fold: 4 }, cell: ({ row }) => row.original.kind === "nzb" ? "Usenet" : "Torrent" },
+        { id: "indexerId", header: "Indexer", accessorFn: release => indexers.data?.indexers.find(indexer => indexer.id === release.indexerId)?.name ?? "Indexer", size: 130, meta: { fold: 3 } },
+        { id: "sizeBytes", header: "Size", accessorKey: "sizeBytes", size: 90, cell: ({ row }) => releaseSize(row.original), meta: { dataType: "number", fold: 7 } },
+        { id: "publishedAt", header: "Published", accessorKey: "publishedAt", size: 110, meta: { fold: 2 }, cell: ({ row }) => new Date(row.original.publishedAt).toLocaleDateString() },
+        { id: "seeders", header: "Seeders", accessorKey: "seeders", size: 85, meta: { fold: 1 } },
+        { id: "accepted", header: "Eligibility", accessorFn: eligibility, size: 280, meta: { rawCell: true, compact: true, fold: 9 }, cell: ({ row: { original: release } }) => <Eligibility release={release} /> },
+        { id: "actions", header: "Actions", enableHiding: false, size: 136, cell: ({ row: { original: release } }) => release.blocked
           ? <Button variant="default" size="sm" aria-label={`Allow again: ${release.title}`} disabled={blocked} loading={allowing === release.releaseId} onClick={() => void allow(release)}>Allow again</Button>
           : !release.accepted && release.overridable
           ? <Button variant="default" size="sm" aria-haspopup="dialog" aria-label={`Override rejection of ${release.title}`} disabled={blocked} onClick={() => { setOverrideError(""); setOverride(release); }}>Override</Button>

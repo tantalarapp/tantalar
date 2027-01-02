@@ -28,6 +28,7 @@ import {
   type ReleaseKind,
 } from "@tantalar/contracts";
 import { createHash } from "node:crypto";
+import { downloadAppMessage, downloadClientFor } from "../download-route.js";
 import { importFailure, isReplaceable, type DownloadJobStore } from "@tantalar/db";
 import type { DownloadJobRecord } from "@tantalar/contracts";
 import type { EventBus } from "../events.js";
@@ -72,6 +73,9 @@ function isDeadReleaseLinkError(error: unknown): boolean {
   const code = (error as { code?: unknown }).code;
   if (code === "blocked" || code === "duplicate_release") return false;
   const msg = String((error as Error).message ?? "");
+  // A download app answered, or is down. Only a refused file is a fault of the release.
+  const app = downloadAppMessage(error);
+  if (app) return / refused this (?:NZB file|torrent)\b/.test(app);
   if (/no provider for |kill switch|vpn binding blocks|another version already holds|already active|wanted item changed|internet torrent downloads are disabled|no usenet|no news server|not enough.*space|insufficient.*space|configured download root/i.test(msg)) {
     return false;
   }
@@ -117,16 +121,6 @@ const DOWNLOAD_CLIENT_CAP = "dev.tantalar.capability.download-client";
 const RELEASE_REQUESTS_CAP = CapabilityNames.ReleaseRequests;
 const TRACKER_RULES_CAP = "dev.tantalar.capability.tracker.rules";
 const VPN_BINDING_CAP = "dev.tantalar.capability.vpn-binding";
-const NATIVE_PROVIDER: Record<ReleaseKind, string> = {
-  torrent: "dev.tantalar.plugin.torrent-native",
-  nzb: "dev.tantalar.plugin.usenet-native",
-};
-
-/** The other client of each kind. The administrator turns the built-in one off to use it. */
-const OTHER_PROVIDER: Record<ReleaseKind, string> = {
-  torrent: "dev.tantalar.plugin.qbittorrent",
-  nzb: "dev.tantalar.plugin.sabnzbd",
-};
 
 /** The file of this release comes from its indexer. A magnet link needs no request. */
 const isWebAddress = (url: string): boolean => /^https?:/i.test(url);
@@ -461,16 +455,11 @@ export class GrabPipeline {
   ): Promise<DownloadStatus> {
     let clientProvider;
     try {
-      const providers = this.#opts.container.providers(DOWNLOAD_CLIENT_CAP);
       const { kind } = candidate.release;
-      const mounted = (id: string) => providers.some((provider) => provider.pluginId === id);
-      const nativeId = NATIVE_PROVIDER[kind];
-      const selectedId = this.#opts.providerPluginIds?.[kind] ?? (mounted(nativeId) ? nativeId : OTHER_PROVIDER[kind]);
-      clientProvider = mounted(selectedId)
-        ? this.#opts.container.resolveProvider(DOWNLOAD_CLIENT_CAP, selectedId)
-        : this.#opts.container.resolve(DOWNLOAD_CLIENT_CAP);
-    } catch {
+      clientProvider = await downloadClientFor(this.#opts.container, kind, this.#opts.providerPluginIds?.[kind]);
+    } catch (error) {
       await emit(EventTypes.GrabDecision, { itemKey, decided: false, reason: "no_download_client" });
+      if (downloadAppMessage(error)) throw error;
       throw new DownloadClientError("unavailable", "no provider for dev.tantalar.capability.download-client");
     }
 

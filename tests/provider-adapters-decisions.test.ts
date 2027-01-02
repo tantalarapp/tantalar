@@ -131,6 +131,24 @@ describe("wire adapters", () => {
     expect(releases.map((release) => release.title)).toEqual([expected]);
   });
 
+  it.each([
+    ["https://indexer.invalid", "https://indexer.invalid/api"],
+    ["https://indexer.invalid/", "https://indexer.invalid/api"],
+    ["https://indexer.invalid/api", "https://indexer.invalid/api"],
+    ["https://indexer.invalid/api/", "https://indexer.invalid/api"],
+    ["http://proxy.invalid:9696/1", "http://proxy.invalid:9696/1/api"],
+    ["http://proxy.invalid:9696/1/api//", "http://proxy.invalid:9696/1/api"],
+    ["http://proxy.invalid/api/v2.0/indexers/all/results/torznab/", "http://proxy.invalid/api/v2.0/indexers/all/results/torznab/api"],
+    ["https://indexer.invalid/myapi", "https://indexer.invalid/myapi/api"],
+    ["https://indexer.invalid/api?user=7", "https://indexer.invalid/api?user=7"],
+  ])("finds the API address of %s", async (baseUrl, expected) => {
+    const { apiAddress, buildQueryUrl } = await import("../plugins/indexer-torznab-newznab/dist/wire.js");
+    expect(apiAddress(baseUrl).href).toBe(expected);
+    const query = new URL(buildQueryUrl({ baseUrl, protocol: "newznab", apiKey: "k", mode: "search", query: "q" }));
+    expect(query.origin + query.pathname).toBe(expected.split("?")[0]);
+    expect(query.searchParams.get("user")).toBe(new URL(baseUrl).searchParams.get("user"));
+  });
+
   it("builds query URLs with mode mapping", async () => {
     const { buildQueryUrl } = await import("../plugins/indexer-torznab-newznab/dist/wire.js");
     const url = buildQueryUrl({ baseUrl: "https://indexer.invalid", protocol: "torznab", apiKey: "sekret123", mode: "tv-search", query: "legal test", season: 1, episode: 2 });

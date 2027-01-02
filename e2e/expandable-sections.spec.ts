@@ -49,6 +49,8 @@ for (const scheme of ["dark", "light"] as const) for (const width of [320, 390, 
     await expect.poll(() => angle(limits)).toBe(90);
     expect(await labelBox(limits)).toEqual(before);
     await page.getByLabel("Search limit", { exact: true }).fill("35");
+    await expect(form.getByText("0 means no limit.", { exact: true })).toHaveCount(2);
+    await expect(form.getByText(/^Enter the limits that the indexer gives/)).toHaveCount(0);
 
     // The keyboard opens and closes the row, the focus is visible and a closed section keeps its values.
     await limits.focus();

@@ -1,3 +1,4 @@
+import { episodeFacts } from "../date";
 import { useState } from "react";
 import { IconFilm } from "symbols-react";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -27,22 +28,24 @@ export function MediaArtwork({ src, title, variant = "poster", compact = false }
   );
 }
 
-/** The year or air date, and the runtime. A fact without data is undefined. */
+/** The year and runtime for a movie or series. A fact without data is undefined. */
 function movieFacts(item: MoviePresentation) {
-  const runtime = item.episode ? item.episode.runtimeMinutes : item.metadataSnapshot?.runtimeMinutes;
+  const runtime = item.metadataSnapshot?.runtimeMinutes;
   return {
-    date: item.episode?.airDate ?? item.year ?? item.metadataSnapshot?.year,
-    runtime: runtime ? `${runtime} min${!item.episode && item.metadataSnapshot?.kind === "series" ? " typical episode" : ""}` : undefined,
+    date: item.year ?? item.metadataSnapshot?.year,
+    runtime: runtime ? `${runtime} min${item.metadataSnapshot?.kind === "series" ? " typical episode" : ""}` : undefined,
   };
 }
 
 export function movieSummary(item: MoviePresentation): string {
+  if (item.episode) return episodeFacts(item.episode.runtimeMinutes, item.episode.airDate);
   const { date, runtime } = movieFacts(item);
   return [date ?? "Year unavailable", runtime ?? "Runtime unavailable"].join(" · ");
 }
 
 /** The same summary without the facts that have no data. */
 export function knownMovieSummary(item: MoviePresentation): string {
+  if (item.episode) return episodeFacts(item.episode.runtimeMinutes, item.episode.airDate);
   const { date, runtime } = movieFacts(item);
   return [date, runtime].filter(Boolean).join(" · ");
 }
@@ -50,13 +53,14 @@ export function knownMovieSummary(item: MoviePresentation): string {
 /** `media` omits the artwork, version and episode heading that the Media detail hero shows. */
 export function MovieDetails({ item, layout = "default" }: { item: MoviePresentation & { title: string }; layout?: "default" | "media" }) {
   const snapshot = item.metadataSnapshot;
+  const summary = [movieSummary(item), snapshot?.certification].filter(Boolean).join(" · ");
   const media = layout === "media";
   return (
     <section className="tantalar-movie-details" data-layout={layout} aria-label={`${item.title} details`}>
       {media ? null : <VersionBadge {...item} />}
       {media ? null : <MediaArtwork src={item.backdropUrl} title={item.title} variant="backdrop" />}
       {item.episode && !media ? <p><strong>{item.episode.episodeKey} · {item.episode.title}</strong></p> : null}
-      <p className="tantalar-movie-details__summary">{movieSummary(item)}{snapshot?.certification ? ` · ${snapshot.certification}` : ""}</p>
+      {summary ? <p className="tantalar-movie-details__summary">{summary}</p> : null}
       {snapshot?.tagline ? <p className="tantalar-movie-details__tagline">{snapshot.tagline}</p> : null}
       <p className="tantalar-movie-details__overview">{(item.episode?.overview ?? item.overview ?? snapshot?.overview) || "Overview unavailable."}</p>
       <dl>

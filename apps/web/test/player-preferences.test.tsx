@@ -127,7 +127,7 @@ describe("playback choices", () => {
     fireEvent.loadedMetadata(screen.getByTestId("player-video"));
     vi.mocked(api.negotiate).mockRejectedValueOnce(new Error("No GPU"));
     choose("Encoder", "gpu");
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Could not change encoder: No GPU"));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Could not change encoder. Try again."));
     expect(caps().playback).toEqual({ height: 480, encoder: "gpu" });
     expect(settingRow("Encoder").getAttribute("aria-label")).toBe("Encoder: Auto");
   });
@@ -199,7 +199,7 @@ describe("direct play failure", () => {
     Object.defineProperty(video, "error", { configurable: true, value: { code: 4, message: "unsupported" } });
     fireEvent.error(video);
     expect(api.negotiate).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole("alert").textContent).toContain("unsupported");
+    expect(screen.getByRole("alert").textContent).toContain("This browser could not play the video");
   });
 });
 
@@ -278,7 +278,7 @@ describe("converted stream decode failure", () => {
     // The software stream gets no further attempt.
     decodeError(video);
     expect(api.negotiate).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole("alert").textContent).toContain("Media failed to decode");
+    expect(screen.getByRole("alert").textContent).toContain("This browser could not play the video");
   });
 
   it("converts a remuxed stream in software at the chosen quality", async () => {
@@ -312,7 +312,7 @@ describe("converted stream decode failure", () => {
     act(() => vi.mocked(attachPlayback).mock.lastCall![2].onError("playback error: bufferAppendError", true));
     await waitFor(() => expect(screen.getByTestId("player-video").getAttribute("src")).toBe("/hls/software"));
     act(() => vi.mocked(attachPlayback).mock.lastCall![2].onError("playback error: fragLoadError", false));
-    expect(screen.getByRole("alert").textContent).toContain("playback error: fragLoadError");
+    expect(screen.getByRole("alert").textContent).toContain("The video stopped loading");
     expect(api.negotiate).toHaveBeenCalledTimes(2);
   });
 
@@ -353,7 +353,8 @@ describe("converted stream decode failure", () => {
     const video = await open("/hls/gpu");
     vi.mocked(api.negotiate).mockRejectedValueOnce(new Error("No worker"));
     decodeError(video);
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Media failed to decode"));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("This browser could not play the video"));
+    expect(screen.getByRole("status").textContent).toBe("");
     expect(infoValue("Playback")).toBe("Converted · h264_nvenc");
     expect(screen.getByRole("dialog").textContent).toContain("The browser does not support the mkv container.");
   });
@@ -366,7 +367,7 @@ describe("converted stream decode failure", () => {
     fireEvent.loadedMetadata(video);
     decodeError(video);
     expect(api.negotiate).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole("alert").textContent).toContain("Media failed to decode");
+    expect(screen.getByRole("alert").textContent).toContain("This browser could not play the video");
   });
 
   it("shows the delivered size, not the source height, before the first frame", async () => {

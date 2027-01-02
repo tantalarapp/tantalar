@@ -214,6 +214,23 @@ function SetupIndexer({ protocol }: { readonly protocol: IndexerRecord["protocol
     setSite(null);
     setSiteError(null);
   };
+  const testDraft = async () => {
+    const name = form.name.trim() || "The indexer";
+    setBusy("draft");
+    report(FORM, { tone: "neutral", text: `Testing ${name}…` });
+    try {
+      const result = await api.testIndexerDraft({
+        protocol: activeProtocol, baseUrl: form.baseUrl.trim(),
+        ...(activeProtocol === "site" ? { siteFile: form.siteFile, siteValues: form.siteValues } : { apiKey: form.apiKey }),
+      });
+      report(FORM, result.ok ? { tone: "success", text: `${name} responded. Settings have not been saved.` }
+        : { tone: "error", text: indexerTestFailure(name, result, true) });
+    } catch (error) {
+      report(FORM, { tone: "error", text: indexerTestFailure(name, error, true) });
+    } finally {
+      setBusy(null);
+    }
+  };
   const add = async () => {
     if (activeProtocol === "site" && !form.siteFile) {
       setSiteError("Choose a Cardigann .yml site file first.");
@@ -295,12 +312,13 @@ function SetupIndexer({ protocol }: { readonly protocol: IndexerRecord["protocol
           </> : null}
         </> : <div className="tantalar-setup__fields tantalar-setup__indexer">
           <TextInput label="Indexer name" placeholder="My indexer" required value={form.name} onChange={event => setForm({ ...form, name: event.currentTarget.value })} autoComplete="off" />
-          <TextInput label="Indexer URL (without /api)" spellCheck={false} placeholder="https://indexer.example.com" type="url" required value={form.baseUrl} onChange={event => setForm({ ...form, baseUrl: event.currentTarget.value })} autoComplete="off" />
+          <TextInput label="Indexer URL" spellCheck={false} placeholder="https://indexer.example.com" type="url" required value={form.baseUrl} onChange={event => setForm({ ...form, baseUrl: event.currentTarget.value })} autoComplete="off" />
           <PasswordInput label="Indexer API key" value={form.apiKey} onChange={event => setForm({ ...form, apiKey: event.currentTarget.value })} autoComplete="off" />
         </div>}
       </Stack></fieldset>
       <Group gap="sm" mt="sm">
         <Button type="submit" variant="default" loading={busy === FORM} disabled={busy !== null || readingSite || (activeProtocol === "site" && !form.siteFile)}>Save and test indexer</Button>
+        <Button type="button" variant="subtle" loading={busy === "draft"} disabled={busy !== null || readingSite || !form.baseUrl.trim() || (activeProtocol === "site" && !form.siteFile)} onClick={() => void testDraft()}>Test indexer</Button>
         {indexers.length ? <Button variant="subtle" disabled={busy !== null} onClick={() => { setAdding(false); resetForm(); report(FORM, null); }}>Cancel</Button> : null}
       </Group>
     </form>}

@@ -303,7 +303,7 @@ export function MediaTitlePage({ fileId, onWatch, onBack }: {
             <span className="tantalar-title__kind">{kindLabel(item)}</span>
             <h1 id={`title-${item.fileId}`} ref={headingRef} tabIndex={-1} className="tantalar-title__name">{item.title}</h1>
             {item.episode ? <p className="tantalar-title__episode">{item.episode.episodeKey} · {item.episode.title}</p> : null}
-            <p className="tantalar-title__meta tantalar-tabular">{movieSummary(item)}{snapshot?.certification ? ` · ${snapshot.certification}` : ""}{item.kind === "movie" && item.watched ? " · Watched" : ""}{item.kind === "movie" || item.episode ? <PictureTags item={item} /> : null}</p>
+            <p className="tantalar-title__meta tantalar-tabular">{[movieSummary(item), snapshot?.certification].filter(Boolean).join(" · ")}{item.kind === "movie" && item.watched ? " · Watched" : ""}{item.kind === "movie" || item.episode ? <PictureTags item={item} /> : null}</p>
             <div className="tantalar-title__actions">
               <Button size="md" className="tantalar-media-button--light" leftSection={<IconPlayFill fill="currentColor" width={14} height={14} aria-hidden="true" />}
                 data-watch={item.fileId} aria-label={`${action} ${item.title}`} onClick={() => onWatch(item.fileId)}>

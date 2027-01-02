@@ -169,6 +169,15 @@ describe("download settings API", () => {
       const admin = await login("admin", "password-admin-1");
       const body = await (await fetch(`${address}/api/v1/downloads/settings`, admin())).json() as { engines: Array<Record<string, unknown>> };
       expect(body.engines[1]).toMatchObject({ status: "unavailable", error: "The Torrents engine is not running." });
+
+      // An app takes the torrents, so its limits count.
+      const unregisterApp = container.register({ pluginId: "dev.tantalar.plugin.transmission", capability: "dev.tantalar.capability.download-client", invoke: async () => ({}) });
+      try {
+        const other = await (await fetch(`${address}/api/v1/downloads/settings`, admin())).json() as { engines: Array<Record<string, unknown>> };
+        expect(other.engines[1]).toMatchObject({ status: "unavailable", error: "New downloads go to Transmission. Set their limits there." });
+      } finally {
+        unregisterApp();
+      }
     } finally {
       unregisterTorrent = engine(container, "torrent");
     }

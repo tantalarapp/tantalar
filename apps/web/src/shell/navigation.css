@@ -45,6 +45,7 @@
 /* The switch between Media and Control: the same place and size in both headers. */
 .tantalar-surface-switch { flex: none; color: var(--tantalar-color-text-dimmed, #9aa0b4); }
 .tantalar-surface-switch:hover { color: var(--tantalar-color-text, #eef0f6); background: var(--tantalar-color-surface-raised, #222634); }
+.tantalar-media .tantalar-shell-header .tantalar-surface-switch { background: transparent; -webkit-tap-highlight-color: transparent; }
 .tantalar-surface-switch .tantalar-nav-icon { width: 20px; height: 20px; opacity: 1; }
 
 .tantalar-nav-link--rail {

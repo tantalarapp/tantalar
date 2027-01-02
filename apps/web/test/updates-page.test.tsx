@@ -56,6 +56,7 @@ describe("the version", () => {
     within(heroCard).getByRole("button", { name: "Copy installed version tag 0.1.0-alpha.20261225.1307" });
     within(heroCard).getByRole("button", { name: "Copy available version tag 0.1.0-alpha.20261225.1309" });
     const settingsCard = (await heading("Check for updates every day")).closest("section")!;
+    expect(settingsCard).toBe(heroCard);
     within(settingsCard).getByText("Install method");
     within(settingsCard).getByText("Last check");
   });
@@ -153,7 +154,6 @@ describe("the notes", () => {
     expect(screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent)).toEqual([
       "Tantalar 0.0.2 Alpha is available",
       "Release history",
-      "Check for updates every day",
     ]);
     expect(within(historyCard).getAllByRole("heading", { level: 3 }).map((node) => node.textContent)).toEqual([
       "0.0.2 Alpha",
@@ -223,19 +223,28 @@ describe("the history", () => {
     expect(screen.queryByRole("heading", { name: "Install history" })).toBeNull();
   });
 
-  it("shows the redesigned install history timeline with current and failed entries", async () => {
+  it("keeps current, failed and older installs in the collapsed status panel", async () => {
     mock.updates.mockResolvedValue(status({ current: { version: "0.0.1", label: "0.0.1 Alpha", channel: "alpha" } }));
     mock.updateHistory.mockResolvedValue({ releases: [entry(1)], installs: [
       { at: "2026-12-27T10:00:00Z", version: "0.0.2", label: "0.0.2 Alpha", from: { version: "0.0.1", label: "0.0.1 Alpha" }, error: "The disk is full." },
       { at: "2026-12-26T10:00:00Z", version: "0.0.1", label: "0.0.1 Alpha", from: { version: "0.0.0", label: "0.0.0 Alpha" }, error: null },
+      ...Array.from({ length: 4 }, (_, n) => ({ at: "2026-12-24T10:00:00Z", version: `older-${n}`, label: `Older ${n}`, error: null })),
     ] });
     mount();
-    const card = (await heading("Install history")).closest("section")!;
-    within(card).getByText("0.0.2 Alpha did not install");
+    const toggle = await screen.findByRole("button", { name: "Install history" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const card = toggle.closest("section")!;
+    within(card).getByRole("button", { name: "Check now" });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    within(card).getByText("0.0.2 Alpha");
     within(card).getByText("Failed");
     within(card).getByText("The disk is full.");
     within(card).getByText("Current");
-    within(card).getByText("Replaced 0.0.0 Alpha");
+    expect(within(card).queryByText(/Replaced/)).toBeNull();
+    expect(card.querySelector("time")?.dateTime).toBe("2026-12-27T10:00:00Z");
+    fireEvent.click(within(card).getByRole("button", { name: "Show 1 older entry" }));
+    within(card).getByText("Older 3");
   });
 
   it("says how to load an empty changelog, and offers a new try after an error", async () => {

@@ -40,26 +40,40 @@ export function usenetTestFailure(error: unknown): string {
     ?? "Could not connect. Check the host, TLS port and sign-in details, then test again.";
 }
 
-export function indexerTestFailure(name: string, error: unknown): string {
+/** A refused test of settings that are not saved. No request left Tantalar. */
+function draftProblem(raw: string): string {
+  if (/different server/i.test(raw)) return "Enter the API key to test this address. Tantalar sends the saved key only to the saved server.";
+  if (/user name and password/i.test(raw)) return "Remove the user name and password from the address, then test again.";
+  if (/site file/i.test(raw)) return "Tantalar cannot use this site file. Choose another file, then test again.";
+  return "Check the address. It must start with http:// or https://.";
+}
+
+/** `draft` is a test of settings that are not saved. */
+export function indexerTestFailure(name: string, error: unknown, draft = false): string {
   const failure = (error ?? {}) as TestFailure;
   const raw = text(failure);
   const own = requestFailure(failure);
   if (own) return own;
-  if (failure.code === "timeout") return `The test of ${name} took too long. Test it again later.`;
+  if (draft && failure.status === 400) return draftProblem(raw);
+  if (failure.code === "timeout") return draft ? "The test took too long. Test again later." : `The test of ${name} took too long. Test it again later.`;
   if (failure.status === 404 || /changed or was removed|indexer was removed/i.test(raw)) return `${name} changed or was removed during the test. Reload the page, then test again.`;
   const time = formatUpcomingTime(/until (\d{4}-\d\d-\d\dT[\d:.]+Z)/.exec(raw)?.[1]);
   if (/between requests/i.test(raw)) return `Tantalar waits between requests to ${name}, so no test was sent. Test again ${time ? `after ${time}` : "later"}.`;
   // A pause comes from the request limit. The address and the API key can still be correct.
   if (failure.code === "rate_limited" || /request limit|download limit|rate limit|paused until/i.test(raw)) {
+    if (draft && !time) return `${name} reached its request limit. Test again later.`;
     return `${name} reached its request limit. Tantalar paused it${time ? ` until ${time}` : ""}, and it starts again automatically. Test again after the pause.`;
   }
-  if (failure.code === "auth_failed") return `${name} did not accept the API key. Save the correct key, then test again.`;
+  if (failure.code === "auth_failed") return `${name} did not accept the API key. ${draft ? "Correct" : "Save"} the ${draft ? "" : "correct "}key, then test again.`;
   if (/browser check/i.test(raw)) return `${name} asks for a browser check that Tantalar cannot pass. Use another indexer.`;
   if (failure.code === "parse_error") {
     return /site/i.test(raw)
       ? `${name} answered, but its site file does not match the site. Get a newer site file.`
-      : `${name} answered, but not as an indexer. Check that the URL is correct and does not end in /api.`;
+      : `${name} answered, but not as an indexer. Check its address, then test again.`;
   }
+  if (/HTTP 404/.test(raw)) return `${name} answered, but there is no indexer at this address (HTTP 404). Check the address, then test again.`;
   if (/HTTP 5\d\d/.test(raw)) return `${name} has a problem at its end. Test again later.`;
+  const refused = /HTTP ([1-4]\d\d)/.exec(raw)?.[1];
+  if (refused) return `${name} answered with an error (HTTP ${refused}). Check its address, then test again.`;
   return `${name} did not respond. Check its address, then test again.`;
 }

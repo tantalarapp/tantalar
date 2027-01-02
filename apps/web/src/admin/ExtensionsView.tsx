@@ -47,9 +47,12 @@ function pluginDisplayName(id: string): string {
     "torrent-native": "Native Torrent",
     "usenet-native": "Native Usenet",
     serving: "Media Serving",
-    // Simulated-API prototypes; Native Torrent and Native Usenet are the supported clients.
+    // Apps of other makers. Native Torrent and Native Usenet are the supported clients.
     qbittorrent: "qBittorrent (experimental)",
+    transmission: "Transmission (experimental)",
+    deluge: "Deluge (experimental)",
     sabnzbd: "SABnzbd (experimental)",
+    nzbget: "NZBGet (experimental)",
   };
   if (names[slug]) return names[slug];
   const acronyms: Record<string, string> = { mcp: "MCP", nntp: "NNTP", sabnzbd: "SABnzbd", tmdb: "TMDB", tvdb: "TVDB", vpn: "VPN" };

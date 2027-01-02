@@ -70,3 +70,29 @@ test("Control remains usable at 320 pixels with compact navigation", async ({ pa
   await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test("test delivery checks an unsaved webhook and clears stale feedback", async ({ page }) => {
+  const calls: string[] = [];
+  await page.route("**/api/v1/webhooks**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === "GET") return route.fulfill({ json: { webhooks: [] } });
+    calls.push(path);
+    return route.fulfill({ json: { ok: false, status: 404 } });
+  });
+  await page.goto("/#/admin/integrations/overview");
+  await page.getByRole("button", { name: "New webhook" }).click();
+  const form = page.getByRole("form", { name: "New webhook" });
+  await form.getByLabel("Destination URL").fill("https://receiver.example.invalid/hidden-path");
+  await form.getByLabel("Signing secret variable name").fill("HOOK_SECRET");
+  await form.getByRole("button", { name: "Test delivery" }).click();
+  await expect(form.getByRole("status").filter({ hasText: "404" })).toBeVisible();
+  await expect(form).not.toContainText("hidden-path");
+  expect(calls).toEqual(["/api/v1/webhooks/test"]);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await form.screenshot({ path: test.info().outputPath(`webhook-${width}.png`), animations: "disabled" });
+    expect(await form.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
+  await form.getByLabel("Destination URL").fill("https://receiver.example.invalid/other");
+  await expect(form).not.toContainText("404");
+});

@@ -1,3 +1,4 @@
+import { episodeDate } from "../date";
 import { codecColumn, codecFilter, titleCodecs } from "../components/CodecTag";
 import { remuxColumn, remuxFilter } from "../components/RemuxTag";
 import { VersionBadge } from "../components/VersionBadge";
@@ -65,7 +66,7 @@ function cardMeta(item: LibraryItem): string {
     const runtime = item.metadataSnapshot?.runtimeMinutes;
     return [year, runtime ? `${runtime} min` : null].filter(Boolean).join(" · ") || "Film";
   }
-  if (item.episode) return item.episode.episodeKey;
+  if (item.episode) return [item.episode.episodeKey, episodeDate(item.episode.airDate)].filter(Boolean).join(" · ");
   if (item.episodeCount) return item.episodeCount === 1 ? "Series · 1 episode" : `Series · ${item.episodeCount.toLocaleString()} episodes`;
   return "Series";
 }
@@ -98,8 +99,19 @@ function ContinueCard({ entry, item, onOpen }: {
   const title = item?.title ?? entry.fileId;
   const art = landscapeArt(item);
   const next = entry.nextEpisode;
+  const airDate = episodeDate(item?.episode?.airDate);
   const { pct, minutesLeft } = progressOf(entry);
   const highlight = useCardHighlight();
+  const open = useOpenTitle();
+  const trigger = `continue:${entry.fileId}`;
+  const copy = <>
+    <span className="tantalar-media-card__title">{title}</span>
+    <span className="tantalar-media-card__meta">{next && !item?.episode ? next : subtitleFor(item)}</span>
+    {airDate ? <span className="tantalar-media-card__meta">{airDate}</span> : null}
+    <span className="tantalar-media-card__meta tantalar-tabular">
+      {next ? "Next episode" : `${Math.round(pct)}% watched${minutesLeft ? ` · ${minutesLeft} min left` : ""}`}
+    </span>
+  </>;
   return (
     <article className="tantalar-media-card" data-shape="landscape" {...highlight}>
       <button type="button" data-testid={`continue-${entry.fileId}`} data-watch={entry.fileId} onClick={onOpen}
@@ -109,12 +121,9 @@ function ContinueCard({ entry, item, onOpen }: {
           <span className="tantalar-media-card__play" aria-hidden="true"><IconPlayFill /><span>Play</span></span>
           {next ? null : <span className="tantalar-media-card__progress" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>}
         </span>
-        <span className="tantalar-media-card__title">{title}</span>
-        <span className="tantalar-media-card__meta">{next && !item?.episode ? next : subtitleFor(item)}</span>
-        <span className="tantalar-media-card__meta tantalar-tabular">
-          {next ? "Next episode" : `${Math.round(pct)}% watched${minutesLeft ? ` · ${minutesLeft} min left` : ""}`}
-        </span>
       </button>
+      {item ? <a className="tantalar-media-card__open tantalar-media-card__details" href={titleHref(item.fileId)}
+        data-title-trigger={trigger} onClick={event => open(event, item, trigger)}>{copy}</a> : <div className="tantalar-media-card__open tantalar-media-card__details">{copy}</div>}
       {item ? <PosterActions item={item} shape="landscape" /> : null}
       {item ? <MediaCardMenu item={item} continueWatching={entry} className="tantalar-media-card__menu" /> : null}
     </article>
@@ -269,7 +278,7 @@ function FeaturedHero({ item, resume, onWatch, slides, active = 0, onSelect }: {
   const art = backdrop ? "backdrop" : poster ? "poster" : "none";
   const progress = resume && !resume.nextEpisode ? progressOf(resume) : null;
   const overview = item.episode?.overview ?? item.overview ?? item.metadataSnapshot?.overview;
-  const meta = [kindLabel(item), item.kind === "movie" ? movieSummary(item) : item.episode?.episodeKey ?? resume?.nextEpisode, item.metadataSnapshot?.certification]
+  const meta = [kindLabel(item), item.kind === "movie" ? movieSummary(item) : item.episode?.episodeKey ?? resume?.nextEpisode, episodeDate(item.episode?.airDate), item.metadataSnapshot?.certification]
     .filter(Boolean).join(" · ");
   // Touch swipes move the carousel. Mouse, pen and keyboard use the dashes.
   const onPointerDown = (event: PointerEvent) => {

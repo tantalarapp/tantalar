@@ -331,7 +331,6 @@
 .tantalar-player__notice .tantalar-player__notice-title { font-weight: 600; }
 .tantalar-player__notice-text { color: color-mix(in srgb, var(--player-text) 80%, var(--player-overlay)); }
 .tantalar-player__notice-warning { color: color-mix(in srgb, var(--tantalar-color-warning, #ffb547) 45%, var(--player-text)); }
-.tantalar-player__notice-detail { font-size: calc(var(--tantalar-font-size-base, 15px) * 13 / 15); color: color-mix(in srgb, var(--player-text) 65%, var(--player-overlay)); }
 .tantalar-player__spinner {
   width: calc(var(--player-unit) * 10); height: calc(var(--player-unit) * 10); margin-bottom: var(--player-unit);
   border: 3px solid color-mix(in srgb, var(--player-text) 22%, transparent); border-top-color: var(--player-text); border-radius: 50%;

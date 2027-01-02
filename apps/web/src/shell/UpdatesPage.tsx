@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, CopyButton, Skeleton, Switch, Text } from "@mantine/core";
-import { IconArrowUpCircleFill, IconCheckmark, IconCheckmarkCircle, IconExclamationmarkTriangle, IconSquareOnSquare, IconXmark, IconXmarkCircle } from "symbols-react";
+import { IconAppleLogo, IconDockerLogo, IconWindowsLogo, IconArrowUpCircleFill, IconCheckmark, IconCheckmarkCircle, IconExclamationmarkTriangle, IconSquareOnSquare, IconXmark, IconXmarkCircle } from "symbols-react";
 import type { AvailableUpdate, InstallHistoryEntry, ReleaseHistoryEntry, ReleaseNotes, UpdateHistory, UpdateStatus } from "@tantalar/contracts";
 import { api } from "../api";
 import { ActionNotice, useActionFeedback } from "../components/ActionNotice";
@@ -137,27 +137,14 @@ export function UpdatesPage({ onUpdated = () => window.location.reload() }: { on
         </div>
       ) : null}
 
-      <div className="updates-grid">
-        <div className="updates-main">
+      <div className="updates-overview">
+        <section className="updates-card updates-hero" data-available={available ? true : undefined} aria-labelledby="updates-version-heading">
           <StatusHero
             status={status}
             nightly={nightly}
             checking={busy === "check"}
             onCheck={() => void check()}
           />
-          {nightly ? null : (
-            <ReleaseHistory
-              available={available}
-              releases={history.data?.releases}
-              installed={status.current.version}
-              checked={status.check.lastCheckedAt !== null}
-              error={history.error}
-              onRetry={() => void history.refetch()}
-            />
-          )}
-        </div>
-
-        <aside className="updates-aside" aria-label="Update settings and history">
           <UpdateSettingsPanel
             status={status}
             nightly={nightly}
@@ -169,7 +156,17 @@ export function UpdatesPage({ onUpdated = () => window.location.reload() }: { on
           {history.data?.installs.length ? (
             <InstallHistory installs={history.data.installs} currentVersion={status.current.version} />
           ) : null}
-        </aside>
+        </section>
+        {nightly ? null : (
+          <ReleaseHistory
+            available={available}
+            releases={history.data?.releases}
+            installed={status.current.version}
+            checked={status.check.lastCheckedAt !== null}
+            error={history.error}
+            onRetry={() => void history.refetch()}
+          />
+        )}
       </div>
     </div>
   );
@@ -198,7 +195,7 @@ function StatusHero({
     : null;
 
   return (
-    <section className="updates-card updates-hero" data-available={available ? true : undefined} aria-labelledby="updates-version-heading">
+    <>
       <div className="updates-card__head updates-head">
         <div className="updates-head__title">
           <StatusMark tone={tone} />
@@ -281,7 +278,7 @@ function StatusHero({
           ) : null}
         </div>
       )}
-    </section>
+    </>
   );
 }
 
@@ -348,29 +345,14 @@ function UpdateSettingsPanel({
 }) {
   const { available, check } = status;
   const dockerManaged = available?.dockerManaged ?? (status.install === "docker" && available?.installBlocked === null);
-  const method = installMethodLabel(status.install, dockerManaged);
-
-  if (nightly) {
-    return (
-      <section className="updates-card" aria-label="Install method">
-        <dl className="updates-meta-footer updates-meta-footer--solo">
-          <div className="updates-meta-footer__row">
-            <dt>Install method</dt>
-            <dd>{method}</dd>
-          </div>
-        </dl>
-      </section>
-    );
-  }
-
+  const kind = status.install;
+  const Logo = kind === "docker" ? IconDockerLogo : kind === "mac" ? IconAppleLogo : kind === "windows" ? IconWindowsLogo : null;
   return (
-    <section className="updates-card" aria-labelledby="updates-daily-heading">
-      <div className="updates-toggle">
-        <div className="updates-toggle__copy">
-          <h2 id="updates-daily-heading">Check for updates every day</h2>
-          <p className="updates-help" id="updates-daily-help">
-            Tantalar reads one public file from GitHub. It sends no information about you or your library. Nothing installs by itself.
-          </p>
+    <div className="updates-settings">
+      {!nightly ? <div className="updates-toggle">
+        <div>
+          <h3 id="updates-daily-heading">Check for updates every day</h3>
+          <p className="updates-help" id="updates-daily-help">Checks GitHub. Nothing installs automatically.</p>
         </div>
         <Switch
           aria-label="Check for updates every day"
@@ -379,20 +361,24 @@ function UpdateSettingsPanel({
           disabled={disabled}
           onChange={(event) => onToggle(event.currentTarget.checked)}
         />
-      </div>
+      </div> : null}
       <dl className="updates-meta-footer">
         <div className="updates-meta-footer__row">
           <dt>Install method</dt>
-          <dd>{method}</dd>
+          <dd className="updates-method">
+            {Logo ? <Logo width={20} height={20} fill="currentColor" aria-hidden="true" />
+              : <span aria-hidden="true" data-platform={kind} />}
+            {installMethodLabel(kind, dockerManaged)}
+          </dd>
         </div>
-        {check.lastCheckedAt ? (
+        {!nightly && check.lastCheckedAt ? (
           <div className="updates-meta-footer__row">
             <dt>{check.error ? "Last complete check" : "Last check"}</dt>
             <dd className="updates-number">{formatDateTime(check.lastCheckedAt)}</dd>
           </div>
         ) : null}
       </dl>
-    </section>
+    </div>
   );
 }
 
@@ -1030,32 +1016,19 @@ function InstallHistory({ installs, currentVersion }: { installs: readonly Insta
   const olderLabel = olderCount === 1 ? "1 older entry" : `${olderCount} older entries`;
 
   return (
-    <section className="updates-card" aria-labelledby="updates-installs-heading">
-      <div className="updates-card__head"><h2 id="updates-installs-heading">Install history</h2></div>
+    <Disclosure label="Install history" headingLevel={3} className="updates-install-history">
       <ol className="updates-installs">
-        {visible.map((install, index) => {
-          const isCurrent = index === currentIndex;
-          const tone = install.error ? "failed" : isCurrent ? "current" : "installed";
-          return (
-            <li key={`${install.at} ${install.version}`} className="updates-install" data-tone={tone}>
-              <span className="updates-install__rail" aria-hidden="true">
-                <span className="updates-install__node" data-tone={tone} />
-              </span>
-              <div className="updates-install__body">
-                <div className="updates-install__head">
-                  <strong className={install.error ? "updates-failed" : undefined}>
-                    {install.label}{install.error ? " did not install" : null}
-                  </strong>
-                  {isCurrent ? <span className="tantalar-metadata-tag" data-tone="primary">Current</span> : null}
-                  {install.error ? <span className="tantalar-metadata-tag" data-tone="danger">Failed</span> : null}
-                </div>
-                {install.error ? <span className="updates-install__detail">{install.error}</span>
-                  : install.from ? <span className="updates-install__transition">Replaced {install.from.label}</span> : null}
-                <time className="updates-install__time updates-number" dateTime={install.at}>{formatDateTime(install.at)}</time>
-              </div>
-            </li>
-          );
-        })}
+        {visible.map((install, index) => (
+          <li key={`${install.at} ${install.version}`} className="updates-install">
+            <span className="updates-install__head">
+              <strong>{install.label}</strong>
+              {index === currentIndex ? <span className="tantalar-metadata-tag" data-tone="primary">Current</span> : null}
+              {install.error ? <span className="tantalar-metadata-tag" data-tone="danger">Failed</span> : null}
+            </span>
+            <time className="updates-install__time updates-number" dateTime={install.at}>{formatDateTime(install.at)}</time>
+            {install.error ? <span className="updates-install__detail">{install.error}</span> : null}
+          </li>
+        ))}
       </ol>
       {olderCount > 0 ? (
         <div className="updates-older updates-older--toggle">
@@ -1069,7 +1042,7 @@ function InstallHistory({ installs, currentVersion }: { installs: readonly Insta
           </Button>
         </div>
       ) : null}
-    </section>
+    </Disclosure>
   );
 }
 

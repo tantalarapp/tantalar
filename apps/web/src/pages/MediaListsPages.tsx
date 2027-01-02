@@ -5,6 +5,7 @@
  * the entries on the page only. A list entry that the library no longer
  * returns is shown as unavailable and never plays.
  */
+import { episodeDate } from "../date";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ActionIcon, Button, Group, Modal, Skeleton, Stack, Text, Title } from "@mantine/core";
 import { IconChevronDown, IconChevronLeft, IconChevronUp, IconHeart, IconListBullet, IconPencil, IconPlayFill, IconPlus, IconTrash, IconXmark } from "symbols-react";
@@ -183,7 +184,7 @@ export function PlaylistsPage() {
 
 function entryMeta(item: LibraryItem | undefined): string {
   if (!item) return "Not in your library";
-  if (item.episode) return `${item.episode.episodeKey} · ${item.episode.title}`;
+  if (item.episode) return [item.episode.episodeKey, item.episode.title, episodeDate(item.episode.airDate)].filter(Boolean).join(" · ");
   return item.kind === "movie" ? movieSummary(item) : "Series";
 }
 

@@ -1,11 +1,12 @@
 /**
  * A simulated SABnzbd. Each answer was read from the real versions 4.5.5, 5.0.4 and 5.2.0 on 25 December 2026.
+ * The answers about the connection (fullstatus, get_config and the host name check) come from version 5.2.1.
  * tests/sabnzbd-client.test.ts can also run against a real one, with the news server below.
  */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { createServer as createTcpServer, type AddressInfo } from "node:net";
+import { createServer as createTcpServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { encodeYenc } from "../../plugins/usenet-native/src/fixtures.js";
 
@@ -22,6 +23,9 @@ export async function startSabnzbd(options: { apiKey: string; completeFolder: st
   let proxy: number | undefined;
   /** SABnzbd takes the next NZB file, but its answer does not arrive. */
   let loseAnswer = false;
+  /** The host name in the address is not in the host_whitelist of SABnzbd. */
+  let refuseHost = false;
+  let categoryFolder = "";
   const run = (slot: Slot) => {
     if (slot.article.startsWith("slow")) return;
     setTimeout(() => {
@@ -56,6 +60,9 @@ export async function startSabnzbd(options: { apiKey: string; completeFolder: st
     const form = parts.length ? await new Response(Buffer.concat(parts), { headers: { "content-type": request.headers["content-type"]! } }).formData() : new FormData();
     const field = (name: string) => url.searchParams.get(name) ?? (typeof form.get(name) === "string" ? String(form.get(name)) : "");
     if (url.pathname !== "/api") return send(404, "Not Found");
+    if (refuseHost) return send(403, "Access denied - Hostname verification failed: https://sabnzbd.org/hostname-check");
+    // The version needs no key.
+    if (field("mode") === "version") return send(200, { version: "5.2.1" });
     if (field("apikey") !== options.apiKey) return send(403, field("apikey") ? "API Key Incorrect" : "API Key Required");
     const shown = (slots: Slot[]) => slots.filter(slot => slot.name.toLowerCase().includes(field("search").toLowerCase()));
     const value = field("value");
@@ -78,6 +85,8 @@ export async function startSabnzbd(options: { apiKey: string; completeFolder: st
         run(slot);
         return send(200, { status: true, nzo_ids: [slot.id] });
       }
+      case "fullstatus": return send(200, { status: { version: "5.2.1", completedir: options.completeFolder, paused: allPaused } });
+      case "get_config": return send(200, { config: { categories: [{ name: "*", order: 0, dir: "" }, { name: "tantalar", order: 1, dir: categoryFolder }] } });
       // Without a list of downloads, these two pause and resume all of them.
       case "pause": allPaused = true; return send(200, { status: true });
       case "resume": allPaused = false; return send(200, { status: true });
@@ -122,6 +131,8 @@ export async function startSabnzbd(options: { apiKey: string; completeFolder: st
   return {
     baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     setProxy: (status?: number) => { proxy = status; },
+    setRefuseHost: (value: boolean) => { refuseHost = value; },
+    setCategoryFolder: (value: string) => { categoryFolder = value; },
     loseNextAnswer: () => { loseAnswer = true; },
     stop: () => new Promise<void>(done => { server.closeAllConnections(); server.close(() => done()); }),
   };
@@ -129,7 +140,10 @@ export async function startSabnzbd(options: { apiKey: string; completeFolder: st
 
 /** A small news server for a real SABnzbd. */
 export async function startNews(port: number, articles: Articles) {
+  const sockets = new Set<Socket>();
   const server = createTcpServer(socket => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
     socket.setEncoding("latin1");
     socket.on("error", () => undefined);
     socket.write("200 ready\r\n");
@@ -148,5 +162,6 @@ export async function startNews(port: number, articles: Articles) {
     });
   });
   await new Promise<void>(done => server.listen(port, "127.0.0.1", done));
-  return { stop: () => new Promise<void>(done => server.close(() => done())) };
+  // A client can keep its connections open.
+  return { stop: () => new Promise<void>(done => { server.close(() => done()); for (const socket of sockets) socket.destroy(); }) };
 }

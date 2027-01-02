@@ -126,12 +126,19 @@
   display: flex; flex-wrap: wrap; align-items: baseline; min-width: 0; white-space: normal;
   gap: calc(var(--tantalar-space-unit, 4px) * 1) calc(var(--tantalar-space-unit, 4px) * 2);
 }
-.release-eligibility__state { white-space: nowrap; }
-.release-eligibility__state[data-accepted="true"] { --tag-hue: var(--tag-success); }
-.release-eligibility__state[data-accepted="false"] { --tag-hue: var(--tag-danger); }
+/* The word gives the baseline, so the icon does not move the text beside the tag. */
+.release-eligibility__state { align-items: baseline; gap: calc(var(--tantalar-space-unit, 4px) * 1); white-space: nowrap; }
+.release-eligibility__state svg { flex: 0 0 auto; align-self: center; }
+.release-eligibility__state[data-state="accepted"] { --tag-hue: var(--tag-success); }
+.release-eligibility__state[data-state="blocked"] { --tag-hue: var(--tag-warning); }
+.release-eligibility__state[data-state="rejected"] { --tag-hue: var(--tag-danger); }
 .release-eligibility ul { flex: 1 1 9rem; min-width: 0; margin: 0; padding: 0; list-style: none; color: var(--tantalar-color-text-dimmed, #a3a8b3); font-size: 0.8125rem; line-height: 1.4; }
 .release-eligibility li { display: inline; }
-.release-eligibility li + li::before { content: " · "; }
+.release-eligibility li + li:not([data-attempt])::before { content: " · "; }
+.release-eligibility li[data-attempt] { display: block; }
+@media (max-width: 47.99em), (pointer: coarse) {
+  .release-page .tantalar-explorer :is([data-action], td) .mantine-Button-root { min-height: 44px; }
+}
 .release-page .tantalar-explorer[data-view="list"] .tantalar-explorer__field:has(.release-eligibility) { flex: 1 1 16rem; }
 
 .release-override { display: grid; gap: calc(var(--tantalar-space-unit, 4px) * 3); font-size: 0.875rem; line-height: 1.45; }

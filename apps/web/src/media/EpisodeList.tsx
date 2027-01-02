@@ -4,6 +4,7 @@
  * and returns them in season and episode order. With more than one season, a
  * season picker shows one season at a time, starting with the open file's.
  */
+import { episodeFacts } from "../date";
 import { type AriaAttributes, useId, useMemo, useState } from "react";
 import { type ComboboxProps, Select } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
@@ -50,7 +51,7 @@ function Season({ episodes, current, onWatch }: {
         const key = episodeKey(episode);
         const title = episodeTitle(episode);
         const selected = episode.fileId === current;
-        const minutes = episode.episode?.runtimeMinutes;
+        const facts = episodeFacts(episode.episode?.runtimeMinutes, episode.episode?.airDate);
         return (
           <li key={episode.fileId} aria-current={selected ? "true" : undefined} className="tantalar-media-episode-row">
             <button type="button" className="tantalar-media-episode" data-watch={episode.fileId} onClick={() => onWatch(episode.fileId)}
@@ -66,10 +67,10 @@ function Season({ episodes, current, onWatch }: {
                   </span>
                 ) : null}
                 <span className="tantalar-media-episode__title">{title}</span>
-                {minutes || episode.bluRayRemux ? (
+                {facts || episode.bluRayRemux ? (
                   <span className="tantalar-media-episode__meta">
-                    {minutes ? `${minutes} min` : null}
-                    {minutes && episode.bluRayRemux ? " " : null}
+                    {facts}
+                    {facts && episode.bluRayRemux ? " " : null}
                     <RemuxTag value={episode.bluRayRemux} />
                   </span>
                 ) : null}

@@ -116,6 +116,18 @@ export class DownloadJobStore {
     return row ? rowToRecord(row) : null;
   }
 
+  /** One read for the series, excluding history and keys with a different series prefix. */
+  async seriesTransfers(seriesId: string): Promise<DownloadJobRecord[]> {
+    const prefix = seriesId + ":";
+    const rows = await this.#db.selectFrom("download_jobs").selectAll()
+      .where("removed", "=", 0)
+      .where("state", "in", ["queued", "downloading", "paused", "completed"])
+      .where("importHandoffPath", "is", null)
+      .where(sql<string>`substr(${sql.ref("itemKey")}, 1, length(${prefix}))`, "=", prefix)
+      .orderBy("updatedAt", "desc").execute();
+    return rows.map(rowToRecord);
+  }
+
   /**
    * Finished transfers without an import, failed downloads and queued jobs
    * that wait for free space, oldest change first. Removed, cancelled and
@@ -421,6 +433,13 @@ export class DownloadJobStore {
     const active = records.filter((r) => !r.removed);
     const history = records.filter((r) => r.removed).reverse();
     return [...active, ...history];
+  }
+
+  /** Every download of one item, oldest first, with those that left the queue. */
+  async listForItem(itemKey: string): Promise<DownloadJobRecord[]> {
+    const rows = await this.#db.selectFrom("download_jobs").selectAll()
+      .where("itemKey", "=", itemKey).orderBy("createdAt").orderBy("jobId").execute();
+    return rows.map(rowToRecord);
   }
 
   async getOrThrow(jobId: string): Promise<DownloadJobRecord> {

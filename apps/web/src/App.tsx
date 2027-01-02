@@ -197,7 +197,7 @@ export function parseHash(hash = window.location.hash): Route {
     const tab = params.get("tab");
     const record = recordFrom(area, child, params);
     if (record) return { name: "admin", area, ...(child ? { child } : {}), ...(record.kind === "run" ? { tab: "runs" } : {}), record };
-    if (area === "acquisition" && child === "downloads" && (tab === "wanted" || tab === "settings")) return { name: "admin", area, child, tab };
+    if (area === "acquisition" && child === "downloads" && (tab === "history" || tab === "wanted" || tab === "settings")) return { name: "admin", area, child, tab };
     if (area === "jobs" && (tab === "recycle" || tab === "runs")) return { name: "admin", area, tab };
     // Renames moved from Jobs → File maintenance to Matching → Rename. Old links keep their library.
     if (area === "jobs" && tab === "files") {

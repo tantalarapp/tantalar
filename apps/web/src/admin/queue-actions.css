@@ -108,84 +108,56 @@
   .tantalar-queue-toggle:active { transform: none; }
 }
 
-/* Place in the queue: the number and its handle are one control. */
+/* Place in the queue: the number, then one button for each direction. */
 .tantalar-queue:focus { outline: none; }
 .tantalar-queue .tantalar-explorer__table-title { gap: calc(var(--tantalar-space-unit) * 2); }
-.tantalar-queue .tantalar-explorer[data-view="columns"] .tantalar-explorer__basics:has(.tantalar-queue-place) { padding-block-start: calc(var(--tantalar-space-unit) * 2); }
 .tantalar-queue .tantalar-explorer__field:has(.tantalar-queue-place, [data-kind="state"], .tantalar-explorer__labels > [data-codec]) { text-align: center; }
 .tantalar-queue .tantalar-explorer__field .tantalar-explorer__labels:has(> [data-codec]) { justify-content: center; }
-/* Centre the contents on the adjacent 22px and 28px tags. Keep the extra hit area below. */
-.tantalar-explorer__field .tantalar-queue-place { vertical-align: top; line-height: 1; padding-block: 0 14px; }
-@media (max-width: 47.99em), (pointer: coarse) {
-  .tantalar-explorer__field .tantalar-queue-place { min-height: 44px; padding-block-end: 16px; }
-}
-@container (max-width: 12rem) {
-  .tantalar-explorer__basics > [data-labelled]:has(.tantalar-queue-place) {
-    grid-template-columns: max-content;
-    justify-items: center;
-  }
-}
 .tantalar-queue-place {
+  --queue-move-size: 28px;
   display: inline-flex;
   align-items: center;
-  gap: calc(var(--tantalar-space-unit, 4px) * 1.5);
-  min-height: 36px;
-  min-width: 56px;
-  justify-content: center;
-  padding-inline: calc(var(--tantalar-space-unit, 4px) * 1.5);
-  border: 0;
-  background: transparent;
-  -webkit-tap-highlight-color: transparent;
+  gap: var(--tantalar-space-unit, 4px);
   color: var(--tantalar-color-text);
-  font: inherit;
-  cursor: pointer;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
+  vertical-align: top;
 }
-.tantalar-queue-place[data-draggable] { cursor: grab; touch-action: none; }
-/* Touch capture must stay on the button when a finger lands on the icon or number. */
-.tantalar-queue-place > * { pointer-events: none; }
-/* The whole cell is the drag target, including the space around the number. */
-.tantalar-grid-table td:has(> .tantalar-queue-place) { position: relative; }
-.tantalar-grid-table td > .tantalar-queue-place {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
-  padding: 0;
-}
-.tantalar-queue-place svg { flex: 0 0 auto; color: var(--tantalar-color-text-dimmed); }
-.tantalar-queue-place__number { font-variant-numeric: tabular-nums; }
+.tantalar-queue-place__number { min-width: 2ch; text-align: center; font-variant-numeric: tabular-nums; }
 .tantalar-queue-place__note { white-space: normal; }
-.tantalar-queue-place:focus-visible { outline: 2px solid var(--tantalar-color-primary); outline-offset: -2px; }
-@media (max-width: 35em), (pointer: coarse) { .tantalar-queue-place { min-width: 60px; min-height: 44px; } }
-
-/* The held row follows the pointer. Only its neighbours and the drop have a transition. */
-[data-queue-dragging], [data-queue-dragging] * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
-.tantalar-queue [data-queue-drag="neighbour"],
-.tantalar-queue [data-queue-drag="settle"] { transition: transform 220ms cubic-bezier(0.2, 0, 0, 1); }
-.tantalar-queue [data-queue-drag="held"],
-.tantalar-queue [data-queue-drag="settle"] { position: relative; z-index: 3; will-change: transform; box-shadow: 0 2px 8px rgb(0 0 0 / 0.28); }
-.tantalar-queue .tantalar-grid-table > tbody > tr:is([data-queue-drag="held"], [data-queue-drag="settle"]) { background: var(--tantalar-color-surface-raised); }
-.tantalar-queue .tantalar-explorer__item:is([data-queue-drag="held"], [data-queue-drag="settle"]) { background: var(--tantalar-color-surface-raised); }
-.tantalar-queue-hint {
-  position: fixed;
-  z-index: 400;
-  top: 0;
-  left: 0;
-  max-width: min(22rem, calc(100vw - 16px));
-  padding: calc(var(--tantalar-space-unit, 4px) * 1.5) calc(var(--tantalar-space-unit, 4px) * 2.5);
-  border: 1px solid var(--tantalar-color-border);
-  border-radius: calc(var(--tantalar-radius-md, 8px) - 2px);
-  background: var(--tantalar-color-surface-raised);
-  color: var(--tantalar-color-text);
-  font-size: 0.8125rem;
-  pointer-events: none;
+.tantalar-queue-place__arrows { display: inline-flex; gap: var(--tantalar-space-unit, 4px); }
+.tantalar-queue .tantalar-explorer__basics > [data-labelled]:has(.tantalar-queue-place) { align-items: center; }
+/* A table row is taller than its Queue column is wide, so the arrows stand one above the other there. */
+.tantalar-grid-table .tantalar-queue-place { display: flex; justify-content: center; }
+.tantalar-grid-table .tantalar-queue-place__arrows { flex-direction: column; }
+/* The tags beside the arrows in a List card share their middle line. */
+.tantalar-queue .tantalar-explorer[data-view="list"] .tantalar-explorer__fields:has(.tantalar-queue-place) > .tantalar-explorer__field > :is(div, span):has([data-kind="state"], [data-codec]),
+.tantalar-queue .tantalar-explorer[data-view="list"] .tantalar-explorer__fields:has(.tantalar-queue-place) > .tantalar-explorer__field > [data-kind="state"] { margin-block-start: var(--queue-tag-offset, 3px); }
+.tantalar-queue-move.mantine-ActionIcon-root {
+  position: relative;
+  overflow: visible;
+  flex: 0 0 auto;
+  width: var(--queue-move-size);
+  height: var(--queue-move-size);
+  min-width: var(--queue-move-size);
+  min-height: var(--queue-move-size);
+  scroll-margin-block: calc(var(--app-shell-header-offset, 64px) + 16px) 16px;
+  transition: background-color 150ms, border-color 150ms, color 150ms, opacity 150ms, transform 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+.tantalar-queue-move[aria-disabled="true"] { cursor: default; }
+.tantalar-queue-move[data-end] { opacity: 0.35; }
+/* A quick answer shows no change. Only a slow one dims the arrows. */
+.tantalar-queue-move[data-pending]:not([data-end]) { opacity: 0.6; transition-delay: 0s, 0s, 0s, 300ms, 0s; }
+.tantalar-queue-move[aria-disabled="true"]:hover { background: var(--ai-bg); }
+.tantalar-queue-move[aria-disabled="true"]:active { transform: none; }
+.tantalar-queue-move:not([aria-disabled="true"]):active { transform: scale(0.96); }
+@media (max-width: 47.99em), (pointer: coarse) {
+  /* Touch: a 40px button with a 44px target. The inset starts inside the 1px border. The two targets meet halfway across the gap. */
+  .tantalar-queue { --queue-tag-offset: 6px; }
+  .tantalar-queue-place { --queue-move-size: 40px; }
+  /* Queue, Codec and Status stay on one line beside the artwork of a phone card. */
+  .tantalar-queue .tantalar-explorer[data-beside-artwork][data-view="list"]:not([data-list]) .tantalar-explorer__fields:has(.tantalar-queue-place) > .tantalar-explorer__field:has(.tantalar-queue-place, [data-codec], [data-kind="state"]) { margin-inline-end: calc(var(--tantalar-space-unit, 4px) * 3); }
+  .tantalar-queue-move::after { content: ""; position: absolute; inset: -3px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tantalar-queue [data-queue-drag="neighbour"],
-  .tantalar-queue [data-queue-drag="settle"] { transition: none; }
+  .tantalar-queue-move.mantine-ActionIcon-root { transition: none; }
+  .tantalar-queue-move:not([aria-disabled="true"]):active { transform: none; }
 }

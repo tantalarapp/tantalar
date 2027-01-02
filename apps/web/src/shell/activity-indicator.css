@@ -10,7 +10,7 @@
   height: 28px;
   min-width: 28px;
   padding: 0 calc(var(--activity-unit) * 2.5);
-  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border: 0;
   border-radius: var(--tantalar-radius-md, 8px);
   background: transparent;
   font-family: inherit;

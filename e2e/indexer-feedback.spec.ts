@@ -21,10 +21,54 @@ for (const width of [390, 1440]) {
     await page.screenshot({ path: test.info().outputPath(`indexers-${width}.png`), animations: "disabled" });
     editor = true;
     await row.getByRole("button", { name: "Edit" }).click();
-    await page.getByRole("button", { name: "Test saved settings" }).click();
+    await page.getByRole("button", { name: "Test connection" }).click();
     await expect(page.getByRole("form").getByText(/did not accept the API key/)).toBeInViewport({ ratio: 1 });
     await expect(page.getByText(/private-value/)).toHaveCount(0);
     await page.screenshot({ path: test.info().outputPath(`editor-${width}.png`), animations: "disabled" });
+  });
+}
+
+for (const scheme of ["dark", "light"] as const) for (const width of [390, 1440]) {
+  test(`a new indexer can be tested before it is saved at ${width}px (${scheme})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    const sent: string[] = [];
+    page.on("request", request => { if (request.method() !== "GET" && request.url().includes("/api/v1/indexers")) sent.push(new URL(request.url()).pathname); });
+    let answer: () => void = () => undefined;
+    let found = false;
+    await page.route("**/api/v1/indexers", route => route.fulfill({ json: { indexers: [] } }));
+    await page.route("**/api/v1/indexers/test", async route => {
+      await new Promise<void>(resolve => { answer = resolve; });
+      await route.fulfill({ json: found ? { ok: true } : { ok: false, code: "unavailable", detail: "provider returned HTTP 404" } });
+    });
+    await signIn(page);
+    await page.goto("/#/admin/system/appearance");
+    await chooseScheme(page, scheme);
+    await page.goto("/#/admin/acquisition/indexers");
+    await page.getByRole("button", { name: "Add indexer" }).first().click();
+    const form = page.getByRole("form", { name: "Add indexer" });
+    const shot = (name: string) => page.screenshot({ path: test.info().outputPath(`draft-${name}-${width}-${scheme}.png`), animations: "disabled" });
+    await form.getByLabel(/^Name/).fill("Example Index with a long name");
+    await form.getByLabel(/^Base URL/).fill("https://index.example.invalid/wrong");
+    await form.getByLabel("API key", { exact: true }).fill("fixture-key");
+    await shot("idle");
+    const button = form.getByRole("button", { name: "Test connection" });
+    await button.click();
+    await expect(form.getByText("Testing connection…")).toBeInViewport({ ratio: 1 });
+    await shot("busy");
+    answer();
+    await expect(form.getByRole("alert")).toContainText("there is no indexer at this address (HTTP 404)");
+    await expect(form.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    await shot("missing");
+    await form.getByLabel(/^Base URL/).fill("https://index.example.invalid/api");
+    await expect(form.getByRole("alert")).toHaveCount(0);
+    found = true;
+    await button.click();
+    await expect(form.getByText("Testing connection…")).toBeVisible();
+    answer();
+    await expect(form.getByText("Connection successful. Save the indexer to use it.")).toBeInViewport({ ratio: 1 });
+    await shot("success");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(sent).toEqual(["/api/v1/indexers/test", "/api/v1/indexers/test"]);
   });
 }
 

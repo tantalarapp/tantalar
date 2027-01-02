@@ -239,13 +239,15 @@ describe("speed limits", () => {
 });
 
 describe("Downloads tabs", () => {
-  it("adds Settings beside Queue and Wanted and hides the usage chart there", async () => {
+  it("shows History after Queue and hides the usage chart in Settings", async () => {
     mock.downloadSettings.mockResolvedValue({ engines: [usenet, torrent] });
     const onTab = vi.fn();
     const { rerender } = render(wrap(<AcquisitionControl adminId="a" activeSection="downloads" downloadTab="queue" onDownloadTabChange={onTab} />));
     expect(screen.getByTestId("usage-chart")).toBeTruthy();
     const tabs = within(screen.getByRole("tablist", { name: "Download operations" })).getAllByRole("tab").map(tab => tab.textContent);
-    expect(tabs).toEqual(["Queue", "Wanted", "Settings"]);
+    expect(tabs).toEqual(["Queue", "History", "Wanted", "Settings"]);
+    fireEvent.click(screen.getByRole("tab", { name: "History" }));
+    expect(onTab).toHaveBeenCalledWith("history");
     fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
     expect(onTab).toHaveBeenCalledWith("settings");
     rerender(wrap(<AcquisitionControl adminId="a" activeSection="downloads" downloadTab="settings" onDownloadTabChange={onTab} />));

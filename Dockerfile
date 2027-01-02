@@ -5,7 +5,7 @@
 #   docker run -p 8790:8790 -v tantalar-data:/data tantalar:<version>
 # See docs/deploy.md for PostgreSQL mode and compose examples.
 
-ARG TANTALAR_BUILD_VERSION=0.1.1-alpha.20270101.1853
+ARG TANTALAR_BUILD_VERSION=0.1.1-alpha.20270102.1883
 ARG TANTALAR_BUILD_REVISION=""
 ARG TANTALAR_BUILD_DATE=""
 

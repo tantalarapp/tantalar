@@ -6,7 +6,7 @@ const newer = { version: "0.10.2-alpha.20300109.1250", label: "0.10.2 alpha.2030
 
 test.setTimeout(120_000);
 
-for (const scheme of ["dark", "light"] as const) test(`the header keeps the search field and the installed version visible (${scheme})`, async ({ page }, info) => {
+for (const scheme of ["dark", "light"] as const) test(`the header keeps search visible and hides the version on phones (${scheme})`, async ({ page }, info) => {
   await page.route("**/api/v1/version", route => route.fulfill({ json: current }));
   await page.route("**/api/v1/system/updates", route => route.fulfill({ json: {
     current, install: "docker", check: { enabled: true, lastCheckedAt: "2030-01-10T10:00:00Z", error: null },
@@ -38,7 +38,8 @@ for (const scheme of ["dark", "light"] as const) test(`the header keeps the sear
       const control = phone ? open : field;
       await expect(control).toBeVisible();
       await page.screenshot({ path: info.outputPath(`${width}-${scheme}${running ? "-running" : ""}.png`), animations: "disabled" });
-      await expect.soft(version, `version at ${width}`).toBeVisible();
+      await expect.soft(version, `version at ${width}`).toBeVisible({ visible: width > 768 });
+      await expect.soft(header.locator(".tantalar-activity__trigger")).toHaveCSS("border-top-width", "0px");
       // The number at the end tells two alpha builds apart, so a narrow header keeps it.
       await expect.soft(version).toHaveText(width < 992 ? "0.10.2 · 1234" : current.label);
       await expect.soft(version).toHaveAttribute("data-version", current.version);
@@ -80,5 +81,5 @@ for (const scheme of ["dark", "light"] as const) test(`the header keeps the sear
   await page.screenshot({ path: info.outputPath(`results-390-${scheme}.png`), animations: "disabled" });
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(open).toBeVisible();
-  await expect(version).toBeVisible();
+  await expect(version).toBeHidden();
 });

@@ -1,13 +1,13 @@
 {
   "docs": {
     "repository": "tantalarapp/tantalar-docs",
-    "commit": "05920ec020d9762b5e492af0783b4d01c85893b9"
+    "commit": "ac41ba794f94fca5b4b1166031471d46facffc83"
   },
   "review": {
-    "version": "0.1.1-alpha.20270101.1853",
-    "docsCommit": "05920ec020d9762b5e492af0783b4d01c85893b9",
-    "appSurface": "sha256:f4c910d22c311a2e4c989ab37b8418041fc3bd295b5063319f4c7b67d3396616",
-    "reason": "Updated guides for queue moves, upload checks, account limits, missing titles, and search scheduling.",
-    "features": "updated: Queue reordering, new upload checks and optional indexer account limits."
+    "version": "0.1.1-alpha.20270102.1883",
+    "docsCommit": "ac41ba794f94fca5b4b1166031471d46facffc83",
+    "appSurface": "sha256:3a59ed978d827aa4b7684cbe6055ffb4311ac4bee51ab85cd1b5e35fc75fb629",
+    "reason": "The guides show Queue, History, Updates, release search and the five external download apps.",
+    "features": "updated: Queue controls, History, episode progress, blocked releases and external download apps."
   }
 }

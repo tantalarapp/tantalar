@@ -61,9 +61,10 @@ interface HourCounts { automatic: number; manual: number; test: number; link: nu
   /** Requests for new uploads, then the uploads that they gave, those that matched a title, and those that were downloaded. */
   feed: number; uploads: number; matched: number; grabbed: number }
 const noCounts = (): HourCounts => ({ automatic: 0, manual: 0, test: 0, link: 0, found: 0, empty: 0, failed: 0, feed: 0, uploads: 0, matched: 0, grabbed: 0 });
-/** "probe" is a connection test. "link" opens the page of a release for its download link. "feed" reads new uploads. */
-type Mode = "automatic" | "interactive" | "probe" | "link" | "feed";
-const REQUESTS = { automatic: "automatic", interactive: "manual", probe: "test", link: "link", feed: "feed" } as const;
+/** "probe" is a connection test. "link" opens the page of a release for its download link. "feed" reads new uploads.
+ *  "draft" tests changes that are not saved: the account is the same, but the answer says nothing about the saved settings. */
+type Mode = "automatic" | "interactive" | "probe" | "link" | "feed" | "draft";
+const REQUESTS = { automatic: "automatic", interactive: "manual", probe: "test", link: "link", feed: "feed", draft: "test" } as const;
 
 /** What the last read of new uploads gave. */
 export interface FeedState {
@@ -460,6 +461,7 @@ export class IndexerBudget {
       };
       let empty = false;
       const finish = async (contact: Contact, outcome: Outcome) => {
+        if (mode === "draft") return save();
         const at = Date.now();
         state.contact = { at, state: contact };
         if (contact === "ok" || contact === "limited") delete state.failed;
@@ -476,7 +478,7 @@ export class IndexerBudget {
       } catch (error) {
         // A search that a local limit stopped before its last page has no outcome yet.
         const contact = refused ? "limited" : contactOf(error);
-        if (sent && contact === "ok") {
+        if (sent && contact === "ok" && mode !== "draft") {
           state.contact = { at: Date.now(), state: contact };
           delete state.failed;
           await save().catch(() => undefined);

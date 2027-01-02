@@ -287,7 +287,14 @@
   justify-content: space-between;
   gap: 8px 16px;
   padding: 12px 20px;
-  border-top: 1px solid var(--tantalar-color-border, #2d3039);
+  border: 1px solid var(--tantalar-color-border, #2d3039);
+  border-radius: var(--tantalar-radius-md, 8px);
+  background: var(--tantalar-color-surface, #171920);
+}
+
+/* The facts under the server list end at the same edge as the list. */
+.tantalar-usenet-downloader {
+  width: 100%;
 }
 
 @media (min-width: 48rem) {
@@ -567,7 +574,7 @@
   overflow-wrap: anywhere;
   text-wrap: pretty;
 }
-.tantalar-pane-result:not([data-tone], [role]) { margin-block-end: calc(var(--mantine-spacing-xs, 10px) * -1); }
+.tantalar-pane-result:not([data-tone], [role]) { position: absolute; }
 /* An empty live region stays in the page, but takes no room beside the message. */
 .tantalar-pane-result > [role="status"]:empty { position: absolute; }
 .tantalar-pane-result:not([data-tone]):has(+ .tantalar-pane-result) { position: absolute; }

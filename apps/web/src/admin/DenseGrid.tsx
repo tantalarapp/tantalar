@@ -152,6 +152,7 @@ export interface DenseGridProps<T> {
   onQueryChange?: (query: ExplorerQuery) => void;
   /** Remote collections can restore search, filters and page on mount. */
   initialQuery?: ExplorerQuery;
+  defaultSort?: { id: string; desc: boolean };
   total?: number;
   /**
    * Continuous scrolling: `data` is a window of the result that starts at
@@ -281,6 +282,7 @@ export function DenseGrid<T>({
   filters = [],
   onQueryChange,
   initialQuery,
+  defaultSort,
   total,
   continuous,
   selection,
@@ -324,6 +326,7 @@ export function DenseGrid<T>({
     return () => { cancelled = true; };
   }, [userId, preferenceKey, controlledLayout]);
   const sorting = [...(layout.sorting ?? [])].filter(sort => columns.some(column => column.id === sort.id));
+  if (!sorting.length && defaultSort) sorting.push(defaultSort);
   const columnSizing = { ...(layout.columnWidths ?? {}) };
   const [globalFilter, setGlobalFilter] = useState(initialQuery?.search ?? "");
   const [columnFilters, setColumnFilters] = useState<{ id: string; value: string }[]>(() => Object.entries(initialQuery?.filters ?? {}).map(([id, value]) => ({ id, value })));
@@ -452,7 +455,7 @@ export function DenseGrid<T>({
 
   const moveColumn = (id: string, direction: -1 | 1) => {
     if (!onLayoutChange || !layout) return;
-    const order = [...(columnOrder.length ? columnOrder : columnIds)];
+    const order = columnOrder.length ? columnOrder.filter(key => columnIds.includes(key)) : [...columnIds];
     const current = order.indexOf(id);
     const target = current + direction;
     if (current < 0 || target < 0 || target >= order.length) return;

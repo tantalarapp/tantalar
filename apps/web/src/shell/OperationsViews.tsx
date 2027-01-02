@@ -60,6 +60,8 @@ import { type Backlog, BACKLOG_EFFECT, backlogSentence, canHaveLargeBacklog, FUT
 import { Disclosure } from "../components/Disclosure";
 import { IssuePanel } from "./IssuePanel";
 import { PaneFooter, SidePane } from "../components/SidePane";
+import { PaneResultLine, type PaneResult } from "../components/PaneResultLine";
+import { DownloadAppPanel } from "./DownloadAppPanel";
 import { AccountLimit } from "./AccountLimit";
 import { IndexerHelp } from "./IndexerHelp";
 import { IndexerActivityPane, IndexerPauses } from "./IndexerActivity";
@@ -115,6 +117,9 @@ interface IndexerForm {
   readonly siteFile: string;
   readonly siteValues: SiteFileValues;
 }
+
+/** The test result of settings that are not saved. A saved indexer has its own id. */
+const DRAFT = "draft";
 
 const PROTOCOL_LABELS: Readonly<Record<IndexerRecord["protocol"], string>> = {
   newznab: "Newznab (Usenet)",
@@ -202,6 +207,7 @@ export function IndexersPanel() {
   const [notice, setNotice] = useState<IndexerNotice | null>(null);
   const [testResult, setTestResult] = useState<{ id: string; editor: boolean; failure?: string; result?: Awaited<ReturnType<typeof api.testIndexer>> } | null>(null);
   const testAnswer = useRef<HTMLDivElement>(null);
+  const baseUrlInput = useRef<HTMLInputElement>(null);
   // The answer opens under the buttons, which can be below the edge of a short screen.
   useEffect(() => { if (testResult) testAnswer.current?.scrollIntoView?.({ block: "nearest" }); }, [testResult]);
   const testRevision = useRef(0);
@@ -368,6 +374,45 @@ export function IndexersPanel() {
     if (result.ok) setNotice({ tone: "success", message: `${indexer.name} is reachable.` });
   };
 
+  const runDraftTest = async () => {
+    if (busy || workingIndexer) return;
+    if (baseUrlInput.current && !baseUrlInput.current.reportValidity()) return;
+    const revision = ++testRevision.current;
+    const name = form.name.trim() || "The indexer";
+    setNotice(null);
+    setTestResult({ id: DRAFT, editor: true });
+    let result: Awaited<ReturnType<typeof api.testIndexer>> = { ok: false };
+    let failure: string | undefined;
+    try {
+      const answer = await api.testIndexerDraft({
+        ...(editing ? { id: editing.id } : {}),
+        protocol: form.protocol,
+        baseUrl: form.baseUrl.trim(),
+        ...(form.protocol === "site"
+          ? { siteValues: form.siteValues, ...(form.siteFile ? { siteFile: form.siteFile } : {}) }
+          : form.apiKey ? { apiKey: form.apiKey } : {}),
+      });
+      if (answer?.ok === true) result = answer;
+      else failure = indexerTestFailure(name, answer, true);
+    } catch (error) {
+      failure = indexerTestFailure(name, error, true);
+    }
+    // An edit, a save or a closed form makes this answer useless.
+    if (revision === testRevision.current) setTestResult({ id: DRAFT, editor: true, result, failure });
+  };
+  const draftTesting = testResult?.id === DRAFT && !testResult.result;
+  const connectionChanged = !editing || form.protocol !== editing.protocol || form.baseUrl.trim() !== editing.baseUrl
+    || form.apiKey.trim() !== "" || form.siteFile !== "" || JSON.stringify(form.siteValues) !== JSON.stringify(editing.site?.values ?? {});
+
+  const draftFeedback = () => {
+    const result = testResult?.id === DRAFT ? testResult.result : undefined;
+    const noKey = form.protocol !== "site" && !form.apiKey.trim() && !editing?.hasApiKey;
+    return <PaneResultLine result={draftTesting ? { tone: "pending", text: "Testing connection…" }
+      : !result ? null
+      : result.ok ? { tone: "success", text: `Connection successful. ${noKey ? "Searches also need an API key." : editing ? "Save your changes to use them." : "Save the indexer to use it."}` }
+      : { tone: "error", text: testResult?.failure ?? "" }} />;
+  };
+
   const testFeedback = (indexer: IndexerRecord, editor = false) => {
     const current = testResult?.id === indexer.id && testResult.editor === editor ? testResult : null;
     // Closing the editor discards the reply. The saved probe still uses the provider's request budget.
@@ -452,7 +497,7 @@ export function IndexersPanel() {
         closeLabel="Close indexer editor"
         title={editing ? `Edit ${editing.name}` : "Add indexer"}
       >
-        <form onChange={() => { if (testResult?.result) clearTest(); }} aria-label={editing ? "Edit indexer" : "Add indexer"} onSubmit={(event) => void submit(event)}>
+        <form onChange={() => { if (testResult) clearTest(); }} aria-label={editing ? "Edit indexer" : "Add indexer"} onSubmit={(event) => void submit(event)}>
           <Stack gap="sm">
             <NativeSelect
               label="Protocol"
@@ -464,7 +509,7 @@ export function IndexersPanel() {
             {form.protocol === "site" ? <SiteFileFields site={site} form={form} onForm={setForm} onFile={(file) => void chooseSiteFile(file)} reading={readingSite} error={siteError} /> : null}
             <TextInput label="Name" value={form.name} onChange={(event) => setForm({ ...form, name: event.currentTarget.value })} required />
             {form.protocol === "site" ? null : <>
-            <TextInput label="Base URL" type="url" value={form.baseUrl} onChange={(event) => setForm({ ...form, baseUrl: event.currentTarget.value })} required />
+            <TextInput ref={baseUrlInput} label="Base URL" type="url" value={form.baseUrl} onChange={(event) => setForm({ ...form, baseUrl: event.currentTarget.value })} required />
             <PasswordInput
               label="API key"
               description={editing && editing.hasApiKey ? "Leave blank to keep the saved key." : "Stored securely and never shown again."}
@@ -480,11 +525,10 @@ export function IndexersPanel() {
 
             <Disclosure key={`account-${editing?.id}-${openLimits}`} defaultOpen={openLimits} label="Account limits">
               <Stack gap="md">
-                <Text size="sm">Enter the limits that the indexer gives for your account. They count what you start yourself too. Tantalar sets no limit of its own, and it cannot see other apps that use the same account.</Text>
-                <AccountLimit name="Search" description="0 means that no limit is entered. At the limit, all searches of this indexer wait."
+                <AccountLimit name="Search" description="0 means no limit."
                   limit={form.maxSearchesPerWindow} seconds={form.windowSeconds}
                   onLimit={(maxSearchesPerWindow) => setForm({ ...form, maxSearchesPerWindow })} onSeconds={(windowSeconds) => setForm({ ...form, windowSeconds })} />
-                <AccountLimit name="Grab" description="A grab is a request to download one NZB or torrent file. The size of the download does not count. 0 means that no limit is entered. At the limit, automatic searches skip this indexer."
+                <AccountLimit name="Grab" description="0 means no limit."
                   limit={form.maxGrabsPerWindow} seconds={form.grabWindowSeconds} maxSeconds={31 * 86_400}
                   onLimit={(maxGrabsPerWindow) => setForm({ ...form, maxGrabsPerWindow })} onSeconds={(grabWindowSeconds) => setForm({ ...form, grabWindowSeconds })} />
                 {(["automaticPerHour", "automaticPerDay"] as const).map((key) => editing?.limits[key] ? (
@@ -543,20 +587,19 @@ export function IndexersPanel() {
 
             <PaneFooter justify="space-between">
               {editing ? testFeedback(indexers.find(item => item.id === editing.id) ?? editing, true) : null}
-              {editing ? (
-                <Group w="100%" justify="space-between" gap="xs">
-                  <Button
-                    variant="default"
-                    loading={workingIndexer === `test:${editing.id}`}
-                    disabled={busy || workingIndexer !== null}
-                    onClick={() => void runTest(editing, true)}
-                  >
-                    Test saved settings
-                  </Button>
-                  <Button color="red" variant="subtle" disabled={busy || workingIndexer !== null} onClick={() => setConfirmDelete(true)}>Remove</Button>
-                </Group>
-              ) : null}
-              <Group gap="xs" justify="flex-end" w="100%">
+              {draftFeedback()}
+              <Group justify="space-between" gap="xs" w={editing ? "100%" : undefined}>
+                <Button
+                  variant="default"
+                  loading={draftTesting || (editing !== null && workingIndexer === `test:${editing.id}`)}
+                  disabled={busy || workingIndexer !== null || readingSite || (form.protocol === "site" && !site)}
+                  onClick={() => void (editing && !connectionChanged ? runTest(editing, true) : runDraftTest())}
+                >
+                  Test connection
+                </Button>
+                {editing ? <Button color="red" variant="subtle" disabled={busy || workingIndexer !== null} onClick={() => setConfirmDelete(true)}>Remove</Button> : null}
+              </Group>
+              <Group gap="xs" justify="flex-end" ml="auto" w={editing ? "100%" : undefined}>
                 <Button variant="default" disabled={busy} onClick={closeEditor}>Cancel</Button>
                 <Button type="submit" loading={busy} disabled={workingIndexer !== null || readingSite || (form.protocol === "site" && !site)}>Save indexer</Button>
               </Group>
@@ -741,33 +784,19 @@ function ModuleNotice({ copy, checking, checkDisabled, refreshFailed, onCheck, d
   );
 }
 
-type PaneResult = { readonly tone: "pending" | "success" | "error"; readonly text: string };
-
 /** Ends a server message as a sentence, so more text can follow it. */
 function sentence(text: string) {
   const trimmed = text.trim() || "No reason was given.";
   return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
 }
 
-/**
- * The editor's test or save result. It sits in the pinned footer beside the
- * buttons, so it stays in view while the form scrolls. The status region stays
- * mounted, so screen readers announce progress and success. A failure is an alert.
- */
-function PaneResultLine({ result }: { readonly result: PaneResult | null }) {
-  const Icon = result?.tone === "success" ? IconCheckmarkCircle : result?.tone === "error" ? IconXmarkCircle : null;
-  const failed = result?.tone === "error";
-  return (
-    <div className="tantalar-pane-result" data-testid="usenet-pane-result" data-tone={result?.tone}>
-      {Icon ? <Icon className="tantalar-pane-result__icon" aria-hidden="true" /> : null}
-      <span role="status" aria-atomic="true">{failed ? null : result?.text}</span>
-      {failed ? <span role="alert">{result.text}</span> : null}
-    </div>
-  );
-}
+/** Where the password of a news server comes from, for its list column and filter. */
+const passwordState = (server: UsenetServerConfig) =>
+  !server.hasPassword ? "Missing" : server.passwordSource === "environment" ? "Environment variable" : "Saved";
 
 function UsenetSettingsPanel({ degraded = false }: { readonly degraded?: boolean }) {
   const query = useQuery({ queryKey: ["admin", "usenet-configuration"], queryFn: api.usenetConfiguration, retry: false });
+  const wide = useMediaQuery("(min-width: 48em)", false, { getInitialValueInEffect: false });
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("Primary");
@@ -787,6 +816,8 @@ function UsenetSettingsPanel({ degraded = false }: { readonly degraded?: boolean
   const [testing, setTesting] = useState(false);
   // The result of the last test or save, shown in the editor beside its buttons.
   const [paneResult, setPaneResult] = useState<PaneResult | null>(null);
+  // The test of a saved server, shown in its row. A refresh that changes the server gives it a new record, so the old result hides.
+  const [rowTest, setRowTest] = useState<{ readonly server: UsenetServerConfig; readonly result: PaneResult } | null>(null);
   // Each test or save takes a number. A reply for an older number is ignored,
   // so a field change, a close or a reopen never shows a stale result.
   const attempt = useRef(0);
@@ -853,29 +884,38 @@ function UsenetSettingsPanel({ degraded = false }: { readonly degraded?: boolean
       ...(removePassword ? { removePassword: true } : {}),
     };
   };
+  /** Sends one test. `done` gets the result, except when a later change made it stale. */
+  const sendTest = (next: UsenetServerWrite, connected: string, done: (result: PaneResult) => void) => {
+    const token = ++attempt.current;
+    void api.testUsenetServer(next)
+      .then((result): PaneResult => {
+        // Only an explicit ok:true is a success. ok:false, or a reply without it, is a failure.
+        const reply = (result ?? {}) as { ok?: unknown };
+        if (reply.ok !== true) throw reply.ok === false ? reply : new Error("unexpected reply");
+        return { tone: "success", text: connected };
+      })
+      .catch((error: unknown): PaneResult => ({ tone: "error", text: usenetTestFailure(error) }))
+      .then((result) => { if (token === attempt.current) done(result); });
+  };
+  const testSaved = (item: UsenetServerConfig) => {
+    const target = `${item.host}:${item.port}`;
+    setMessage(null);
+    setRowTest({ server: item, result: { tone: "pending", text: `Testing connection to ${target}…` } });
+    sendTest(withoutSecret(item), `Connected to ${target}.`, (result) => setRowTest({ server: item, result }));
+  };
   const test = (form: HTMLFormElement | null) => {
     if (form && !form.reportValidity()) {
       setPaneResult({ tone: "error", text: "Complete the required fields, then test again." });
       return;
     }
-    const token = ++attempt.current;
     const next = server();
     const target = `${next.host || "the server"}:${next.port}`;
     setTesting(true);
     setPaneResult({ tone: "pending", text: `Testing connection to ${target}…` });
-    void api.testUsenetServer(next)
-      .then((result) => {
-        // Only an explicit ok:true is a success. ok:false, or a reply without it, is a failure.
-        const reply = (result ?? {}) as { ok?: unknown };
-        if (reply.ok !== true) throw reply.ok === false ? reply : new Error("unexpected reply");
-        if (token === attempt.current) setPaneResult({ tone: "success", text: `Connected to ${target}. Save the server to use it.` });
-      })
-      .catch((error: unknown) => {
-        if (token === attempt.current) setPaneResult({ tone: "error", text: usenetTestFailure(error) });
-      })
-      .finally(() => {
-        if (token === attempt.current) setTesting(false);
-      });
+    sendTest(next, `Connected to ${target}. Save the server to use it.`, (result) => {
+      setPaneResult(result);
+      setTesting(false);
+    });
   };
   const save = () => {
     const token = ++attempt.current;
@@ -909,6 +949,7 @@ function UsenetSettingsPanel({ degraded = false }: { readonly degraded?: boolean
     attempt.current += 1;
     setTesting(false);
     setPaneResult(null);
+    setRowTest(null);
   }
   /** A field change makes the last test or save result stale. */
   const edit = <T,>(set: (value: T) => void) => (value: T) => {
@@ -922,13 +963,17 @@ function UsenetSettingsPanel({ degraded = false }: { readonly degraded?: boolean
       .then(() => {
         setMessage("Usenet server removed.");
         setConfirmRemove(null);
+        resetResult();
+        setShowForm(false);
+        setEditingId(null);
         void query.refetch();
       })
       .catch((error: Error) => setMessage(error.message, "error"))
       .finally(() => setBusy(false));
   };
 
-  const mismatch = Boolean(password && password !== confirmPassword);
+  // Hidden password fields must not block an environment variable.
+  const mismatch = Boolean(!useEnv && password && password !== confirmPassword);
   const editingServer = current.find((item) => item.id === editingId);
   const closeEditor = () => { if (!busy) { resetResult(); setShowForm(false); setEditingId(null); } };
   const limitations = query.data.limitations;
@@ -936,50 +981,55 @@ function UsenetSettingsPanel({ degraded = false }: { readonly degraded?: boolean
 
   return (
     <Stack gap="md" data-testid="usenet-settings">
-      <section className="tantalar-settings-panel" aria-labelledby="usenet-servers-heading">
-        <div className="tantalar-settings-panel__head">
-          <h2 id="usenet-servers-heading">News servers</h2>
-          <Group gap="sm">
+      <Stack component="section" gap="md" aria-label="News servers">
+        <Group justify="space-between" align="center">
+          <Group gap="md">
+            {current.length > 0 ? <Text size="sm" c="dimmed">{plural(current.length, "news server")}</Text> : null}
             <StatusIndicator tone={query.data.ready ? "success" : "warning"}>
               {query.data.ready ? "Ready" : "Needs setup"}
             </StatusIndicator>
-            {current.length > 0 ? <Button variant="default" size="compact-sm" disabled={busy || stale} onClick={() => openEditor()}>Add server</Button> : null}
           </Group>
-        </div>
+          {current.length > 0 ? <Button disabled={busy || stale} onClick={() => openEditor()}>Add server</Button> : null}
+        </Group>
         {stale ? (
           <div className="tantalar-usenet-stale" role="status">
             <Text size="sm">Could not refresh the server list. Editing is paused until it loads.</Text>
             <Button variant="default" size="compact-sm" loading={query.isFetching} onClick={() => void query.refetch()}>Retry</Button>
           </div>
         ) : null}
+        {roots.length === 0 ? (
+          <Text role="alert" size="sm">No download root is configured. Add a download root to the Usenet host configuration, then restart Tantalar.</Text>
+        ) : null}
         {current.length === 0 ? (
           <ProviderEmpty title="No news servers added" actionLabel="Add server" disabled={busy || stale} onAdd={() => openEditor()} testId="usenet-servers-empty" />
         ) : (
-          <ul className="tantalar-provider-rows" aria-label="News servers">
-            {current.map((item) => (
-              <li key={item.id} className="tantalar-provider-row">
-                <div className="tantalar-provider-row__copy">
-                  <Text fw={500}>{item.name}</Text>
-                  <Text size="sm" c="dimmed" style={{ fontVariantNumeric: "tabular-nums" }}>
-                    {item.host}:{item.port} · {item.connections} {item.connections === 1 ? "connection" : "connections"} · {item.hasPassword ? "Password saved" : "No password"}
-                  </Text>
-                </div>
-                <Group gap="xs" wrap="nowrap">
-                  <Button size="compact-sm" variant="default" disabled={busy || stale} aria-label={`Edit ${item.name}`} onClick={() => openEditor(item)}>Edit</Button>
-                  <Button size="compact-sm" variant="subtle" color="red" disabled={busy || stale} aria-label={`Remove ${item.name}`} onClick={() => setConfirmRemove(item.id)}>Remove</Button>
-                </Group>
-              </li>
-            ))}
-          </ul>
+          // The server sends the list in the order that downloads use. Search and sort change only this view.
+          <DenseGrid testId="usenet-servers-grid" ariaLabel="news servers" data={current} defaultView="list" rowKey={(item) => item.id} rowTestId={(item) => `usenet-server-${item.id}`}
+            rowDetail={(item) => rowTest?.server === item ? <PaneResultLine result={rowTest.result} /> : null}
+            filters={[{ id: "password", label: "Password", options: ["Saved", "Environment variable", "Missing"].map((value) => ({ value, label: value })) }]}
+            columns={[
+              { id: "name", header: "Name", accessorKey: "name", size: 240 },
+              { id: "address", header: "Address", accessorFn: (item) => `${item.host}:${item.port}`, size: 300, meta: { compact: true, fold: 1 } },
+              { id: "connections", header: "Connections", accessorKey: "connections", size: 120, meta: { dataType: "number", fold: 3 } },
+              { id: "priority", header: "Priority", accessorKey: "priority", size: 85, meta: { dataType: "number", fold: 4 } },
+              { id: "password", header: "Password", accessorFn: passwordState, size: 180, meta: { fold: 2 } },
+              { id: "actions", header: "Actions", enableHiding: false, size: 180, meta: { fold: 5 }, cell: ({ row }) => {
+                const item = row.original;
+                const testingRow = rowTest?.result.tone === "pending";
+                return (
+                  <Group gap="sm">
+                    <Button variant="default" size="compact-sm" mih={wide ? undefined : 40} aria-label={`Test ${item.name}`} loading={testingRow && rowTest.server === item}
+                      disabled={busy || stale || showForm || testingRow} onClick={() => testSaved(item)}>Test</Button>
+                    <Button variant="default" size="compact-sm" mih={wide ? undefined : 40} aria-label={`Edit ${item.name}`} disabled={busy || stale} onClick={() => openEditor(item)}>Edit</Button>
+                  </Group>
+                );
+              } },
+            ]}
+          />
         )}
-        {roots.length === 0 ? (
-          <div className="tantalar-settings-panel__body">
-            <Text role="alert" size="sm">No download root is configured. Add a download root to the Usenet host configuration, then restart Tantalar.</Text>
-          </div>
-        ) : null}
-      </section>
+      </Stack>
 
-      <section className="tantalar-settings-panel" aria-labelledby="usenet-downloader-heading">
+      <section className="tantalar-settings-panel tantalar-usenet-downloader" aria-labelledby="usenet-downloader-heading">
         <div className="tantalar-settings-panel__head">
           <h2 id="usenet-downloader-heading">Downloader</h2>
           <StatusIndicator tone={degraded ? "warning" : "success"}>{degraded ? "Health check missed" : "Running"}</StatusIndicator>
@@ -1060,8 +1110,11 @@ function UsenetSettingsPanel({ degraded = false }: { readonly degraded?: boolean
                   <Button variant="default" size="compact-sm" loading={query.isFetching} onClick={() => void query.refetch()}>Load again</Button>
                 </div>
               ) : null}
-              <Button variant="default" loading={testing} disabled={busy || mismatch || stale} onClick={(event) => test(event.currentTarget.form)}>Test connection</Button>
-              <Group gap="xs">
+              <Group gap="xs" justify="space-between" w={editingId ? "100%" : undefined}>
+                <Button variant="default" loading={testing} disabled={busy || mismatch || stale} onClick={(event) => test(event.currentTarget.form)}>Test connection</Button>
+                {editingId ? <Button color="red" variant="subtle" disabled={busy || stale} onClick={() => setConfirmRemove(editingId)}>Remove</Button> : null}
+              </Group>
+              <Group gap="xs" justify="flex-end" flex="1 0 auto">
                 <Button variant="default" disabled={busy} onClick={closeEditor}>Cancel</Button>
                 <Button type="submit" loading={busy} disabled={mismatch || stale}>Save server</Button>
               </Group>
@@ -1554,13 +1607,86 @@ function TorrentStatusPanel() {
   );
 }
 
-export function ModuleSetupPanel({ module, setupOnly = false }: { readonly module: keyof typeof MODULES; readonly setupOnly?: boolean }) {
-  const definition = MODULES[module];
+/** Check the source text without contacting a tracker, reading a file or starting a job. */
+function validJobSource(kind: "usenet" | "torrent", source: string) {
+  if (/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(source)) return source.endsWith(kind === "usenet" ? ".nzb" : ".torrent");
+  if (kind === "torrent" && source.startsWith("magnet:?")) {
+    return new URLSearchParams(source.slice(8)).getAll("xt").some(value => /^urn:btih:(?:[a-f0-9]{40}|[a-z2-7]{32})$/i.test(value));
+  }
+  if (!/^https?:\/\//i.test(source)) return false;
+  try {
+    return Boolean(new URL(source).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Add one download by its link. The client that is chosen for this kind takes it. */
+function AddDownloadForm({ module }: { readonly module: "usenet" | "torrent" }) {
   const [showAdd, setShowAdd] = useState(false);
+  const [sourceCheck, setSourceCheck] = useState<boolean | null>(null);
   const [title, setTitle] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
   const [message, setMessage, messageSeverity, messageRevision] = useActionFeedback();
   const [busy, setBusy] = useState(false);
+  return (
+    <Stack gap="sm" align="flex-start">
+      <Button variant="default" onClick={() => { setSourceCheck(null); setShowAdd((value) => !value); }}>
+        {showAdd ? "Cancel" : `Add ${module === "usenet" ? "Usenet" : "Torrent"} job`}
+      </Button>
+      {showAdd ? (
+        <Paper
+          component="form"
+          withBorder
+          p="md"
+          w="100%"
+          onChange={() => setSourceCheck(null)}
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            setSourceCheck(null);
+            setBusy(true);
+            setMessage(null);
+            void api.createDownload({ kind: module, title: title.trim(), sourceUrl: sourceUrl.trim() })
+              .then((result) => {
+                setMessage(result.created ? "Job added to Downloads." : "That job is already in Downloads.");
+                setTitle("");
+                setSourceUrl("");
+              })
+              .catch((error: Error) => setMessage(error.message, "error"))
+              .finally(() => setBusy(false));
+          }}
+        >
+          <Stack gap="sm">
+            <TextInput id={`native-${module}-title`} label="Title" value={title} onChange={(event) => setTitle(event.currentTarget.value)} required />
+            <TextInput
+              id={`native-${module}-source`}
+              label={module === "usenet" ? "NZB URL or server path" : "Magnet link, torrent URL or server path"}
+              value={sourceUrl}
+              onChange={(event) => setSourceUrl(event.currentTarget.value)}
+              required
+            />
+            <Text size="xs" c="dimmed">
+              Manual downloads are not automatically linked to a library title. To download for a specific title, search from Media or Managed titles.
+            </Text>
+            <Group gap="sm">
+              <Button type="submit" loading={busy}>Add to Downloads</Button>
+              <Button type="button" variant="default" disabled={busy || !sourceUrl.trim()} onClick={() => setSourceCheck(validJobSource(module, sourceUrl.trim()))}>Test source format</Button>
+            </Group>
+            {sourceCheck !== null ? <Text size="sm" role="status" c={sourceCheck ? undefined : "red"}>
+              {sourceCheck ? "The source format looks valid. No file was opened or downloaded."
+                : module === "usenet" ? "Enter an HTTP or HTTPS URL or an absolute .nzb path."
+                : "Enter a magnet link, an HTTP or HTTPS URL or an absolute .torrent path."}
+            </Text> : null}
+          </Stack>
+        </Paper>
+      ) : null}
+      <ActionNotice message={message} title="Downloads" severity={messageSeverity} revision={messageRevision} />
+    </Stack>
+  );
+}
+
+export function ModuleSetupPanel({ module, setupOnly = false }: { readonly module: keyof typeof MODULES; readonly setupOnly?: boolean }) {
+  const definition = MODULES[module];
   const [checking, setChecking] = useState(false);
   const queryClient = useQueryClient();
   const query = useQuery({
@@ -1655,50 +1781,7 @@ export function ModuleSetupPanel({ module, setupOnly = false }: { readonly modul
       {module === "usenet" && (processRunning || degraded) ? <UsenetSettingsPanel degraded={degraded} /> : null}
       {module === "torrent" && processRunning ? <TorrentStatusPanel /> : null}
       {module === "vpn" && processRunning ? <VpnStatusPanel /> : null}
-      {module !== "vpn" && processRunning && !setupOnly ? (
-        <Stack gap="sm" align="flex-start">
-          <Button variant="default" onClick={() => setShowAdd((value) => !value)}>
-            {showAdd ? "Cancel" : `Add ${module === "usenet" ? "Usenet" : "Torrent"} job`}
-          </Button>
-          {showAdd ? (
-            <Paper
-              component="form"
-              withBorder
-              p="md"
-              w="100%"
-              onSubmit={(event: FormEvent) => {
-                event.preventDefault();
-                setBusy(true);
-                setMessage(null);
-                void api.createDownload({ kind: module, title: title.trim(), sourceUrl: sourceUrl.trim() })
-                  .then((result) => {
-                    setMessage(result.created ? "Job added to Downloads." : "That job is already in Downloads.");
-                    setTitle("");
-                    setSourceUrl("");
-                  })
-                  .catch((error: Error) => setMessage(error.message, "error"))
-                  .finally(() => setBusy(false));
-              }}
-            >
-              <Stack gap="sm">
-                <TextInput id={`native-${module}-title`} label="Title" value={title} onChange={(event) => setTitle(event.currentTarget.value)} required />
-                <TextInput
-                  id={`native-${module}-source`}
-                  label={module === "usenet" ? "NZB URL or server path" : "Magnet link, torrent URL or server path"}
-                  value={sourceUrl}
-                  onChange={(event) => setSourceUrl(event.currentTarget.value)}
-                  required
-                />
-                <Text size="xs" c="dimmed">
-                  Manual downloads are not automatically linked to a library title. To download for a specific title, search from Media or Managed titles.
-                </Text>
-                <Button type="submit" loading={busy}>Add to Downloads</Button>
-              </Stack>
-            </Paper>
-          ) : null}
-          <ActionNotice message={message} title="Downloads" severity={messageSeverity} revision={messageRevision} />
-        </Stack>
-      ) : null}
+      {module !== "vpn" && processRunning && !setupOnly ? <AddDownloadForm module={module} /> : null}
     </Stack>
   );
 }
@@ -2630,7 +2713,7 @@ export function MetadataControl() {
 }
 
 export type AcquisitionSection = "indexers" | "usenet" | "torrent" | "vpn" | "downloads";
-export type DownloadTab = "queue" | "wanted" | "settings";
+export type DownloadTab = "queue" | "history" | "wanted" | "settings";
 
 export function AcquisitionControl({
   adminId,
@@ -2660,8 +2743,11 @@ export function AcquisitionControl({
   // Without a route callback the Downloads tabs keep their own state.
   const [localDownloadTab, setLocalDownloadTab] = useState<DownloadTab>("queue");
   const currentDownloadTab = onDownloadTabChange ? downloadTab : localDownloadTab;
-  // "Show in queue" fills the queue search with the release name, so a row on a later page shows too.
-  const [shownDownload, setShownDownload] = useState<{ title: string; revision: number } | null>(null);
+  // Opening an issue fills the search with the release name, so a row on a later page shows too.
+  const [shownDownload, setShownDownload] = useState<{ tab: DownloadTab; title: string; revision: number } | null>(null);
+  useEffect(() => {
+    setShownDownload(current => active === "downloads" && !downloadId && current?.tab === currentDownloadTab ? current : null);
+  }, [active, currentDownloadTab, downloadId]);
   const openDownloadTab = (next: DownloadTab) => {
     setLocalDownloadTab(next);
     onDownloadTabChange?.(next === "queue" ? undefined : next);
@@ -2704,27 +2790,30 @@ export function AcquisitionControl({
       <ErrorBoundary resetKey={active ?? ""} title="This acquisition section could not be displayed">
         {/* Setup tabs keep a form-width column. The page column stays the same for every tab, so the title and tabs never move. */}
         <Tabs.Panel value="indexers" pt="md" className="tantalar-acquisition-setup"><IndexersPanel /></Tabs.Panel>
-        <Tabs.Panel value="usenet" pt="md" className="tantalar-acquisition-setup"><ModuleSetupPanel module="usenet" /></Tabs.Panel>
-        <Tabs.Panel value="torrent" pt="md" className="tantalar-acquisition-setup"><ModuleSetupPanel module="torrent" /></Tabs.Panel>
+        <Tabs.Panel value="usenet" pt="md" className="tantalar-acquisition-setup"><DownloadAppPanel module="usenet" addForm={<AddDownloadForm module="usenet" />}><ModuleSetupPanel module="usenet" /></DownloadAppPanel></Tabs.Panel>
+        <Tabs.Panel value="torrent" pt="md" className="tantalar-acquisition-setup"><DownloadAppPanel module="torrent" addForm={<AddDownloadForm module="torrent" />}><ModuleSetupPanel module="torrent" /></DownloadAppPanel></Tabs.Panel>
         <Tabs.Panel value="vpn" pt="md" className="tantalar-acquisition-setup"><ModuleSetupPanel module="vpn" /></Tabs.Panel>
         <Tabs.Panel value="downloads" pt="md">
           <IssuePanel area="downloads" issue={issue} onShowDownload={(item) => {
-            setShownDownload((current) => ({ title: item.source, revision: (current?.revision ?? 0) + 1 }));
-            openDownloadTab("queue");
+            const tab = item.kind === "failed" ? "history" : "queue";
+            setShownDownload((current) => ({ tab, title: item.source, revision: (current?.revision ?? 0) + 1 }));
+            openDownloadTab(tab);
           }} />
           {/* Speed and usage history belong to the queue views, not to the limits form or to one download. */}
           {currentDownloadTab === "settings" || downloadId ? null : <DownloadUsage />}
           <Tabs keepMounted={false} value={currentDownloadTab}
             onChange={value => {
               setShownDownload(null);
-              openDownloadTab(value === "wanted" || value === "settings" ? value : "queue");
+              openDownloadTab(value === "history" || value === "wanted" || value === "settings" ? value : "queue");
             }}>
             <Tabs.List aria-label="Download operations">
               <Tabs.Tab value="queue">Queue</Tabs.Tab>
+              <Tabs.Tab value="history">History</Tabs.Tab>
               <Tabs.Tab value="wanted">Wanted</Tabs.Tab>
               <Tabs.Tab value="settings">Settings</Tabs.Tab>
             </Tabs.List>
-            <Tabs.Panel value="queue" pt="md"><QueueView key={downloadId ?? "all"} adminId={adminId} downloadId={downloadId} onDownloadClose={onDownloadClose} show={shownDownload} onSearchReleases={onSearchManagedReleases ? searchReleases : undefined} /></Tabs.Panel>
+            <Tabs.Panel value="queue" pt="md"><QueueView key={downloadId ?? "all"} adminId={adminId} downloadId={downloadId} onDownloadClose={onDownloadClose} show={!downloadId && shownDownload?.tab === currentDownloadTab ? shownDownload : null} onSearchReleases={onSearchManagedReleases ? searchReleases : undefined} /></Tabs.Panel>
+            <Tabs.Panel value="history" pt="md"><QueueView history adminId={adminId} show={!downloadId && shownDownload?.tab === currentDownloadTab ? shownDownload : null} onSearchReleases={onSearchManagedReleases ? searchReleases : undefined} /></Tabs.Panel>
             <Tabs.Panel value="wanted" pt="md"><WantedView adminId={adminId} onSearchReleases={searchReleases} /></Tabs.Panel>
             <Tabs.Panel value="settings" pt="md"><DownloadSettings onOpenSetup={openSection} /></Tabs.Panel>
           </Tabs>

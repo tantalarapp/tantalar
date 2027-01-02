@@ -367,9 +367,16 @@ export async function searchManagedReleases(
     ...("season" in context && context.season !== undefined ? { season: context.season } : {}),
     ...("episode" in context && context.episode !== undefined ? { episode: context.episode } : {}),
   })));
-  const allowedAgain = mode === "automatic" ? await decisions.allowedAgain(context.itemKey) : undefined;
-  const failedSources = new Set(allowedAgain ? await jobs?.failedSourceRefs(context.itemKey, versionId,
+  const allowedAgain = await decisions.allowedAgain(context.itemKey);
+  const blocks = await decisions.activeBlocks(context.itemKey);
+  const blacklistedGuids = blocks.map(block => block.guid);
+  const failedSources = new Set(mode === "automatic" ? await jobs?.failedSourceRefs(context.itemKey, versionId,
     sourceRef => allowedAgain.get(queueBlockKey(context.itemKey, sourceRef))) : []);
+  // A person blocked this release of this item, or allowed it again. It can have a name that only a typed search accepts,
+  // so the release search shows it whatever its name is. The automatic search still needs the name.
+  const decided = new Set(mode === "interactive" ? [...blacklistedGuids, ...allowedAgain.keys()] : []);
+  const isDecided = ({ guid, downloadUrl }: IndexedRelease) => decided.size > 0
+    && (decided.has(guid) || decided.has(queueBlockKey(context.itemKey, releaseSourceRef(downloadUrl))));
   // An explicit interactive search can use a localized title or a full release name.
   const manualOverride = mode === "interactive" && Boolean(query?.trim());
   let failedBefore = 0;
@@ -401,8 +408,9 @@ export async function searchManagedReleases(
       try {
         const validated = validateIndexedRelease(release);
         if (provider?.pluginId === CONFIGURED_INDEXERS) answeredIndexers.add(validated.indexerId);
-        if (!manualOverride && !matchesTitle(validated.title)) continue;
-        if (!manualOverride && "seriesNames" in context && context.season !== undefined && context.episode !== undefined) {
+        const named = manualOverride || matchesTitle(validated.title);
+        if (!named && !isDecided(validated)) continue;
+        if (named && !manualOverride && "seriesNames" in context && context.season !== undefined && context.episode !== undefined) {
           if (mode === "interactive"
             && !matchesEpisode(validated.title, context.seriesNames, context.seriesYear, context.season, context.episode, context.seriesOrigin)) {
             foreignCountryGuids.add(validated.guid);
@@ -422,8 +430,6 @@ export async function searchManagedReleases(
   if (deferred && mode === "interactive") {
     failures.push(...deferredBy.map(indexerId => ({ indexerId, reason: "rate_limited", message: "Tantalar could not finish this search. Check Indexers for the cause of each pause. Search again later" })));
   }
-  const blocks = await decisions.activeBlocks(context.itemKey);
-  const blacklistedGuids = blocks.map(block => block.guid);
   const siblingSourceRefs = await jobs?.siblingSourceRefs(context.itemKey, versionId);
   const rawCompared = compareReleases({ itemKey: context.itemKey, candidates, profile: context.profile, blacklistedGuids, siblingSourceRefs });
   // Interactive search keeps foreign-country releases visible for manual inspection,

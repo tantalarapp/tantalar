@@ -32,7 +32,7 @@ import {
 import type { Db } from "@tantalar/db";
 import { MAX_SITE_FILE_LENGTH, siteValues, type SiteSummary, type SiteValues } from "dev.tantalar.plugin.indexer-torznab-newznab/site-settings";
 import { runSiteJob, type SiteRunner, type SiteSearchResult } from "dev.tantalar.plugin.indexer-torznab-newznab/site-runner";
-import { buildQueryUrl, parseCaps, parseResults, providerCategories, splitSignIn, usedUpLimits } from "dev.tantalar.plugin.indexer-torznab-newznab/wire";
+import { apiAddress, buildQueryUrl, parseCaps, parseResults, providerCategories, splitSignIn, usedUpLimits } from "dev.tantalar.plugin.indexer-torznab-newznab/wire";
 
 const OWNER = "dev.tantalar.core.indexers";
 /** The provider that searches all configured indexers. */
@@ -194,6 +194,18 @@ export interface GrabRequest {
   readonly url: string;
 }
 
+/** Connection settings of the form, before they are saved. */
+export interface DraftIndexerInput extends Pick<AddIndexerInput, "protocol" | "baseUrl" | "apiKey" | "siteFile" | "siteValues"> {
+  /** The saved indexer that the form changes. Its key and site file are used when the form has none. */
+  readonly id?: string;
+}
+
+type ProbeHooks = { beforeRequest(): Promise<void>; limited(retryAfter?: string): Promise<void> };
+/** Runs the requests of a connection test, with or without the request limits of a saved indexer. */
+type ProbeRun = <T>(work: (hooks: ProbeHooks) => Promise<T>) => Promise<T>;
+/** For an account that no saved indexer uses. */
+const unmetered: ProbeRun = work => work({ beforeRequest: async () => undefined, limited: async () => undefined });
+
 export interface TestOutcome {
   readonly ok: boolean;
   readonly code?: "auth_failed" | "unavailable" | "parse_error" | "invalid_query";
@@ -205,7 +217,7 @@ export interface TestOutcome {
 }
 
 function redactUrl(url: string): string {
-  return splitSignIn(url).url.replace(/([?&])apikey=[^&]*/i, "$1apikey=[REDACTED]");
+  return splitSignIn(url).url.replace(/([?&])apikey=[^&]*/gi, "$1apikey=[REDACTED]");
 }
 
 const DAY_MS = 86_400_000;
@@ -716,18 +728,67 @@ export class IndexerSettingsService {
    */
   async test(id: string): Promise<TestOutcome> {
     const rec = await this.#getRaw(id);
-    if (rec.site) return this.#testSite(rec, rec.site);
+    if (rec.site) return this.#testSite(rec, rec.site, work => this.#budget.run(rec, "probe", "", work));
     IndexerSettingsService.validateBaseUrl(rec.baseUrl);
-    const base = new URL(rec.baseUrl);
-    base.pathname = base.pathname.replace(/\/$/, "") + "/api";
+    const { caps, ...outcome } = await this.#probe(rec, work => this.#budget.run(rec, "probe", "", work));
+    if (!caps) return outcome;
+    // The answer can take seconds. Keep a change or a removal that came in that time.
+    const stored = await this.#store.get(OWNER, id);
+    const current = stored ? this.#parse(stored.doc) : null;
+    if (!current || current.baseUrl !== rec.baseUrl || current.apiKey !== rec.apiKey || current.protocol !== rec.protocol) {
+      return { ok: false, code: "unavailable", detail: "This indexer changed or was removed during the test. Test it again.", probedUrl: outcome.probedUrl };
+    }
+    await this.#put({ ...current, capabilities: { ...caps, testedAt: new Date().toISOString() } });
+    return outcome;
+  }
+
+  /**
+   * Test the settings of an open form. Nothing of the form is saved. Only the request limits of a saved
+   * indexer with the same account are kept, so that a test cannot go around a pause.
+   */
+  async testDraft(input: DraftIndexerInput): Promise<TestOutcome> {
+    this.validate({ name: "draft", protocol: input.protocol, baseUrl: input.baseUrl });
+    const rec = input.id === undefined ? undefined : await this.#getRaw(input.id);
+    if (rec && (input.protocol === "site") !== (rec.protocol === "site")) {
+      throw new IndexerSettingsError("A site file and an indexer API cannot replace each other. Add a new indexer.", 400);
+    }
+    // The form shows the saved address without its sign-in.
+    const unchanged = rec && [rec.baseUrl, withoutSignIn(rec.baseUrl)].includes(savedAddress(input));
+    if (!unchanged) IndexerSettingsService.#refuseSignIn(input.baseUrl);
+    const baseUrl = unchanged ? rec.baseUrl : savedAddress(input);
+    const sameOrigin = rec !== undefined && new URL(rec.baseUrl).origin === new URL(baseUrl).origin;
+    const typed = input.protocol !== "site" && input.apiKey?.trim() ? input.apiKey : "";
+    // A saved key goes only to the server that it was saved for.
+    if (rec?.apiKey && !typed && !sameOrigin) throw new IndexerSettingsError("Enter the API key to test a different server.", 400);
+    const apiKey = typed || (rec?.apiKey ?? "");
+    const opened = input.protocol !== "site" ? undefined
+      : rec?.site && input.siteFile === undefined ? rec.site : await openSiteFile(input.siteFile);
+
+    const address = (from: Pick<IndexerSettingsRecord, "protocol" | "baseUrl">) => from.protocol === "site" ? from.baseUrl : withoutSignIn(apiAddress(from.baseUrl).href);
+    const wanted = address({ protocol: input.protocol, baseUrl });
+    const account = rec && sameOrigin && rec.apiKey === apiKey ? rec
+      : (await this.#listRaw()).find(saved => saved.apiKey === apiKey && (saved.protocol === "site") === (input.protocol === "site") && address(saved) === wanted);
+    const run: ProbeRun = account ? work => this.#budget.run(account, "draft", "", work) : unmetered;
+    if (!opened) {
+      const { caps: _caps, ...outcome } = await this.#probe({ baseUrl, apiKey }, run);
+      return outcome;
+    }
+    const site = { source: opened.source, summary: opened.summary, values: siteValues(opened.summary.settings, input.siteValues ?? rec?.site?.values ?? {}) };
+    return this.#testSite({ id: account?.id ?? `draft:${wanted}`, baseUrl, site }, site, run);
+  }
+
+  async #probe({ baseUrl, apiKey }: Pick<IndexerSettingsRecord, "baseUrl" | "apiKey">, run: ProbeRun): Promise<TestOutcome & { caps?: ReturnType<typeof parseCaps> }> {
+    const base = apiAddress(baseUrl);
     base.searchParams.set("t", "caps");
-    base.searchParams.set("apikey", rec.apiKey);
+    base.searchParams.set("apikey", apiKey);
     const url = base.toString();
     try {
-      const caps = await this.#budget.run(rec, "probe", "", async hooks => {
+      const caps = await run(async hooks => {
         const res = await this.#request(url, hooks).catch((error: unknown) => {
           throw error instanceof IndexerError ? error : new Unreachable(`The indexer ${connectionProblem(error)}.`);
         });
+        // The page of a missing address can contain any text, also about a sign-in.
+        if (res.status === 404) throw new IndexerError("unavailable", "provider returned HTTP 404");
         if (res.status === 401 || res.status === 403 || /invalid api key|authentication/i.test(res.body)) {
           throw new IndexerError("auth_failed", "provider rejected the configured api key");
         }
@@ -740,14 +801,7 @@ export class IndexerSettingsService {
           throw error;
         }
       });
-      // The answer can take seconds. Keep a change or a removal that came in that time.
-      const stored = await this.#store.get(OWNER, id);
-      const current = stored ? this.#parse(stored.doc) : null;
-      if (!current || current.baseUrl !== rec.baseUrl || current.apiKey !== rec.apiKey || current.protocol !== rec.protocol) {
-        return { ok: false, code: "unavailable", detail: "This indexer changed or was removed during the test. Test it again.", probedUrl: redactUrl(url) };
-      }
-      await this.#put({ ...current, capabilities: { ...caps, testedAt: new Date().toISOString() } });
-      return { ok: true, detail: "caps fetched", categoryCount: caps.categories.length, searchModes: caps.searchModes, probedUrl: redactUrl(url) };
+      return { ok: true, detail: "caps fetched", categoryCount: caps.categories.length, searchModes: caps.searchModes, probedUrl: redactUrl(url), caps };
     } catch (err) {
       const provider = err instanceof IndexerError ? err : null;
       return {
@@ -760,12 +814,12 @@ export class IndexerSettingsService {
   }
 
   /** Ask the site for its newest releases, or for a common word when it lists nothing without a search. */
-  async #testSite(rec: IndexerSettingsRecord, site: SiteRecord): Promise<TestOutcome> {
+  async #testSite(rec: Pick<IndexerSettingsRecord, "id" | "baseUrl" | "site">, site: SiteRecord, run: ProbeRun): Promise<TestOutcome> {
     const probedUrl = rec.baseUrl;
     try {
       let releases = 0;
       for (const query of ["", "the"]) {
-        const result = await this.#budget.run(rec, "probe", "", hooks => this.#askSite(rec, () => this.#runSite({ kind: "search", source: site.source, baseUrl: rec.baseUrl, values: site.values, query: { query, categories: [] } }, undefined, hooks))) as SiteSearchResult;
+        const result = await run(hooks => this.#askSite(rec, () => this.#runSite({ kind: "search", source: site.source, baseUrl: rec.baseUrl, values: site.values, query: { query, categories: [] } }, undefined, hooks))) as SiteSearchResult;
         releases = result.releases.length;
         if (releases > 0) break;
       }
@@ -779,7 +833,7 @@ export class IndexerSettingsService {
   }
 
   /** One request at a time for each site, with the delay that its file asks for. */
-  async #askSite<T>(rec: IndexerSettingsRecord, ask: () => Promise<T>): Promise<T> {
+  async #askSite<T>(rec: Pick<IndexerSettingsRecord, "id" | "site">, ask: () => Promise<T>): Promise<T> {
     const delay = (rec.site?.summary.requestDelay ?? 0) * 1_000;
     const before = this.#siteTurns.get(rec.id) ?? Promise.resolve();
     const answer = before.then(ask);

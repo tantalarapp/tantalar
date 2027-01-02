@@ -1,3 +1,4 @@
+import { formatCalendarDate } from "../src/date";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -209,6 +210,19 @@ describe("Media title page", () => {
     await waitFor(() => expect(api.versions).toHaveBeenCalled());
     expect(screen.queryByRole("button", { name: /^Versions/ })).toBeNull();
     expect(screen.queryByText("HDR")).toBeNull();
+  });
+
+  it("pairs the original air date with duration and omits unavailable facts", async () => {
+    const dates = ["2026-03-01", "2026-03-02", "2026-02-31", undefined];
+    vi.mocked(api.seriesEpisodes).mockResolvedValue({ items: dates.map((airDate, i) => {
+      const item = EPISODE(i + 1);
+      return { ...item, seasonNumber: 1, episode: { ...item.episode!, airDate, runtimeMinutes: i % 2 ? undefined : 24 } };
+    }) });
+    render(ui(<MediaTitlePage fileId="ep1" onWatch={() => {}} onBack={() => {}} />));
+    const episodes = await screen.findByRole("region", { name: "Episodes" });
+    expect([...episodes.querySelectorAll(".tantalar-media-episode__meta")].map(node => node.textContent)).toEqual([
+      `24 min · ${formatCalendarDate("2026-03-01")}`, formatCalendarDate("2026-03-02"), "24 min",
+    ]);
   });
 
   it("lists sibling episodes and plays the selected one", async () => {

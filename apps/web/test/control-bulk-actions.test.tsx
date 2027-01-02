@@ -71,16 +71,15 @@ describe("bulk action text", () => {
 describe("Queue multi-select", () => {
   it("keeps removed downloads read-only even when their last state was downloading or paused", async () => {
     const history = { removed: true, status: "removed" };
-    const active = job("live", "Live download", "downloading");
+    const active = job("retryable", "Retry download", "failed");
     routes.push(p => p.startsWith("/api/v1/queue?") ? { status: 200, body: { jobs: p.includes("includeHistory=1")
       ? [active, job("gone", "The Odyssey", "downloading", history), job("old", "Old download", "paused", history)]
       : [active] } } : undefined);
-    render(withProviders(<QueueView adminId={null} />));
-    fireEvent.click(await screen.findByLabelText("Show download history"));
+    render(withProviders(<QueueView adminId={null} history />));
     await screen.findByText("The Odyssey");
     expect(screen.queryByTestId("pause-gone")).toBeNull();
     expect(screen.queryByTestId("resume-old")).toBeNull();
-    expect(screen.getByTestId("pause-live")).toBeTruthy();
+    expect(screen.getByTestId("retry-retryable")).toBeTruthy();
     for (const name of ["Select The Odyssey", "Select Old download"]) {
       expect((screen.getByRole("checkbox", { name }) as HTMLInputElement).disabled).toBe(true);
     }

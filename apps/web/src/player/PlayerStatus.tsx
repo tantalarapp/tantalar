@@ -3,8 +3,6 @@
 export interface PlaybackFailure {
   /** What happened and what the viewer can do. */
   message: string;
-  /** The technical cause, for a report. */
-  detail?: string;
 }
 
 export function PlayerWaiting({ label, slow, diskHint, loadHint, onRetry, announce }: {
@@ -28,12 +26,11 @@ export function PlayerWaiting({ label, slow, diskHint, loadHint, onRetry, announ
   </div>;
 }
 
-export function PlayerFailure({ title, message, detail, onRetry }: PlaybackFailure & { title: string; onRetry: () => void }) {
+export function PlayerFailure({ title, message, onRetry }: PlaybackFailure & { title: string; onRetry: () => void }) {
   return <div className="tantalar-player__notice" data-failed="true">
     <div role="alert">
       <p className="tantalar-player__notice-title">{title}</p>
       <p className="tantalar-player__notice-text">{message}</p>
-      {detail ? <p className="tantalar-player__notice-detail">{detail}</p> : null}
     </div>
     <button type="button" className="tantalar-player__action" onClick={onRetry}>Try again</button>
   </div>;

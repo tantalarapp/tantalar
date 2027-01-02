@@ -138,6 +138,7 @@ a.tantalar-media-card__open { text-decoration: none; }
 /* The heading takes focus after navigation so screen readers announce it; it is not a control. */
 .tantalar-title .tantalar-title__name:is(:focus, :focus-visible) { outline: none; }
 .tantalar-title__episode { margin: 0; overflow-wrap: anywhere; font-size: calc(var(--tantalar-font-size-base, 15px) * 17 / 15); font-weight: 500; opacity: 0.9; }
+.tantalar-title__meta:empty { display: none; }
 .tantalar-title__meta { margin: 0; font-size: calc(var(--tantalar-font-size-base, 15px) * 14 / 15); color: color-mix(in srgb, currentColor 85%, transparent); }
 .tantalar-title__actions { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--title-u) * 3); margin-top: calc(var(--title-u) * 3); }
 .tantalar-title__actions > .mantine-Button-root { min-width: 9rem; }

@@ -868,6 +868,8 @@ export interface ManagedRelease {
   readonly reasons: ReadonlyArray<{ readonly code: string; readonly message: string }>;
   /** A person blocked this release for this title. The id undoes it. */
   readonly blocked?: { readonly id: string; readonly reason: string; readonly since: string };
+  /** Tantalar downloaded this link for the title before, and that download ended. */
+  readonly previousAttempt?: { readonly at: string; readonly outcome?: "failed" | "imported"; readonly reason?: string };
   readonly rank: number | null;
 }
 
@@ -933,6 +935,10 @@ export type ManagedFile = ManagedMediaDetail["files"][number];
 
 /** One episode of a series and the files that hold it. */
 export type EpisodeWithFiles = EpisodePresentation & {
+  readonly transfer?: {
+    readonly stage: "queued" | "downloading" | "paused" | "space" | "processing" | "awaiting_import" | DownloadActivity["phase"] | ImportProgress["phase"];
+    readonly percent?: number;
+  };
   /** `missing`: it aired and has no file. `none`: no file, and nobody knows that one is missing. */
   readonly fileStatus: "available" | "missing" | "upcoming" | "none";
   readonly files: readonly ManagedFile[];
@@ -1382,6 +1388,8 @@ export interface DiagnosticsReport {
     downloadClientMounted: boolean;
     torrentEngineMounted: boolean;
     usenetEngineMounted: boolean;
+    /** The app that takes new downloads in place of the built-in downloader. Older servers omit it. */
+    downloadApps?: Record<"usenet" | "torrent", { name: string; running: boolean } | null>;
     vpnMounted: boolean;
   };
   readonly recentIncidents: ReadonlyArray<{ id: string; type: string; occurredAt: string; subject: string | null; message?: string; route?: string }>;
@@ -1682,6 +1690,31 @@ interface UiPreferences { preferences: Record<string, unknown>; lists?: Record<s
  * A read after a save must see the save, so a save removes the read from before it, and one that started during it.
  */
 const preferenceReads = new Map<string, Promise<UiPreferences>>();
+
+export type DownloadAppId = "sabnzbd" | "nzbget" | "qbittorrent" | "transmission" | "deluge";
+/** A download app. The server never sends the key or the password. */
+export interface DownloadApp {
+  readonly app: DownloadAppId;
+  readonly name: string;
+  readonly kind: "usenet" | "torrent";
+  /** "user": the user name and the password can both stay empty when the app lets Tantalar in without a sign-in. */
+  readonly signIn: "key" | "user" | "password";
+  readonly connected: boolean;
+  /** "file": tantalar.yaml sets this connection. */
+  readonly source: "control" | "file" | null;
+  readonly baseUrl: string;
+  readonly username: string;
+  readonly hasSecret: boolean;
+  readonly folder: string;
+  readonly running: boolean;
+  readonly builtInRunning: boolean;
+  /** New downloads go to the app. */
+  readonly inUse: boolean;
+  /** Its downloads that are still in the queue. */
+  readonly downloads: number;
+}
+/** An empty secret keeps the saved one. An empty folder uses the one that the app reports. */
+export interface DownloadAppDraft { readonly baseUrl: string; readonly username?: string; readonly secret?: string; readonly folder?: string }
 
 export const api = {
   filePreview: (input: FilePreviewInput) => request<FileMaintenancePreview>("/api/v1/jobs/file-preview", { method: "POST", body: JSON.stringify(input), timeoutMs: 120000 }),
@@ -2059,6 +2092,12 @@ export const api = {
       // A site file can need two searches of its site, and one search can need more than one page.
       { method: "POST", timeoutMs: 70_000 },
     ),
+  /** Tests the settings of an open form. Nothing of the form is saved. */
+  testIndexerDraft: (input: Pick<IndexerWriteInput, "protocol" | "baseUrl" | "apiKey" | "siteFile" | "siteValues"> & { readonly id?: string }) =>
+    request<{ ok: boolean; code?: string; detail?: string; categoryCount?: number; searchModes?: readonly string[]; probedUrl?: string }>(
+      "/api/v1/indexers/test",
+      { method: "POST", body: JSON.stringify(input), timeoutMs: 70_000 },
+    ),
   setIndexerEnabled: (id: string, enabled: boolean) =>
     request<{ indexer: IndexerRecord }>(`/api/v1/indexers/${encodeURIComponent(id)}/enabled`, {
       method: "PUT",
@@ -2218,6 +2257,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ server }),
     }),
+  downloadApps: () => request<{ apps: DownloadApp[] }>("/api/v1/downloads/apps", { cache: "no-store" }),
+  downloadAppStatus: (app: DownloadAppId) =>
+    request<{ ok: boolean; version?: string; error?: string }>(`/api/v1/downloads/apps/${app}/status`, { cache: "no-store" }),
+  testDownloadApp: (app: DownloadAppId, draft: DownloadAppDraft) =>
+    request<{ ok: true; version: string; folder: string }>(`/api/v1/downloads/apps/${app}/test`, { method: "POST", body: JSON.stringify(draft), timeoutMs: 45_000 }),
+  /** `use` also sends new downloads to the app. */
+  saveDownloadApp: (app: DownloadAppId, draft: DownloadAppDraft, use: boolean) =>
+    request<{ apps: DownloadApp[]; version: string; folder: string }>(`/api/v1/downloads/apps/${app}`, { method: "PUT", body: JSON.stringify({ ...draft, use }), timeoutMs: 70_000 }),
+  chooseDownloadClient: (app: DownloadAppId, client: "app" | "built-in") =>
+    request<{ apps: DownloadApp[] }>(`/api/v1/downloads/apps/${app}/client`, { method: "PUT", body: JSON.stringify({ client }) }),
+  disconnectDownloadApp: (app: DownloadAppId) =>
+    request<{ apps: DownloadApp[] }>(`/api/v1/downloads/apps/${app}`, { method: "DELETE" }),
   torrentStatus: () => request<TorrentRuntimeStatus>("/api/v1/acquisition/torrent"),
   configureTorrent: (
     config: readonly string[] | { readonly downloadRoots?: readonly string[]; readonly internetDownloadsEnabled?: boolean },
@@ -2247,9 +2298,9 @@ export const api = {
   /** `failed` counts failed downloads still in the queue, `spaceWait` queued downloads that wait for free space. Older servers omit both. */
   activeDownloads: () => request<{ jobs: ActiveDownload[]; total: number; failed?: number; spaceWait?: number; issues?: OpenIssue[]; imports?: { jobs: ActiveImport[]; total: number; failed: number } }>("/api/v1/queue/active"),
   /** `jobId` returns only that download. */
-  queue: (includeHistory = false, query?: import("./admin/DenseGrid").ExplorerQuery, jobId?: string) =>
+  queue: (includeHistory = false, query?: import("./admin/DenseGrid").ExplorerQuery, jobId?: string, view?: "live" | "history") =>
     request<{ jobs: ReadonlyArray<DownloadJob>; total?: number; facets?: Record<string, string[]> }>(
-      `/api/v1/queue?includeHistory=${includeHistory ? "1" : "0"}${query ? `&${explorerParams(query)}` : ""}${jobId ? `&${new URLSearchParams({ jobId })}` : ""}`,
+      `/api/v1/queue?includeHistory=${includeHistory ? "1" : "0"}${view ? `&view=${view}` : ""}${query ? `&${explorerParams(query)}` : ""}${jobId ? `&${new URLSearchParams({ jobId })}` : ""}`,
     ),
   /** Monitored series with many missing episodes that aired, largest first. */
   seriesBacklogs: () => request<{ series: ReadonlyArray<SeriesBacklog> }>("/api/v1/acquisition/backlog"),
@@ -2334,6 +2385,10 @@ export const api = {
     }),
   deleteWebhook: (id: string) =>
     request<{ deleted: boolean }>(`/api/v1/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testWebhookDraft: (url: string, secretEnvVar: string) =>
+    request<{ ok: boolean; status: number }>("/api/v1/webhooks/test", {
+      method: "POST", body: JSON.stringify({ url, secretEnvVar, eventTypes: [] }),
+    }),
   testWebhook: (id: string) =>
     request<{ ok: boolean; status?: number; code?: string; detail?: string }>(
       `/api/v1/webhooks/${encodeURIComponent(id)}/test`,

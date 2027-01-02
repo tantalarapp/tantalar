@@ -188,7 +188,7 @@ describe("QueueView", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Keep downloaded files" }));
     await waitFor(() => expect(actionPayload).toContain("remove"));
     expect(actionPayload).toContain('"deleteDataFiles":false');
-    await waitFor(() => expect(screen.getByText(/kept/).closest("article")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Removed. Files kept.").closest("article")).toBeTruthy());
   });
 
   it("separates cancel from destructive data deletion", async () => {
@@ -198,7 +198,7 @@ describe("QueueView", () => {
       (p, init) => {
         if (!p.endsWith("/actions")) return undefined;
         actionPayload = String(init?.body ?? "");
-        return { status: 200, body: { removed: true, dataFilesDeleted: true, note: "Downloaded files were deleted." } };
+        return { status: 200, body: { removed: true, dataFilesDeleted: "unknown", note: "File deletion was not independently verified." } };
       },
     );
     render(withProviders(<QueueView adminId={null} />));
@@ -209,6 +209,7 @@ describe("QueueView", () => {
     fireEvent.click(screen.getByTestId("remove-job-1"));
     fireEvent.click(await screen.findByRole("button", { name: "Delete downloaded files" }));
     await waitFor(() => expect(actionPayload).toContain('"deleteDataFiles":true'));
+    expect(await screen.findByText("Removed. File deletion unconfirmed.")).toBeTruthy();
   });
 
   it("blocks the release only when the admin ticks the box, and names the state they saw", async () => {

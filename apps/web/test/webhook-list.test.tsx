@@ -53,6 +53,22 @@ const button = (name: string) => screen.getByRole("button", { name });
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
 describe("webhook list", () => {
+  it("tests a draft without saving it and clears the result on edit", async () => {
+    open();
+    await screen.findByText("No webhooks.");
+    fireEvent.click(button("New webhook"));
+    type("Destination URL", "https://receiver.example.test/hook");
+    type("Signing secret variable name", "HOOK_SECRET");
+    fireEvent.click(button("Test delivery"));
+    await screen.findByText("receiver.example.test accepted the test.");
+    expect(sent).toEqual([{ method: "POST", path: "/api/v1/webhooks/test", body: { url: "https://receiver.example.test/hook", secretEnvVar: "HOOK_SECRET", eventTypes: [] } }]);
+    type("Signing secret variable name", "OTHER_SECRET");
+    expect(screen.queryByText("receiver.example.test accepted the test.")).toBeNull();
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ok: false, status: 0 }));
+    fireEvent.click(button("Test delivery"));
+    await screen.findByText(/Tests before saving can reach public addresses only/);
+  });
+
   const row = async (id: string) => (await screen.findByText(`https://${id}.example.test/hook`)).closest("li")!.textContent!;
 
   it("says that the signing variable is missing when the server does not have it", async () => {

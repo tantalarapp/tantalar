@@ -6,6 +6,7 @@
  * transport seam. Credentials NEVER appear in parsed output or errors.
  *
  * Supported surface (the common real-world subset):
+ * A base address can be the root or end in /api. Both give the same requests.
  *  - /api?t=caps → categories + search modes
  *  - /api?t=search|tvsearch|movie&query/season/ep + apikey → results RSS
  */
@@ -258,6 +259,21 @@ export function splitSignIn(address: string): { url: string; headers: Record<str
   return { url: url.toString(), headers: { authorization: `Basic ${signIn}` } };
 }
 
+/** The API address of an indexer. People enter the root of the site or its API page, so "/api" is added only when it is missing. */
+export function apiAddress(baseUrl: string): URL {
+  let base: URL;
+  try {
+    base = new URL(baseUrl);
+  } catch {
+    throw new IndexerError("invalid_query", "invalid indexer baseUrl");
+  }
+  let end = base.pathname.length;
+  while (base.pathname[end - 1] === "/") end--;
+  const path = base.pathname.slice(0, end);
+  base.pathname = /\/api$/i.test(path) ? path : `${path}/api`;
+  return base;
+}
+
 /** Build a provider query URL. The apikey is appended but never logged. */
 export function buildQueryUrl(opts: {
   readonly baseUrl: string;
@@ -270,13 +286,7 @@ export function buildQueryUrl(opts: {
   readonly season?: number;
   readonly episode?: number;
 }): string {
-  let base: URL;
-  try {
-    base = new URL(opts.baseUrl);
-  } catch {
-    throw new IndexerError("invalid_query", "invalid indexer baseUrl");
-  }
-  base.pathname = base.pathname.replace(/\/$/, "") + "/api";
+  const base = apiAddress(opts.baseUrl);
   base.searchParams.set("t", opts.mode === "tv-search" ? "tvsearch" : opts.mode === "movie-search" ? "movie" : "search");
   base.searchParams.set("apikey", opts.apiKey);
   if (opts.query) base.searchParams.set("q", opts.query);

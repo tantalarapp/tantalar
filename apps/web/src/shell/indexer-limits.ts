@@ -7,7 +7,7 @@ import { grabPauseNow, pausedIndexers, type PausedIndexer } from "./indexer-heal
 export const REQUEST_TIMING = {
   spacingSeconds: { label: "Seconds between requests", description: "Your own searches wait too. Raise it if the indexer asks for a longer wait. 0 means no wait.", initial: 3 },
   repeatHours: { label: "Hours before a search repeats", description: "For automatic searches that found nothing suitable. The wait doubles each time, up to 8 times and 7 days. 0 means no wait.", initial: 24 },
-  recoveryMinutes: { label: "Minutes to pause after a refusal", description: "Used when the indexer refuses a request and gives no waiting time. Repeated refusals increase the pause. With 0, this indexer skips the rest of the batch.", initial: 60 },
+  recoveryMinutes: { label: "Minutes to pause after a refusal", description: undefined, initial: 60 },
 } as const;
 
 export type TimingKey = keyof typeof REQUEST_TIMING;

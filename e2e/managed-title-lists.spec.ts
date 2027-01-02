@@ -160,3 +160,38 @@ test("the filters show missing episodes and files without a listed episode", asy
   await noSidewaysScroll(page);
   await picture(page, "details-layout");
 });
+
+for (const width of [390, 1440]) test(`episode progress updates without losing title edits at ${width}`, async ({ page }) => {
+  await open(page, width === 390 ? "light" : "dark", width);
+  await go(page, "Details");
+  const title = page.locator('input[name="title"]');
+  await title.fill("Edited harbour");
+  let finished = false, failRefresh = false;
+  await page.route(url => url.pathname.endsWith("/series-harbour/episodes") && url.searchParams.get("view") === "files", route => {
+    if (failRefresh) return route.fulfill({ status: 503, json: { error: "Temporarily unavailable" } });
+    const transfer = { stage: "copying", percent: 60 };
+    const installed = file("new", "S01E06", "The keeper returns");
+    return route.fulfill({ json: { items: [
+      { episodeKey: "S01E06", title: "The keeper returns", fileStatus: finished ? "available" : "missing",
+        files: finished ? [installed] : [], ...(!finished && { transfer }) },
+      { episodeKey: "S01E07", title: "The next day", fileStatus: "missing", files: [] },
+    ], total: 2, facets: {} } });
+  });
+  await go(page, "Episodes and files");
+  const grid = page.getByTestId("series-episodes-grid");
+  await expect(grid.getByText("Importing · Copying 60%", { exact: true })).toBeVisible();
+  await expect(grid.getByText("Missing", { exact: true })).toHaveCount(1);
+  await noSidewaysScroll(page);
+  await picture(page, `progress-${width}`);
+  if (width === 1440) {
+    failRefresh = true;
+    await expect(page.getByText("Could not refresh episode progress")).toBeVisible();
+    await expect(grid.getByText("Importing · Copying 60%", { exact: true })).toBeVisible();
+    failRefresh = false;
+  }
+  finished = true;
+  await expect(grid.getByRole("group", { name: "File The keeper returns.mkv" })).toBeVisible({ timeout: 8000 });
+  await expect(grid.getByText(/Copying/)).toHaveCount(0);
+  await go(page, "Details");
+  await expect(title).toHaveValue("Edited harbour");
+});

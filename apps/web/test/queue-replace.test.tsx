@@ -73,7 +73,7 @@ const confirm = () => fireEvent.click(screen.getByRole("button", { name: "Delete
 beforeEach(() => {
   jobs = [MOVIE];
   calls = [];
-  onAction = () => ({ status: 200, body: { removed: true, dataFilesDeleted: "unknown", releaseBlocked: true, note: "Removed." } });
+  onAction = () => ({ status: 200, body: { removed: true, dataFilesDeleted: "unknown", releaseBlocked: true, note: "Removed from the queue. Searches for this title now skip this release." } });
   onAutoSearch = () => ({ status: 200, body: { attempts: [{ outcome: "grabbed", release: { title: "Elf.Me.2023.2160p.OTHER", quality: "2160p" } }], remaining: 0 } });
 });
 afterEach(() => cleanup());
@@ -245,7 +245,7 @@ describe("Delete and search again", () => {
     expect(actionCalls().map(call => call.body)).toEqual([{ action: "remove", expectedState: "downloading", deleteDataFiles: true, blockRelease: true }]);
     expect(searchCalls()[0]!.path).toBe("/api/v1/acquisition/managed/movie/movie-elf/auto-search");
     expect(searchCalls()[0]!.body).toEqual({ versionId: "uhd" });
-    expect(await screen.findByText(/Queued “Elf\.Me\.2023\.2160p\.OTHER”/)).toBeTruthy();
+    expect(await screen.findByText("Removed and blocked. Replacement queued. File deletion unconfirmed.")).toBeTruthy();
   });
 
   it("searches one episode of a series and nothing wider", async () => {
@@ -277,7 +277,7 @@ describe("Delete and search again", () => {
     renderQueue();
     await openReplace("job-m");
     confirm();
-    expect(await screen.findByText(/No new search ran\. To choose another release, search for this title in Wanted\./)).toBeTruthy();
+    expect(await screen.findByText(_case === "false" ? "Removed. Could not block the release. No new search ran. File deletion unconfirmed." : "Removed. Release block unconfirmed. No new search ran. File deletion unconfirmed.")).toBeTruthy();
     expect(searchCalls()).toHaveLength(0);
   });
 
@@ -295,19 +295,19 @@ describe("Delete and search again", () => {
     renderQueue();
     await openReplace("job-m");
     confirm();
-    expect(await screen.findByText(/Removed\. The new search failed: Indexers are unavailable\. Search for this title in Wanted to try again\./)).toBeTruthy();
+    expect(await screen.findByText("Removed and blocked. Replacement search failed: Indexers are unavailable. File deletion unconfirmed.")).toBeTruthy();
   });
 
   it.each([
-    ["no alternative release", { attempts: [{ outcome: "no-release" }], remaining: 0 }, "no eligible release"],
-    ["a duplicate active download", { attempts: [{ outcome: "active" }], remaining: 0 }, "a download is already active"],
-    ["an unmonitored title", { refused: "unmonitored", attempts: [], remaining: 0 }, "the title is unmonitored"],
+    ["no alternative release", { attempts: [{ outcome: "no-release" }], remaining: 0 }, "No matching replacement found."],
+    ["a duplicate active download", { attempts: [{ outcome: "active" }], remaining: 0 }, "Another download is active."],
+    ["an unmonitored title", { refused: "unmonitored", attempts: [], remaining: 0 }, "Monitoring is off."],
   ])("explains %s", async (_case, body, reason) => {
     onAutoSearch = () => ({ status: 200, body });
     renderQueue();
     await openReplace("job-m");
     confirm();
-    expect(await screen.findByText(`Removed. No other release was queued: ${reason}.`)).toBeTruthy();
+    expect(await screen.findByText(`Removed and blocked. ${reason} File deletion unconfirmed.`)).toBeTruthy();
   });
 
   it("runs once when the confirmation is clicked twice", async () => {
@@ -320,7 +320,7 @@ describe("Delete and search again", () => {
     fireEvent.click(button);
     await waitFor(() => expect(searchCalls()).toHaveLength(1));
     finish({ status: 200, body: { attempts: [{ outcome: "grabbed" }], remaining: 0 } });
-    expect(await screen.findByText("Removed. Queued another release.")).toBeTruthy();
+    expect(await screen.findByText("Removed and blocked. Replacement queued. File deletion unconfirmed.")).toBeTruthy();
     expect(actionCalls()).toHaveLength(1);
     expect(searchCalls()).toHaveLength(1);
   });

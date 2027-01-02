@@ -1,6 +1,6 @@
 # Releasing Tantalar
 
-Current release: **0.1.1 Alpha** (`0.1.1-alpha.20270101.1853`).
+Current release: **0.1.1 Alpha** (`0.1.1-alpha.20270102.1883`).
 
 Status: **pre-release**. Alpha releases can change configuration and data
 formats between versions. Back up before every upgrade (see [deploy.md](deploy.md)).

@@ -15,6 +15,9 @@ import "./download-usage.css";
 const KNOWN_CLIENT_NAMES: Readonly<Record<string, string>> = {
   "dev.tantalar.plugin.qbittorrent": "qBittorrent",
   "dev.tantalar.plugin.sabnzbd": "SABnzbd",
+  "dev.tantalar.plugin.nzbget": "NZBGet",
+  "dev.tantalar.plugin.transmission": "Transmission",
+  "dev.tantalar.plugin.deluge": "Deluge",
   "dev.tantalar.plugin.usenet-native": "Native Usenet",
   "dev.tantalar.plugin.torrent-native": "Native Torrent",
 };

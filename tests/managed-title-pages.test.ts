@@ -1,9 +1,10 @@
 /** The title page of Control reads small answers: a summary first, then one page of files or episodes. */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { ApiKeyScope } from "@tantalar/contracts";
-import { LibraryRepository } from "@tantalar/db";
+import { DownloadJobStore, LibraryRepository } from "@tantalar/db";
+import { LOST_COMPLETED_WARNING } from "../apps/server/src/download-manager.js";
 import { boot, type Kernel } from "../apps/server/src/kernel.js";
 import { cleanupTempDirectories, mkdtempSync } from "./support/temp-directory.js";
 
@@ -182,6 +183,39 @@ describe("the episodes with their files", () => {
     expect((await list("&page=9")).body.items).toHaveLength(18);
     // The list of episodes for the match does not change.
     expect((await get(`series/${seriesId}/episodes?pageSize=1`)).items[0]).not.toHaveProperty("files");
+  });
+
+  it("tracks the exact series and episode range through import and hides queue data from acquisition keys", async () => {
+    const jobs = new DownloadJobStore(kernel.db);
+    const create = async (itemKey: string) => (await jobs.create({
+      itemKey, title: "Harbour Lights S05E04", source: "torrent", providerPluginId: "dev.tantalar.plugin.torrent-native",
+      providerJobId: itemKey, sourceRef: `sha256:${"a".repeat(64)}`,
+    })).record;
+    const job = await create(`${seriesId}:S05E02-E03`);
+    const other = await create(`${seriesId}-other:S05E04`);
+    const upgrade = await create(`${seriesId}:S01E01`);
+    const progress = vi.spyOn(kernel.supervisor, "getImportProgress");
+    try {
+      expect((await row("S05E02")).transfer).toEqual({ stage: "queued" });
+      expect(await row("S01E01")).toMatchObject({ fileStatus: "available", transfer: { stage: "queued" } });
+      await jobs.updateProgress(upgrade.jobId, { state: "completed", warning: LOST_COMPLETED_WARNING });
+      expect((await row("S01E01")).transfer).toBeUndefined();
+      expect((await row("S05E04")).transfer).toBeUndefined();
+      await jobs.updateProgress(job.jobId, { state: "downloading", progressPercent: 36 });
+      expect((await row("S05E03")).transfer).toEqual({ stage: "downloading", percent: 36 });
+      expect((await list("&search=S05E03", await keyFor("acquisition.read"))).body.items[0]).not.toHaveProperty("transfer");
+      await jobs.updateProgress(job.jobId, { state: "completed", progressPercent: 100 });
+      expect((await row("S05E02")).transfer).toEqual({ stage: "awaiting_import" });
+      progress.mockReturnValue({ phase: "copying", bytes: 60, totalBytes: 100, bytesPerSecond: 5 });
+      expect((await row("S05E02")).transfer).toEqual({ stage: "copying", percent: 60 });
+      await jobs.recordImportHandoff(job.jobId, "/media/TV/harbour.mkv");
+      expect((await row("S05E02")).transfer).toBeUndefined();
+    } finally {
+      progress.mockRestore();
+      await jobs.remove(job.jobId);
+      await jobs.remove(other.jobId);
+      await jobs.remove(upgrade.jobId);
+    }
   });
 
   it("filters by status and by the facts of one file, and finds a file name", async () => {

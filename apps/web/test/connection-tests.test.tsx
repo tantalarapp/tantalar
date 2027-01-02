@@ -241,4 +241,12 @@ describe("failure text", () => {
     expect(text).toMatch(expected);
     expect(text).not.toMatch(/HTTP|caps|ENOTFOUND|2999-01-02T/);
   });
+
+  it("tells a missing address apart from no answer", () => {
+    const failure = (detail: string, draft = false) => indexerTestFailure("First", { code: "unavailable", detail }, draft);
+    expect(failure("provider returned HTTP 404")).toBe("First answered, but there is no indexer at this address (HTTP 404). Check the address, then test again.");
+    expect(failure("provider returned HTTP 302")).toMatch(/answered with an error \(HTTP 302\)/);
+    expect(failure("The indexer did not answer within 10 seconds.")).toMatch(/did not respond/);
+    expect(failure("provider reported rate limiting (HTTP 429)", true)).toBe("First reached its request limit. Test again later.");
+  });
 });

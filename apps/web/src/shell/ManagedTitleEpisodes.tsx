@@ -14,6 +14,19 @@ import { ManagedFileName } from "./ManagedFileName";
 
 const STATUS: Record<EpisodeWithFiles["fileStatus"], string> = { available: "Available", missing: "Missing", upcoming: "Not aired yet", none: "No file" };
 
+const STAGES: Record<NonNullable<EpisodeWithFiles["transfer"]>["stage"], string> = {
+  queued: "Queued", downloading: "Downloading", paused: "Paused", space: "Waiting for space",
+  waiting: "Waiting", processing: "Processing", verifying: "Verifying", repairing: "Repairing",
+  extracting: "Extracting", awaiting_import: "Waiting to import", copying: "Importing · Copying",
+  hashing: "Importing · Hashing", recycling: "Saving the old file",
+};
+
+function fileLabel(row: EpisodeWithFiles) {
+  const live = row.transfer;
+  if (!live) return STATUS[row.fileStatus];
+  return STAGES[live.stage] + (live.percent === undefined ? "" : ` ${live.percent}%`);
+}
+
 /** The other episodes that one file holds, for example S01E02 in the row of S01E01. */
 function otherEpisodes(file: ManagedFile, episodeKey: string): string {
   return episodeKeysOf(file.itemKey.slice(file.itemKey.lastIndexOf(":") + 1).toUpperCase()).filter(key => key !== episodeKey).join(", ");
@@ -38,9 +51,9 @@ export function ManagedTitleEpisodes({ id, rows, total, facets, query, onQueryCh
     { id: "episodeKey", header: "Episode", accessorKey: "episodeKey", size: 100, meta: { compact: true } },
     { id: "airDate", header: "Air date", accessorKey: "airDate", size: 115, meta: { summary: value => formatCalendarDate(String(value)) } },
     { id: "runtimeMinutes", header: "Runtime", accessorKey: "runtimeMinutes", size: 90, meta: { summary: value => value ? `${value} min` : undefined }, cell: ({ row }) => row.original.runtimeMinutes ? `${row.original.runtimeMinutes} min` : null },
-    // The files of a row are below it, so only a row without one needs words.
-    { id: "fileStatus", header: "File", accessorFn: row => row.files.length ? undefined : STATUS[row.fileStatus], size: 110, meta: { compact: true },
-      cell: ({ row: { original: row } }) => <span className="manage-episode__status" data-missing={row.fileStatus === "missing" || undefined}>{STATUS[row.fileStatus]}</span> },
+    // Keep the existing files visible during an upgrade.
+    { id: "fileStatus", header: "File", accessorFn: row => row.files.length && !row.transfer ? undefined : fileLabel(row), size: 190, meta: { compact: true },
+      cell: ({ row: { original: row } }) => <span className="manage-episode__status" data-missing={!row.transfer && row.fileStatus === "missing" || undefined}>{fileLabel(row)}</span> },
     { id: "actions", header: "Actions", enableHiding: false, size: 160, cell: ({ row: { original: row } }) => row.notListed ? null
       : <Button component="a" href={releasesHref("series", id, row.episodeKey)} size="xs" variant="default">Search releases</Button> },
   ];

@@ -174,7 +174,26 @@ function WebhooksPanel() {
   const focus = useFormFocus(adding);
   const refresh = () => qc.invalidateQueries({ queryKey: ["settings", "webhooks"] });
 
+  const [draftResult, setDraftResult] = useState<Outcome | null>(null);
+  const [checking, setChecking] = useState(false);
+  const testDraft = async () => {
+    setChecking(true);
+    setDraftResult(null);
+    try {
+      const result = await api.testWebhookDraft(url.trim(), envVar.trim());
+      setDraftResult(result.ok === false && result.status === 0
+        ? ["No response. Tests before saving can reach public addresses only. Check the address and try again.", "error"]
+        : testOutcome({ url: url.trim(), active: true }, result));
+    } catch (error) {
+      setDraftResult([(error as { status?: number }).status === 400
+        ? "Use a public HTTP or HTTPS address without embedded credentials." : testFailure(error), "error"]);
+    } finally {
+      setChecking(false);
+    }
+  };
+
   const close = () => {
+    setDraftResult(null);
     setAdding(false);
     setUrl("");
     setEnvVar("");
@@ -182,7 +201,7 @@ function WebhooksPanel() {
 
   const create = async (event: FormEvent) => {
     event.preventDefault();
-    if (creating || !url.trim() || !envVar.trim()) return;
+    if (checking || creating || !url.trim() || !envVar.trim()) return;
     setNote(null);
     setCreating(true);
     try {
@@ -218,16 +237,18 @@ function WebhooksPanel() {
       ) : null}
       <ActionNotice className="tantalar-integrations__notice" message={note} title="Webhooks" severity={noteSeverity} revision={noteRevision} inlineSuccess />
       {adding ? (
-        <form className="tantalar-settings-panel__body tantalar-integrations__form" aria-label="New webhook" onSubmit={(event) => void create(event)}>
+        <form className="tantalar-settings-panel__body tantalar-integrations__form" aria-label="New webhook" onChange={() => setDraftResult(null)} onSubmit={(event) => void create(event)}>
           <div className="tantalar-integrations__fields">
-            <TextInput ref={focus.field} label="Destination URL" inputMode="url" autoComplete="off" placeholder="https://example.invalid/hook" readOnly={creating} value={url} onChange={(e) => setUrl(e.currentTarget.value)} />
-            <TextInput label="Signing secret variable name" autoComplete="off" autoCapitalize="off" spellCheck={false} placeholder="TANTALAR_WEBHOOK_SECRET" readOnly={creating} value={envVar} onChange={(e) => setEnvVar(e.currentTarget.value)} />
+            <TextInput ref={focus.field} label="Destination URL" inputMode="url" autoComplete="off" placeholder="https://example.invalid/hook" readOnly={creating || checking} value={url} onChange={(e) => setUrl(e.currentTarget.value)} />
+            <TextInput label="Signing secret variable name" autoComplete="off" autoCapitalize="off" spellCheck={false} placeholder="TANTALAR_WEBHOOK_SECRET" readOnly={creating || checking} value={envVar} onChange={(e) => setEnvVar(e.currentTarget.value)} />
           </div>
           <div className="tantalar-integrations__actions">
-            <Button type="submit" loading={creating} disabled={!url.trim() || !envVar.trim()}>Add webhook</Button>
-            <Button variant="default" disabled={creating} onClick={() => { setNote(null); close(); }}>Cancel</Button>
+            <Button type="submit" loading={creating} disabled={checking || !url.trim() || !envVar.trim()}>Add webhook</Button>
+            <Button type="button" variant="default" loading={checking} disabled={testing || creating || !url.trim() || !envVar.trim()} onClick={() => void testDraft()}>Test delivery</Button>
+            <Button variant="default" disabled={creating || checking} onClick={() => { setNote(null); close(); }}>Cancel</Button>
             <ActionProgress>{creating && "Saving webhook…"}</ActionProgress>
           </div>
+          {draftResult ? <Alert role="status" color={draftResult[1] === "success" ? "green" : "red"}>{draftResult[0]}</Alert> : null}
         </form>
       ) : (
         <div className="tantalar-settings-panel__foot">
@@ -245,12 +266,12 @@ function hostOf(url: string): string {
 
 type Outcome = readonly [message: string, severity: "success" | "error"];
 
-function testOutcome({ url, active }: WebhookRecord, { ok, status = 0, detail }: Awaited<ReturnType<typeof api.testWebhook>>): Outcome {
+function testOutcome({ url, active }: Pick<WebhookRecord, "url" | "active">, { ok, status = 0, detail }: Awaited<ReturnType<typeof api.testWebhook>>): Outcome {
   const host = hostOf(url);
   if (ok === true) return [`${host} accepted the test.${active ? "" : " This webhook is inactive, so it gets no events."}`, "success"];
   if (ok !== false) return ["Tantalar got an unexpected reply. Test again.", "error"];
   if (status === 401 || status === 403) return [`${host} refused the test (status ${status}). Check that it uses the same signing secret.`, "error"];
-  if (status === 404 || status === 410) return [`${host} has nothing at this address (status ${status}). Add the webhook again with the correct URL.`, "error"];
+  if (status === 404 || status === 410) return [`${host} has nothing at this address (status ${status}). Check the destination URL.`, "error"];
   if (status >= 500) return [`${host} had a fault (status ${status}). Correct it there, then test again.`, "error"];
   if (status > 0) return [`${host} did not accept the test (status ${status}). Check what it expects, then test again.`, "error"];
   if (/timeout|timed out/i.test(detail ?? "")) return [`${host} did not answer in time. Check that it is running, then test again.`, "error"];

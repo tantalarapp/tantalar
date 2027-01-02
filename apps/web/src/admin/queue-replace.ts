@@ -54,9 +54,35 @@ export interface ReplaceOutcome {
   readonly severity: "success" | "warning" | "error";
 }
 
+type Removal = Awaited<ReturnType<typeof api.queueAction>>;
+
+export function removalMessage(result: Removal, block: boolean, deleteFiles: boolean, search?: string): string {
+  if (!result.removed) return "Removal unconfirmed.";
+  const status = !block ? "Removed." : result.releaseBlocked ? "Removed and blocked."
+    : result.releaseBlocked === false ? "Removed. Could not block the release." : "Removed. Release block unconfirmed.";
+  const files = !deleteFiles || result.dataFilesDeleted === false ? "Files kept."
+    : result.dataFilesDeleted === true ? "" : "File deletion unconfirmed.";
+  return [status, search, files].filter(Boolean).join(" ");
+}
+
+function replacementMiss(result: AutoSearch): string {
+  if (result.refused === "unmonitored") return "Monitoring is off.";
+  if (result.refused === "nothing-wanted") return "No replacement needed.";
+  if (result.refused === "no-indexer") return "No indexer allows automatic searches.";
+  switch (result.attempts[0]?.outcome) {
+    case "no-release": return "No matching replacement found.";
+    case "active": return "Another download is active.";
+    case "not-available-yet": return "Replacement not available yet.";
+    case "indexers-failed": return "No indexer responded.";
+    case "version-unavailable": return "This version has no profile.";
+    case "failed": return "Replacement search failed.";
+    default: return "No replacement queued.";
+  }
+}
+
 export async function deleteAndSearchAgain(job: DownloadJob, target: ReplaceSearchTarget): Promise<ReplaceOutcome> {
   const sentence = (error: unknown) => (error as Error).message.trim().replace(/([^.!?])$/, "$1.");
-  let removal: Awaited<ReturnType<typeof api.queueAction>>;
+  let removal: Removal;
   try {
     // The state the user saw: the server leaves a job that changed since alone (409).
     removal = await api.queueAction(job.jobId, "remove", { expectedState: job.state, deleteDataFiles: true, blockRelease: true });
@@ -64,18 +90,17 @@ export async function deleteAndSearchAgain(job: DownloadJob, target: ReplaceSear
     return { severity: "error", message: `${sentence(error)} No new search ran.` };
   }
   if (removal.removed !== true) return { severity: "error", message: "The download was not removed. No new search ran." };
-  const removedNote = removal.note ?? "Removed from the queue.";
+  const message = (search: string) => removalMessage(removal, true, true, search);
   if (removal.releaseBlocked !== true) {
-    // The server note already says the release was not blocked and that searches can still offer it.
-    return { severity: "warning", message: `${removedNote} No new search ran. To choose another release, search for this title in Wanted.` };
+    return { severity: "warning", message: message("No new search ran.") };
   }
   let found: AutoSearch;
   try {
     found = await api.autoSearchManaged(target.kind, target.id, exactFilter(target));
   } catch (error) {
-    return { severity: "warning", message: `${removedNote} The new search failed: ${sentence(error)} Search for this title in Wanted to try again.` };
+    return { severity: "warning", message: message(`Replacement search failed: ${sentence(error)}`) };
   }
   const grabbed = found.attempts.find(attempt => attempt.outcome === "grabbed");
-  if (!grabbed) return { severity: "warning", message: `${removedNote} No other release was queued: ${autoSearchMiss(found)}.` };
-  return { severity: "success", message: `${removedNote} Queued ${grabbed.release ? `“${grabbed.release.title}”` : "another release"}.` };
+  if (!grabbed) return { severity: "warning", message: message(replacementMiss(found)) };
+  return { severity: "success", message: message("Replacement queued.") };
 }
