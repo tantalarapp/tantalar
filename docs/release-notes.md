@@ -6,7 +6,7 @@ Control → System → Updates shows these notes to people who have an older ver
 - "Changes" comes first. At most 6 points, only what a person notices first. Each point is one short line of plain text and starts with its topic and a colon.
 - "Full changelog" comes below it, with every change that a person can notice, also the small ones. Each group is a heading such as "#### Downloads". Each point has the same form as above, and its topic is there one time in its group. Write it for a person who uses Tantalar: no links, names of people, addresses, file paths or commit IDs. Each place shows it closed. A version without it is older than this list.
 
-## 0.1.1-alpha.20270102.1883 · 0.1.1 alpha.20270102.1883
+## 0.1.1-alpha.20270102.1886 · 0.1.1 alpha.20270102.1886
 
 ### Changes
 

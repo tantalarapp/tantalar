@@ -56,19 +56,32 @@ test("a slow stream start shows its progress and then plays", async ({ page }) =
   await expect(page.getByTestId("player-waiting")).toHaveCount(0);
 });
 
-test("a failed stream start names the cause and starts again", async ({ page }) => {
-  await signIn(page);
-  let refuse = true;
-  await page.route("**/api/v1/hls/*/start", route => refuse
-    ? route.fulfill({ status: 503, json: { error: "FFmpeg did not produce a playable HLS stream within 12 seconds" } }) : route.continue());
-  await page.goto("/#/watch/f-mkv-hevc-dts");
-  await expect(page.getByRole("alert")).toContainText("Playback could not start");
-  await expect(page.getByRole("alert")).toContainText("within 12 seconds");
-  refuse = false;
-  await page.getByRole("button", { name: "Try again" }).click();
-  await playing(page);
-  await expect(page.getByRole("alert")).toHaveCount(0);
-});
+const conversionLimit = "The server is already converting as many videos as it can. Try again when another video stops.";
+for (const [scenario, error, message] of [
+  ["hides technical details", "FFmpeg did not produce a playable HLS stream within 12 seconds",
+    "Tantalar could not prepare this video. Try again, or choose another mode in Settings."],
+  ["explains the conversion limit", conversionLimit, conversionLimit],
+] as const) {
+  test(`a failed stream start ${scenario} and starts again`, async ({ page }) => {
+    await signIn(page);
+    let refuse = true;
+    await page.route("**/api/v1/hls/*/start", route => refuse
+      ? route.fulfill({ status: 503, json: { error } }) : route.continue());
+    await page.goto("/#/watch/f-mkv-hevc-dts");
+    const alert = page.locator(".tantalar-player-stage").getByRole("alert");
+    await expect(alert).toHaveCount(1);
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveText("Playback could not start" + message);
+    await expect(page.getByText(message, { exact: true })).toHaveCount(1);
+    await expect(page.locator("body")).not.toContainText(/FFmpeg|within 12 seconds/);
+    const retry = page.getByRole("button", { name: "Try again", exact: true });
+    await expect(retry).toHaveCount(1);
+    refuse = false;
+    await retry.click();
+    await playing(page);
+    await expect(alert).toHaveCount(0);
+  });
+}
 
 test("the Settings menu stays above the failure notice", async ({ page }) => {
   await signIn(page);

@@ -147,12 +147,12 @@ for (const [theme, width, height] of [
     await expect(unsupported).toHaveAttribute("aria-disabled", "true");
     await unsupported.press("Enter");
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("alert")).toContainText("not browser-renderable");
-    const toast = page.locator(".tantalar-player__status");
-    await expect(toast).toBeVisible();
-    const toastBox = await toast.boundingBox();
-    const errorBox = await page.getByRole("alert").boundingBox();
-    expect(errorBox!.y).toBeGreaterThanOrEqual(toastBox!.y + toastBox!.height);
+    const alert = page.locator(".tantalar-player-stage").getByRole("alert");
+    await expect(alert).toHaveCount(1);
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText("not browser-renderable");
+    await expect(page.locator(".tantalar-player__status")).toHaveCount(0);
+    await expect(page.getByRole("status")).toBeEmpty();
     // Unsupported formats leave the working subtitles in place.
     await expect(controls.getByRole("button", { name: "Subtitles", exact: true })).toHaveAttribute("data-active", "true");
     await expect(video.locator("track")).toHaveCount(1);
